@@ -553,7 +553,6 @@ namespace Surge
 
     void UIEditorPanel::DrawToolbar()
     {
-        Editor* editor = static_cast<Editor*>(Core::GetClient());
         const String fileName = Filesystem::GetFilenameWithExt(Core::GetAssetManager()->GetMetadata(mLayout->GetID()).RelativePath);
 
         {
@@ -640,9 +639,6 @@ namespace Surge
         ImGui::SameLine();
         ImGui::SetNextItemWidth(60.0f);
         ImGui::DragFloat("##Grid", &mGridSize, 0.5f, 1.0f, 200.0f, "%.0f");
-
-        if(editor->IsPlaying())
-            ImGui::TextColored(Colors::Error, "Playing: the game uses the last saved version of this layout");
     }
 
     // -----------------------------------------------------------------------------------------------
@@ -1031,7 +1027,7 @@ namespace Surge
         if(EditorUI::BeginPropertyTable("##Canvas", PROPERTY_LABEL_WIDTH, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX))
         {
             EditorUI::TLabel("Preset");
-            struct ResolutionPreset { const char* Name; glm::vec2 Resolution; float Match; };
+            struct ResolutionPreset { const char* Name; Pair<float, float> Resolution; float Match; };
             constexpr ResolutionPreset presets[] = {
                 { "1920 x 1080 (Landscape)", { 1920.0f, 1080.0f }, 1.0f },
                 { "1080 x 1920 (Portrait)", { 1080.0f, 1920.0f }, 0.0f },
@@ -1045,7 +1041,7 @@ namespace Surge
                 {
                     if(ImGui::Selectable(preset.Name))
                     {
-                        mScaler.ReferenceResolution = preset.Resolution;
+                        mScaler.ReferenceResolution = { preset.Resolution.Data1, preset.Resolution.Data2 };
                         mScaler.MatchWidthOrHeight = preset.Match;
                         MarkChanged();
                     }

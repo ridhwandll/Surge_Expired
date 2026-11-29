@@ -38,7 +38,7 @@ namespace Surge
             glm::vec4 Insets;
         };
 
-        constexpr SafeAreaPreset SAFE_AREA_PRESETS[] = {
+        const SafeAreaPreset SAFE_AREA_PRESETS[] = {
             { "No Safe Area", { 0.0f, 0.0f, 0.0f, 0.0f } },
             { "Phone Portrait", { 0.0f, 0.05f, 0.0f, 0.03f } },
             { "Phone Landscape", { 0.06f, 0.0f, 0.06f, 0.05f } },
@@ -184,6 +184,9 @@ namespace Surge
 
         ImGui::SameLine();
         ImGui::Text("%s", Core::GetEngineBuildConfiguration().c_str());
+
+        ImGui::SameLine();
+        ImGui::Text("%s", editor->GetTitlebar().GetFPSText().c_str());
 
         char resolution[48];
         std::snprintf(resolution, sizeof(resolution), "%d x %d", static_cast<int>(imageSize.x), static_cast<int>(imageSize.y));

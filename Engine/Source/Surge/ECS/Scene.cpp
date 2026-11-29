@@ -291,6 +291,16 @@ namespace Surge
                 }
             }
         }
+        // Only the first active environment is submitted, FollowSun lights take its sun
+        const EnvironmentComponent* activeEnv = nullptr;
+        for(const auto& [entity, env] : mRegistry.view<EnvironmentComponent>().each())
+        {
+            if(env.Active)
+            {
+                activeEnv = &env;
+                break;
+            }
+        }
         {
             auto view = mRegistry.view<LightComponent, TransformComponent>();
             for(const auto& [entity, light, transform] : view.each())
@@ -306,7 +316,8 @@ namespace Surge
 
                 if(light.Type == LightType::DIRECTIONAL)
                 {
-                    glm::vec3 dirLightDir = transform.GetTransform()[2];
+                    // Travel direction (the shader lights along -xyz): away from the sun, without an environment the entity's rotation
+                    const glm::vec3 dirLightDir = light.FollowSun && activeEnv ? -activeEnv->GetSunDirection() : glm::vec3(transform.GetTransform()[2]);
                     gpuLight.PositionType = glm::vec4(dirLightDir, 0.0f); // w = 0.0f for dir light
                 }
                 else if(light.Type == LightType::POINT)
@@ -315,26 +326,22 @@ namespace Surge
                 renderer->SubmitLight(gpuLight);
             }
         }
+        if(activeEnv)
         {
-            auto view = mRegistry.view<EnvironmentComponent>();
-            for(const auto& [entity, env] : view.each())
-            {
-                if(!env.Active)
-                    continue;
-
-                Environnment e {};
-                e.Elevation = env.Elevation;
-                e.Azimuth = env.Azimuth;
-                e.Turbidity = env.Turbidity;
-                e.Exposure = env.Exposure;
-                e.SunIntensity = env.SunIntensity;
-                e.EnableSunDisk = env.EnableSunDisk;
-                e.SkyAmbient = env.SkyAmbient;
-                e.HorizonAmbient = env.HorizonAmbient;
-                e.GroundAmbient = env.GroundAmbient;
-                renderer->SubmitEnvironment(std::move(e));
-                break; // Only submit the first environment component we find
-            }
+            const EnvironmentComponent& env = *activeEnv;
+            Environnment e {};
+            e.Elevation = env.Elevation;
+            e.Azimuth = env.Azimuth;
+            e.Turbidity = env.Turbidity;
+            e.Exposure = env.Exposure;
+            e.SunIntensity = env.SunIntensity;
+            e.EnableSunDisk = env.EnableSunDisk;
+            e.AmbientFromSky = env.AmbientFromSky;
+            e.SkyLightIntensity = env.SkyLightIntensity;
+            e.SkyAmbient = env.SkyAmbient;
+            e.HorizonAmbient = env.HorizonAmbient;
+            e.GroundAmbient = env.GroundAmbient;
+            renderer->SubmitEnvironment(std::move(e));
         }
         {
             // 3D Meshes

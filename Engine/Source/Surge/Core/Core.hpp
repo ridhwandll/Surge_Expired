@@ -12,6 +12,7 @@ namespace Surge
     class AssetManager;
     class ScriptEngine;
     class AudioEngine;
+    class Network;
     class Diagnostics;
     struct SceneContext;
 
@@ -41,6 +42,7 @@ namespace Surge
         AssetManager* GetAssetManager();
         ScriptEngine* GetScriptEngine();
         AudioEngine* GetAudioEngine();
+        Network* GetNetwork();
         Diagnostics* GetDiagnostics();
         Client* GetClient();
         Clock& GetClock();

@@ -267,6 +267,11 @@ function Storage.Delete(key) end
 ---@field RenderHeight integer
 ---@field RenderScale number
 ---@field Thermal string None, Light, Moderate, Severe, Critical, Emergency, Shutdown ("" when unknown: Windows, Android < 11)
+---@field NetRole string Network session: "none", "server" or "client"
+---@field NetPeers integer
+---@field NetPingMs number
+---@field NetKBIn number KB/s received over the last second (ENet wire bytes)
+---@field NetKBOut number KB/s sent
 ---@field Groups DiagnosticsGroup[] Slowest first
 ---@field GroupCount integer
 ---@class Diagnostics
@@ -292,6 +297,176 @@ function Diagnostics.GetOverlay() end
 function Diagnostics.SetHotkeyEnabled(enabled) end
 ---@return boolean
 function Diagnostics.IsHotkeyEnabled() end
+
+-- ==============================================================================
+-- NETWORK (Http, Json, Network)
+-- ==============================================================================
+--- Async HTTP(S) on the platform's own stack (WinHTTP, Android HttpsURLConnection). Requests run one at a time on a worker thread,
+--- the callback runs on the main thread from a later frame (never inside the call). Android allows https:// only.
+---@class HttpResponse
+---@field Ok boolean Status 200-299 and no Error
+---@field Status integer HTTP status, 0 when no response arrived
+---@field Body string
+---@field Error string|nil "timeout", "dns", "connect", "tls", "cleartext", "too_large", "bad_url", "queue_full", "network"
+
+---@class HttpOptions
+---@field Url string
+---@field Method string|nil "GET" (default), "POST", "PUT", "DELETE"
+---@field Headers table<string, string>|nil
+---@field Body string|nil
+---@field Timeout number|nil Seconds, 15 by default (1-120)
+---@field MaxBytes integer|nil Largest accepted response, 4 MB by default
+
+---@class Http
+Http = {}
+---@param url string
+---@param callback fun(response: HttpResponse)|nil
+---@param headers table<string, string>|nil
+---@return integer requestID 0 when refused (the callback still runs, with Error set)
+function Http.Get(url, callback, headers) end
+---@param url string
+---@param body string Json.Encode a table first to post JSON (and set a Content-Type header)
+---@param callback fun(response: HttpResponse)|nil
+---@param headers table<string, string>|nil
+---@return integer requestID
+function Http.Post(url, body, callback, headers) end
+---@param options HttpOptions
+---@param callback fun(response: HttpResponse)|nil
+---@return integer requestID
+function Http.Request(options, callback) end
+--- The request may still run, its callback never does.
+---@param requestID integer
+function Http.Cancel(requestID) end
+
+--- JSON <-> Lua values: sequences 1..n are arrays, other tables objects with string keys, Math.Vec2/3/4 {"$vec3": [x, y, z]}.
+---@class Json
+Json = {}
+---@param value any
+---@param pretty boolean|nil Indented output
+---@return string|nil text
+---@return string|nil error
+function Json.Encode(value, pretty) end
+---@param text string
+---@return any value
+---@return string|nil error
+function Json.Decode(text) end
+
+--- Real-time multiplayer over UDP (ENet): one session per app, as a host (server) or a client. Messages are named and carry one Lua value
+--- (nil, boolean, number, string, Math.Vec2/Vec3/Vec4/Quat and tables of those, 64 KB at most). Reliable messages arrive once and in order,
+--- unreliable ones (positions, input) may be dropped and a newer one replaces an older one. Everything sent in a frame leaves together at its end.
+--- A client sees the server as peer 0 (Network.SERVER), a server numbers its clients 1..N. Only builds of the same project and protocol connect.
+--- Handlers are global: register them in a module (or in OnCreate) and Network.Off them when their entity goes. They are cleared when Play stops.
+--- The session survives Scene.Load. On Android the app is suspended in the background, peers time out after 10 s: handle "timeout" and reconnect.
+---@class NetServerInfo
+---@field Name string
+---@field Address string IPv4
+---@field Port integer
+---@field Players integer
+---@field MaxPlayers integer
+
+---@class NetStats
+---@field Role string "none", "server", "client"
+---@field Peers integer
+---@field PingMs number Client: to the server, server: average over the clients
+---@field KBIn number
+---@field KBOut number
+
+---@class Network
+---@field DEFAULT_PORT integer 47777
+---@field SERVER integer 0, the server's peer ID on a client
+Network = {}
+--- Starts hosting on a UDP port (Windows asks for firewall access the first time).
+---@param port integer|nil Network.DEFAULT_PORT
+---@param maxPeers integer|nil 8 on Android, 32 on desktop
+---@return boolean ok
+---@return string|nil error
+function Network.Host(port, maxPeers) end
+--- Starts connecting (closes any current session). Success arrives as OnConnected(0), failure as OnDisconnected(0, "failed"/"wrong_game"/"full").
+---@param address string IPv4 ("192.168.1.20", "127.0.0.1") or a host name
+---@param port integer|nil Network.DEFAULT_PORT
+---@return boolean ok
+---@return string|nil error
+function Network.Connect(address, port) end
+--- Client: leaves the server. Server: kicks the peer (it gets "kicked"). OnDisconnected runs for it right away.
+---@param peer integer|nil
+function Network.Disconnect(peer) end
+--- Closes the session (and stops advertising) without callbacks.
+function Network.Stop() end
+---@return string "none" | "server" | "client"
+function Network.GetRole() end
+---@return boolean
+function Network.IsServer() end
+---@return boolean
+function Network.IsClient() end
+--- Client: accepted by the server. Server: hosting.
+---@return boolean
+function Network.IsConnected() end
+---@return boolean
+function Network.IsConnecting() end
+---@return integer
+function Network.GetPeerCount() end
+---@return integer[]
+function Network.GetPeers() end
+--- Round trip time in milliseconds.
+---@param peer integer|nil Network.SERVER by default
+---@return integer
+function Network.GetPing(peer) end
+--- Fills and returns `stats` (a new table without).
+---@param stats table|nil
+---@return NetStats
+function Network.GetStats(stats) end
+
+--- Calls `handler(peer, data)` for every `name` message. Several handlers per name are allowed.
+---@param name string
+---@param handler fun(peer: integer, data: any)
+---@return integer handle For Network.Off
+function Network.On(name, handler) end
+---@param handle integer
+function Network.Off(handle) end
+---@param handler fun(peer: integer)
+---@return integer handle
+function Network.OnConnected(handler) end
+---@param handler fun(peer: integer, reason: string) reason: "closed", "timeout", "kicked", "wrong_game", "full", "failed"
+---@return integer handle
+function Network.OnDisconnected(handler) end
+---@param peer integer
+---@param name string
+---@param data any
+---@param reliable boolean|nil true by default
+---@return boolean ok
+---@return string|nil error
+function Network.Send(peer, name, data, reliable) end
+---@param name string
+---@param data any
+---@param reliable boolean|nil
+---@return boolean ok
+---@return string|nil error
+function Network.SendToServer(name, data, reliable) end
+--- Server: to every client (but exceptPeer). Client: to the server.
+---@param name string
+---@param data any
+---@param reliable boolean|nil
+---@param exceptPeer integer|nil
+---@return boolean ok
+---@return string|nil error
+function Network.Broadcast(name, data, reliable, exceptPeer) end
+
+--- Host only: answers LAN discovery probes with this name, the game port and the player count.
+---@param serverName string Up to 64 bytes
+---@return boolean ok
+---@return string|nil error
+function Network.Advertise(serverName) end
+function Network.StopAdvertising() end
+--- Broadcasts a probe once a second on the local network until StopDiscovery.
+---@return boolean ok
+---@return string|nil error
+function Network.StartDiscovery() end
+function Network.StopDiscovery() end
+---@return boolean
+function Network.IsDiscovering() end
+--- Hosts that answered in the last 3 seconds. A new table each call: read it when the list is shown, not every frame.
+---@return NetServerInfo[]
+function Network.GetDiscoveredServers() end
 
 -- ==============================================================================
 -- LOGGING
@@ -1757,7 +1932,8 @@ function Application.RequestExit() end
 -- ==============================================================================
 
 --- Property names (Renderer3D): Albedo (Vec3), Metallic, Roughness, Reflectance, Emission (Vec3), EmissionIntensity (floats),
---- UseAlbedoMap, UseNormalMap, UseMetallicMap, UseRoughnessMap, UseEmissionMap (ints)
+--- UseAlbedoMap, UseNormalMap, UseMetallicMap, UseRoughnessMap, UseEmissionMap (ints). UseRoughnessMap: 1 = the map's green is
+--- roughness (glTF), 2 = it is smoothness (Unity style palettes such as Imphenzia PixPal)
 ---@class Material
 local Material = {}
 function Material:MarkDirty() end
@@ -1851,6 +2027,7 @@ function MeshComponent:HasOverride(index) end
 ---@field Radius number
 ---@field Falloff number
 ---@field Type number
+---@field FollowSun boolean Directional: shines from the active Environment's sun instead of the entity's rotation
 local LightComponent = {}
 
 ---@class EnvironmentComponent
@@ -1861,6 +2038,8 @@ local LightComponent = {}
 ---@field Exposure number
 ---@field SunIntensity number
 ---@field EnableSunDisk boolean
+---@field AmbientFromSky boolean Diffuse ambient from the sky instead of SkyAmbient/HorizonAmbient (needs Reflections enabled)
+---@field SkyLightIntensity number Scales the sky's diffuse light (AmbientFromSky), apart from the visible sky's Exposure
 ---@field SkyAmbient Vec3
 ---@field HorizonAmbient Vec3
 ---@field GroundAmbient Vec3
@@ -1931,6 +2110,15 @@ function BloomSettings:ApplyQualityPreset(quality) end
 ---@field ShowAOOnly boolean Debug view, not saved
 local PostProcessSettings = {}
 
+-- Environment lighting: the sky captured into a cube map, prefiltered for reflections and convolved for the sky's diffuse light.
+-- Rebuilt only when the sky or the ambient colors change
+---@class ReflectionSettings
+---@field Enable boolean Off: the ambient colors light the scene, no environment map
+---@field Resolution integer Face size of the environment map: 32, 64, 128 or 256
+---@field Intensity number Scales the reflections (not the sky's diffuse light)
+---@field TimeSliced boolean Spreads a rebuild over 8 frames (a moving sun costs a slice per frame) instead of one
+local ReflectionSettings = {}
+
 -- One profile of a RendererSettingsComponent. Nested settings are references: profile.Bloom.Intensity = 2 edits the component,
 -- the Renderer applies the change the next frame
 ---@class RenderSettings
@@ -1943,6 +2131,7 @@ local PostProcessSettings = {}
 ---@field AO AmbientOcclusionSettings
 ---@field Bloom BloomSettings
 ---@field PostProcess PostProcessSettings
+---@field Reflections ReflectionSettings
 local RenderSettings = {}
 
 -- Render settings of the scene, one profile per platform (Android: Mobile, Windows: Desktop). The first active one in the scene is used

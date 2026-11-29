@@ -769,7 +769,7 @@ namespace Surge
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Colors::AccentLight);
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, Colors::AccentDark);
             ImGui::PushStyleColor(ImGuiCol_Text, Colors::Black);
-            if(ImGui::Button("+ ADD"))
+            if(ImGui::Button("ADD"))
                 ImGui::OpenPopup("##CreatePopup");
             ImGui::PopStyleColor(4);
         }

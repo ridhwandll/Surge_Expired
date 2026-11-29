@@ -194,7 +194,7 @@ namespace Surge
             }
 
             const Uint packedColor = glm::packUnorm4x8(quad.Color);
-            static constexpr glm::vec2 sUVs[4] = { { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 1.0f } };
+            static const glm::vec2 sUVs[4] = { { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 1.0f } };
             if(quad.Billboard)
             {
                 // Extract position and scale from the transform matrix, throw away rotation
@@ -222,7 +222,7 @@ namespace Surge
             }
             else
             {
-                static constexpr glm::vec4 sLocalPositions[4] = { { 0.5f, -0.5f, 0.0f, 1.0f}, { 0.5f,  0.5f, 0.0f, 1.0f}, {-0.5f,  0.5f, 0.0f, 1.0f}, {-0.5f, -0.5f, 0.0f, 1.0f} };
+                static const glm::vec4 sLocalPositions[4] = { { 0.5f, -0.5f, 0.0f, 1.0f}, { 0.5f,  0.5f, 0.0f, 1.0f}, {-0.5f,  0.5f, 0.0f, 1.0f}, {-0.5f, -0.5f, 0.0f, 1.0f} };
                 for(Uint i = 0; i < 4; i++)
                 {
                     QuadVertex& v = mCurrentQuadBatch.VertexData[mCurrentQuadBatch.VertexCount++];

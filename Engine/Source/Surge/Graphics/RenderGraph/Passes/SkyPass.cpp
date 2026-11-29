@@ -54,13 +54,8 @@ namespace Surge
             float SunIntensity;
             int EnableSunDisk;
         };
-        float radElevation = glm::radians(blackBoard.Env.Elevation);
-        float radAzimuth = glm::radians(blackBoard.Env.Azimuth);
-
         SkyPushConstants pc;
-        pc.SunDirection.x = cos(radElevation) * sin(radAzimuth);
-        pc.SunDirection.y = sin(radElevation);
-        pc.SunDirection.z = cos(radElevation) * cos(radAzimuth);
+        pc.SunDirection = blackBoard.Env.GetSunDirection(); // Same as the environment map's capture
         pc.Turbidity = blackBoard.Env.Turbidity;
         pc.Exposure = blackBoard.Env.Exposure;
         pc.SunIntensity = blackBoard.Env.SunIntensity;

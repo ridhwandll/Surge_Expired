@@ -8,8 +8,10 @@
 #include "Surge/Asset/Format/Font/FontFormat.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
 #include "AssetCooker.hpp"
-#include <json/json.hpp>
 #include "Texture2DCooker.hpp"
+
+#include <json/json.hpp>
+
 
 namespace Surge
 {
@@ -37,8 +39,8 @@ namespace Surge
 
         // A content hash instead of the write time: a fresh clone (new write times) keeps the committed file
         CookedHeader header;
-        if(CookedFileIO::ReadHeader(EngineFont::COOKED_PATH, header) && header.Type == AssetType::FONT && header.FormatVersion == FontBinary::VERSION &&
-           header.CookerVersion == ENGINE_FONT_VERSION && header.InputHash == hash)
+        CookedFileIO::ReadHeader(EngineFont::COOKED_PATH, header);
+        if(CookedFileIO::ReadHeader(EngineFont::COOKED_PATH, header) && header.Type == AssetType::FONT && header.FormatVersion == FontBinary::VERSION && header.CookerVersion == ENGINE_FONT_VERSION && header.InputHash == hash)
             return;
 
         header = {};
@@ -49,7 +51,7 @@ namespace Surge
         // ASCII at 32 px fits a 384 atlas (~600 KB): small glyphs, the overlay draws at 11 - 17 UI units
         Filesystem::CreateOrEnsureDirectories(Filesystem::GetParentPath(EngineFont::COOKED_PATH));
         if(CookAtlas(EngineFont::SOURCE_PATH, EngineFont::COOKED_PATH, header, 384, 32, 6.0f))
-            Log<Severity::Info>("[FontCooker] Cooked the engine UI font: {} (commit it)", EngineFont::COOKED_PATH);
+            Log<Severity::Info>("[FontCooker] Cooked the engine UI font: {}", EngineFont::COOKED_PATH);
     }
 
     bool FontCooker::CookAtlas(const String& sourcePath, const String& outputPath, const CookedHeader& header, Uint atlasSize, Uint glyphSize, float pxRange)
@@ -59,13 +61,28 @@ namespace Surge
         Path tempPng = outputPath + ".tmp.png";
         Path tempJson = outputPath + ".tmp.json";
 
-        const String charsetArg = "[0x0020, 0x007E]";
+        const String charsetContent =
+            // Basic ASCII
+            "[0x0020, 0x007E], "
+            // Arithmetic, Degree, Signs & Fractions: ° ± ² ³ µ · ¹ ¼ ½ ¾ × ÷
+            "0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00B5, 0x00B7, 0x00B9, 0x00BC, 0x00BD, 0x00BE, 0x00D7, 0x00F7, "
+            // Greek Uppercase (Physics/Math): Γ Δ Θ Λ Ξ Π Σ Φ Ψ Ω
+            "0x0393, 0x0394, 0x0398, 0x039B, 0x039E, 0x03A0, 0x03A3, 0x03A6, 0x03A8, 0x03A9, "
+            // Greek Lowercase (Angles/Constants): α β γ δ ε ζ η θ ι κ λ μ ν ξ π ρ σ τ υ φ χ ψ ω
+            "[0x03B1, 0x03C1], [0x03C3, 0x03C9], "
+            // General Punctuation & Subscripts/Superscripts: ‰ ′ ″ ⁿ
+            "0x2030, 0x2032, 0x2033, 0x207F, "
+            // Arrows (Limits, Vectors, Logic): ← ↑ → ↓ ↔ ⇒ ⇔
+            "0x2190, 0x2191, 0x2192, 0x2193, 0x2194, 0x21D2, 0x21D4, "
+            // Calculus, Algebra & Set Operators: ∀ ∂ ∃ ∅ ∆ ∇ ∈ ∉ ∏ ∑ − √ ∞ ∫ ≈ ≠ ≡ ≤ ≥ ⊂ ⊃ ⊆ ⊇ ⊕ ⊗ ⊥ ⋅
+            "0x2200, 0x2202, 0x2203, 0x2205, 0x2206, 0x2207, 0x2208, 0x2209, 0x220F, 0x2211, 0x2212, "
+            "0x221A, 0x221E, 0x222B, 0x2248, 0x2260, 0x2261, 0x2264, 0x2265, 0x2282, 0x2283, 0x2286, 0x2287, "
+            "0x2295, 0x2297, 0x22A5, 0x22C5";
 
         String msdfCmd = std::format(
             "\"{}\" -font \"{}\" -type msdf -dimensions {} {} -size {} -pxrange {:.1f} -kerning "
             "-chars \"{}\" -json \"{}\" -imageout \"{}\"",
-            msdfAtlasGenExe, sourcePath, atlasSize, atlasSize, glyphSize, pxRange, charsetArg,
-            tempJson.string(), tempPng.string());
+            msdfAtlasGenExe, sourcePath, atlasSize, atlasSize, glyphSize, pxRange, charsetContent, tempJson.string(), tempPng.string());
 
         int exitCode = 0;
         Process::OutputOf(msdfCmd, exitCode);
@@ -144,11 +161,10 @@ namespace Surge
 
     String FontCooker::FindMSDFAtlasGenExe()
     {
-        const String msdfAtlasGenPath = "Editor/Tools/msdf-atlas-gen.exe";
-        if(Filesystem::Exists(msdfAtlasGenPath))
-            return msdfAtlasGenPath;
+        if(Filesystem::Exists(MSDF_ATLAS_GEN_EXE_PATH))
+            return MSDF_ATLAS_GEN_EXE_PATH;
 
-        Log<Severity::Error>("[FontCooker] msdf-atlas-gen.exe not found at {}", msdfAtlasGenPath);
+        Log<Severity::Error>("[FontCooker] msdf-atlas-gen.exe not found at {}", MSDF_ATLAS_GEN_EXE_PATH);
         return "msdf-atlas-gen.exe";
     }
 }

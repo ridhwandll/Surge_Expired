@@ -183,16 +183,32 @@ namespace Surge
         colors[ImGuiCol_FrameBg] = gray(10);
         colors[ImGuiCol_FrameBgHovered] = gray(35);
         colors[ImGuiCol_FrameBgActive] = gray(80);
-        colors[ImGuiCol_Tab] = gray(56);
-        colors[ImGuiCol_TabHovered] = gray(70);
-        colors[ImGuiCol_TabActive] = gray(90);
-        colors[ImGuiCol_TabUnfocused] = gray(40);
-        colors[ImGuiCol_TabDimmedSelected] = gray(88);
         colors[ImGuiCol_WindowBg] = gray(25);
         colors[ImGuiCol_PopupBg] = gray(45);
         colors[ImGuiCol_DockingPreview] = gray(10);
-        colors[ImGuiCol_TitleBg] = tone(0.12f);
-        colors[ImGuiCol_TitleBgActive] = tone(0.14f);
+
+        // Window titles and dock tabs: a recessed strip, the selected tab takes the panel's color so it flows into its content,
+        // the focused one gets an accent overline, unselected tabs are faint chips
+        const ImVec4 panel = colors[ImGuiCol_WindowBg];
+        const ImVec4 strip = tone(0.06f);
+        colors[ImGuiCol_TitleBg] = strip;
+        colors[ImGuiCol_TitleBgActive] = strip;
+        colors[ImGuiCol_TitleBgCollapsed] = strip;
+        colors[ImGuiCol_Tab] = WithAlpha(panel, 0.35f);
+        colors[ImGuiCol_TabDimmed] = WithAlpha(panel, 0.35f);
+        colors[ImGuiCol_TabHovered] = tone(0.16f);
+        colors[ImGuiCol_TabSelected] = panel;
+        colors[ImGuiCol_TabDimmedSelected] = panel;
+        colors[ImGuiCol_TabSelectedOverline] = Colors::Accent;
+        colors[ImGuiCol_TabDimmedSelectedOverline] = Colors::Transparent;
+
+        ImGuiStyle& style = ImGui::GetStyle();
+        style.WindowTitleAlign = ImVec2(0.0f, 0.5f);
+        style.DockingNodeHasCloseButton = false; // Each tab closes itself (on hover), no node wide X
+        style.TabRounding = 0.0f;
+        style.TabBorderSize = 0.0f;
+        style.TabBarBorderSize = 0.0f;
+        style.TabBarOverlineSize = 2.0f;
         colors[ImGuiCol_ScrollbarBg] = gray(10);
         colors[ImGuiCol_ScrollbarGrabActive] = gray(220);
         colors[ImGuiCol_SliderGrab] = gray(190);

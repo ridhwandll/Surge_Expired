@@ -5,6 +5,30 @@
 
 namespace Surge
 {	
+    // The image's own view when it has a single subresource, otherwise a view of attachment.Layer/Mip owned by the framebuffer
+    static VkImageView GetAttachmentView(const VulkanRHI& rhi, const ImageEntry& image, const FramebufferAttachment& attachment, FramebufferEntry& entry)
+    {
+        if(image.Desc.MipLevel == 1 && image.Desc.Layers == 1)
+            return image.View;
+
+        SG_ASSERT(attachment.Layer < image.Desc.Layers && attachment.Mip < image.Desc.MipLevel, "FramebufferDesc: attachment Layer/Mip out of range");
+        VkImageViewCreateInfo viewInfo = {};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = image.Image;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = VulkanUtils::ImageFormatToVkFormat(image.Desc.Format);
+        viewInfo.subresourceRange.aspectMask = VulkanUtils::GetVkImageAspectFlags(image.Desc.Format); // Depth + stencil for an attachment
+        viewInfo.subresourceRange.baseMipLevel = attachment.Mip;
+        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.baseArrayLayer = attachment.Layer;
+        viewInfo.subresourceRange.layerCount = 1;
+
+        VkImageView view = VK_NULL_HANDLE;
+        VK_CALL(vkCreateImageView(rhi.GetDevice(), &viewInfo, nullptr, &view));
+        entry.OwnedViews[entry.OwnedViewCount++] = view;
+        return view;
+    }
+
     FramebufferEntry VulkanFramebuffer::Create(const VulkanRHI& rhi, const FramebufferDesc& desc, VulkanRenderpassFactory& rpFactory, HandlePool<ImageHandle, ImageEntry>& imagePool)
     {
         SG_ASSERT(desc.Width > 0, "FramebufferDesc: Width is 0");
@@ -27,7 +51,7 @@ namespace Surge
             key.ColorFormats[i] = VulkanUtils::ImageFormatToVkFormat(tex->Desc.Format);
             key.ColorLoad[i] = desc.ColorAttachments[i].Load;
             key.ColorStore[i] = desc.ColorAttachments[i].Store;
-            views[viewCount++] = tex->View;
+            views[viewCount++] = GetAttachmentView(rhi, *tex, desc.ColorAttachments[i], entry);
 
             // Does this do auto transition? YES
             // tex->Layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -46,7 +70,7 @@ namespace Surge
             key.DepthStore = desc.DepthAttachment.Store;
             key.StencilLoad = desc.DepthAttachment.StencilLoad;
             key.StencilStore = desc.DepthAttachment.StencilStore;
-            views[viewCount++] = depth->View;
+            views[viewCount++] = GetAttachmentView(rhi, *depth, desc.DepthAttachment, entry);
 
             entry.ClearValues[entry.ClearCount].depthStencil = { 1.0f, 0 };
             entry.ClearCount++;
@@ -79,6 +103,10 @@ namespace Surge
             vkDestroyFramebuffer(rhi.GetDevice(), entry.Framebuffer, nullptr);
             entry.Framebuffer = VK_NULL_HANDLE;
         }
+
+        for(Uint i = 0; i < entry.OwnedViewCount; i++)
+            vkDestroyImageView(rhi.GetDevice(), entry.OwnedViews[i], nullptr);
+        entry.OwnedViewCount = 0;
 
         // entry.RenderPass intentionally NOT destroyed here
         entry.RenderPass = VK_NULL_HANDLE;

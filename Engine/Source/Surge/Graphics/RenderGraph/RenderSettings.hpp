@@ -245,6 +245,26 @@ namespace Surge
         static AnimationSettings Default(RenderProfile profile) { return { profile == RenderProfile::MOBILE ? 4096u : 32768u }; }
     };
 
+    // Environment lighting (EnvironmentMap): the sky captured into a cube map, GGX prefiltered for reflections (mip = roughness) and
+    // convolved for diffuse sky light. Rebuilt only when the sky or the ambient colors change. Off: the ambient colors light the scene
+    struct ReflectionSettings
+    {
+        static constexpr Uint MIN_RESOLUTION = 32;
+        static constexpr Uint MAX_RESOLUTION = 256;
+
+        bool Enable = true;
+        Uint Resolution = 128;   // Face size of the environment map, power of two (Mobile: 64)
+        float Intensity = 1.0f;  // Scales the reflections (specular), not the diffuse sky light
+        bool TimeSliced = false; // A rebuild is spread over EnvironmentMap::TIME_SLICED_STEPS frames (moving sun) instead of one (Mobile: on)
+
+        bool operator==(const ReflectionSettings&) const = default;
+        static ReflectionSettings Default(RenderProfile profile)
+        {
+            const bool mobile = profile == RenderProfile::MOBILE;
+            return { true, mobile ? 64u : 128u, 1.0f, mobile };
+        }
+    };
+
     // Everything a scene saves about rendering: RendererSettingsComponent holds one per RenderProfile, Renderer::SubmitRenderSettings applies it
     struct RenderSettings
     {
@@ -256,6 +276,7 @@ namespace Surge
         AmbientOcclusionSettings AO;
         BloomSettings Bloom;
         PostProcessSettings PostProcess;
+        ReflectionSettings Reflections;
 
         bool operator==(const RenderSettings&) const = default;
 
@@ -269,6 +290,7 @@ namespace Surge
             settings.Shadows = ShadowSettings::Default(profile);
             settings.AO = AmbientOcclusionSettings::Default(profile);
             settings.Bloom = BloomSettings::Default(profile);
+            settings.Reflections = ReflectionSettings::Default(profile);
             return settings;
         }
 
@@ -339,6 +361,12 @@ namespace Surge
             fn("PostProcess", "VignetteIntensity", settings.PostProcess.VignetteIntensity);
             fn("PostProcess", "VignetteSoftness", settings.PostProcess.VignetteSoftness);
             fn("PostProcess", "Grain", settings.PostProcess.Grain);
+
+            auto& reflections = settings.Reflections;
+            fn("Reflections", "Enable", reflections.Enable);
+            fn("Reflections", "Resolution", reflections.Resolution);
+            fn("Reflections", "Intensity", reflections.Intensity);
+            fn("Reflections", "TimeSliced", reflections.TimeSliced);
         }
     };
 

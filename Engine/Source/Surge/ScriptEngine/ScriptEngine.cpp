@@ -14,6 +14,7 @@
 #include "Bindings/ParticleBindings.hpp"
 #include "Bindings/AnimationBindings.hpp"
 #include "Bindings/DiagnosticsBindings.hpp"
+#include "Bindings/NetworkBindings.hpp"
 #include "Builtin/PerformanceOverlay.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/Profiler.hpp"
@@ -253,6 +254,7 @@ Property = {
         ScriptBinding::BindScene(sLua);
         ScriptBinding::BindStorage(sLua);
         ScriptBinding::BindDiagnostics(sLua);
+        ScriptBinding::BindNetwork(sLua);
 
         sLua->safe_script(PROPERTY_HELPERS, "=PropertyHelpers");
         PerformanceOverlay::Initialize(sLua);
@@ -270,6 +272,7 @@ Property = {
         SG_ASSERT(sLua, "ScriptEngine not initialized or already shutdown!");
 
         PerformanceOverlay::Shutdown(); // Holds Lua functions and Lua made widgets
+        ScriptBinding::ShutdownNetwork(); // Message handlers and pending HTTP callbacks hold Lua functions
 
         // TODO: Remove from here
         // UI widgets can hold Lua callbacks (sol references), they must be released while the Lua state is still alive
@@ -662,6 +665,7 @@ Property = {
         for(const sol::object& key : addedGlobals)
             globals.raw_set(key, sol::lua_nil);
 
+        ScriptBinding::ResetNetworkSession(); // Network.On handlers belong to the session's scripts
         mModuleIndex.clear(); // Scripts may have been added or renamed between sessions
         mDeltaTime = mUnscaledDeltaTime = 0.0f;
         mTime = mUnscaledTime = 0.0;

@@ -69,6 +69,7 @@ namespace Surge
         DrawShadows(settings);
         DrawAmbientOcclusion(settings);
         DrawBloom(settings);
+        DrawReflections(settings);
         DrawPostProcess(settings);
     }
 
@@ -308,6 +309,38 @@ namespace Surge
             EditorUI::TDragFloat("Clamp", &bloom.ClampValue, 10.0f, 1.0f, 65000.0f, "%.0f");
             EditorUI::THint("Max HDR value fed into bloom");
         }
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    void RendererSettingsInspector::DrawReflections(RenderSettings& settings)
+    {
+        ImGui::PushID("Reflections");
+        ReflectionSettings& reflections = settings.Reflections;
+        if(!EditorUI::TSection("Reflections"))
+        {
+            ImGui::PopID();
+            return;
+        }
+        EditorUI::TCheckbox("Enabled", &reflections.Enable);
+        EditorUI::THint("The sky captured into a cube map: reflections + the sky's diffuse light. Rebuilt only when the sky changes. Off: the ambient colors light the scene");
+
+        ImGui::BeginDisabled(!reflections.Enable);
+        EditorUI::TDragFloat("Intensity", &reflections.Intensity, 0.01f, 0.0f, 4.0f, "%.2f");
+        EditorUI::THint("Scales the reflections, not the sky's diffuse light");
+
+        constexpr std::array<Uint, 4> resolutions = { 32, 64, 128, 256 };
+        constexpr const char* resolutionNames[] = { "32", "64", "128", "256" };
+        static_assert(IM_ARRAYSIZE(resolutionNames) == resolutions.size());
+        static_assert(resolutions.front() == ReflectionSettings::MIN_RESOLUTION && resolutions.back() == ReflectionSettings::MAX_RESOLUTION);
+        int resolutionIndex = static_cast<int>(std::lower_bound(resolutions.begin(), resolutions.end(), reflections.Resolution) - resolutions.begin());
+        resolutionIndex = std::min(resolutionIndex, static_cast<int>(resolutions.size()) - 1);
+        if(EditorUI::TCombo("Resolution", &resolutionIndex, resolutionNames, IM_ARRAYSIZE(resolutionNames)))
+            reflections.Resolution = resolutions[resolutionIndex];
+        EditorUI::THint("Face size of the cube map: sharper mirror reflections, a longer rebuild. GPU memory: 64 = 0.5 MB, 128 = 2 MB, 256 = 8 MB");
+
+        EditorUI::TCheckbox("Time Sliced", &reflections.TimeSliced);
+        EditorUI::THint("Spreads a rebuild over 8 frames, so a moving sun costs a slice per frame. Off: rebuilt in the frame the sky changed");
         ImGui::EndDisabled();
         ImGui::PopID();
     }

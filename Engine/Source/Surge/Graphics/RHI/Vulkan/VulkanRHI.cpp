@@ -14,6 +14,7 @@
 #include "Surge/Core/Logger/Logger.hpp"
 #include "Surge/Utility/Platform.hpp"
 #include "Surge/Core/Raptor/Reader.hpp"
+
 #include <cstdio>
 #include <chrono>
 
@@ -21,10 +22,26 @@
 #include <android/native_window.h>
 #endif
 #include "Backends/imgui_impl_vulkan.h"
-#include <SurgeReflect/Enum.hpp>
+#include "SurgeReflect/Enum.hpp"
 
 #define SURGE_VK_PIPELINE_CACHE_FILE "SurgeVkPipelineCache.bin"
 
+//////////////////////////////////////////////
+// Toggle Fore Validation Layers in release
+#define FORCE_VALIDATION 0
+
+#if FORCE_VALIDATION == 1
+#define ENABLE_IF_VK_VALIDATION(x) { x; }
+#else
+#ifdef SURGE_DEBUG
+#define ENABLE_IF_VK_VALIDATION(x) { x; }
+#else
+#define ENABLE_IF_VK_VALIDATION(x)
+#endif // SURGE_DEBUG
+#endif
+//////////////////////////////////////////////
+
+//////////////////////////////////////////////
 #define LOG_OBJ_CREATION_DELETION 0
 #if LOG_OBJ_CREATION_DELETION
 #define VK_RHI_LOG(x) x
@@ -37,6 +54,7 @@
 #else
 #define LOG_FORGOT_DELETE(x, h)
 #endif
+//////////////////////////////////////////////
 
 namespace Surge
 {
@@ -858,6 +876,14 @@ namespace Surge
         SG_ASSERT(entry, "VulkanRHI::CmdTransitionTextureLayout: invalid TextureHandle");
         VkImageLayout vkLayout = VulkanUtils::ImageUsageToVkLayout(newLayout); // Validate newLayout is compatible with our supported usages
         VulkanImage::TransitionLayout(cmd, *entry, vkLayout);
+    }
+
+    void VulkanRHI::CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h)
+    {
+        ImageEntry* entry = mTexturePool.Get(h);
+        SG_ASSERT(entry, "VulkanRHI::CmdGenerateMipmaps: invalid ImageHandle");
+        SG_ASSERT(entry->Desc.MipLevel > 1 && (entry->Desc.Usage & ImageUsage::TRANSFER_DST), "VulkanRHI::CmdGenerateMipmaps: the image needs mips and TRANSFER_DST usage");
+        VulkanImage::RecordMipmapGeneration(*this, mFrame.GetFrame(ctx.FrameIndex).CmdBuffer, *entry);
     }
 
     void VulkanRHI::CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor)

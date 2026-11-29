@@ -32,6 +32,8 @@ namespace Surge::ScriptBinding
                       "CPUName", counters.CPUName, "CPUThreads", counters.CPUThreads,
                       "ScreenWidth", counters.ScreenWidth, "ScreenHeight", counters.ScreenHeight, "RenderWidth", counters.RenderWidth,
                       "RenderHeight", counters.RenderHeight, "RenderScale", counters.RenderScale);
+        stats.raw_set("NetRole", counters.NetRole, "NetPeers", counters.NetPeers, "NetPingMs", counters.NetPingMs, "NetKBIn", counters.NetKBInPerSec,
+                      "NetKBOut", counters.NetKBOutPerSec);
 
         // Groups[i] = { Name, Ms }, slowest first. The entry tables are reused, the ones past GroupCount are dropped
         sol::optional<sol::table> existingGroups = stats.raw_get<sol::optional<sol::table>>("Groups");

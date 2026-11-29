@@ -3,9 +3,14 @@
 #include "Surge/Graphics/RHI/Vulkan/VulkanRHI.hpp"
 #include "Surge/Graphics/RHI/Vulkan/VulkanUtils.hpp"
 
+// Set to 1 for debugging the descriptor set creation and destruction
+#define LOG_DESCRIPTOR_SET_CREATION_DESTRUCTION_COUNT 0
+
 namespace Surge
 {
+#if LOG_DESCRIPTOR_SET_CREATION_DESTRUCTION_COUNT
     static Uint sActiveDescriptorSets = 0;
+#endif
 
     DescriptorSetEntry VulkanDescriptorSet::Create(const VulkanRHI& rhi, const PipelineEntry* pipeline, Uint setNumber, DescriptorUpdateFrequency frequency, const char* debugName /*= nullptr*/)
     {
@@ -26,15 +31,23 @@ namespace Surge
             allocInfo.descriptorPool = pools[i];
             allocInfo.descriptorSetCount = 1;
             allocInfo.pSetLayouts = &layout;
-            VK_CALL(vkAllocateDescriptorSets(device, &allocInfo, &entry.Sets[i]));
+            VkResult res = vkAllocateDescriptorSets(device, &allocInfo, &entry.Sets[i]);
 
+            if(res == VK_ERROR_OUT_OF_POOL_MEMORY)
+                Log<Severity::Fatal>("vkAllocateDescriptorSets returned VK_ERROR_OUT_OF_POOL_MEMORY");
+
+#if SURGE_DEBUG
+            VK_CALL(res);
+#endif
 
             String name = String(debugName) + (entry.Count > 1 ? " [Frame " + std::to_string(i) + "]" : "");
             SET_VK_DEBUG_NAME(rhi, VK_OBJECT_TYPE_DESCRIPTOR_SET, (uint64_t)entry.Sets[i], name);
         }
 
+#if LOG_DESCRIPTOR_SET_CREATION_DESTRUCTION_COUNT
         sActiveDescriptorSets++;
-        //Log<Severity::Info>("VulkanDescriptorSet::Create: Active descriptor sets: {0}", sActiveDescriptorSets);
+        Log<Severity::Info>("VulkanDescriptorSet::Create: Active descriptor sets: {0}", sActiveDescriptorSets);
+#endif
         return entry;
     }
 
@@ -123,8 +136,10 @@ namespace Surge
             vkFreeDescriptorSets(device, pool, 1, &entry.Sets[index]);
             entry.Sets[index] = VK_NULL_HANDLE;
         }
+#if LOG_DESCRIPTOR_SET_CREATION_DESTRUCTION_COUNT
         sActiveDescriptorSets--;
-        //Log<Severity::Trace>("VulkanDescriptorSet::Destroy: Active descriptor sets remaining: {0}", sActiveDescriptorSets);
+        Log<Severity::Trace>("VulkanDescriptorSet::Destroy: Active descriptor sets remaining: {0}", sActiveDescriptorSets);
+#endif
     }
 
 }

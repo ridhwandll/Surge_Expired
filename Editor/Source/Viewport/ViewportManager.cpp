@@ -217,7 +217,6 @@ namespace Surge
         OpenGameView();
     }
 
-
     void ViewportManager::OnPlayStop()
     {
         if(mActiveScene)

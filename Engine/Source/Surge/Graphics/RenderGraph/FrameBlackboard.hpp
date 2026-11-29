@@ -60,9 +60,13 @@ namespace Surge
         bool EnableSunDisk = true;
 
         // GI
+        bool AmbientFromSky = true; // Diffuse ambient from the environment map's sky instead of the three colors (needs reflections enabled)
+        float SkyLightIntensity = 1.0f; // Scales that diffuse sky light (shading only, no rebuild)
         glm::vec3 SkyAmbient { 0.35f, 0.55f, 0.90f };
         glm::vec3 HorizonAmbient { 0.45f, 0.52f, 0.60f };
         glm::vec3 GroundAmbient { 0.12f, 0.11f, 0.10f };
+
+        glm::vec3 GetSunDirection() const { return Surge::GetSunDirection(Elevation, Azimuth); } // Toward the sun
     };
 
     // CPU-side submit commands
@@ -207,6 +211,15 @@ namespace Surge
 
         // GI & skybox
         Environnment Env;
+
+        // Environment lighting, set by the Renderer before the graph executes (EnvironmentMap: the main one, or an isolated view's own)
+        ReflectionSettings Reflections = ReflectionSettings::Default(PLATFORM_RENDER_PROFILE);
+        ImageHandle EnvironmentMap;           // GGX prefiltered cube, mip = roughness * EnvironmentMaxLod
+        ImageHandle IrradianceMap;            // Diffuse cube
+        SamplerHandle EnvironmentSampler;
+        float EnvironmentMaxLod = 0.0f;
+        Uint EnvironmentVersion = 0;          // Bumped when the maps swap or are recreated, samplers rewrite their descriptors
+        bool HasEnvironmentMap = false;       // Baked from this frame's environment: false = reflections off, the ambient colors light the scene
 
         LightingSettings Lighting = LightingSettings::Default(PLATFORM_RENDER_PROFILE);
         ParticleSettings Particles = ParticleSettings::Default(PLATFORM_RENDER_PROFILE);

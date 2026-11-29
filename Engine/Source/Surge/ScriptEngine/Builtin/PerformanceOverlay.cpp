@@ -38,7 +38,7 @@ local WIDTH, STRIP, MARGIN, PAD, GAP = 300, 24, 8, 10, 3
 local INNER = WIDTH - PAD * 2
 local GRAPH_BARS, GRAPH_HEIGHT = 60, 40
 local GROUP_ROWS, ROW_HEIGHT = 5, 16
-local COUNTER_HEIGHT = 98 -- Seven lines at 11
+local COUNTER_HEIGHT = 112 -- Eight lines at 11
 local TAG = 30 -- CPU/GPU tag column in front of the device names
 local COLUMN = (INNER - 16) / 2 -- Counters: two label/value columns with a gutter
 local TEXT_INTERVAL = 0.25
@@ -152,9 +152,9 @@ local function Build()
     -- Counters: two columns, each a label text (left) and a value text (right aligned) of six lines
     local top = TextVerticalAlignment.TOP
     local right = PAD + COLUMN + 16
-    Label(detail, PAD, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Draws / tris\nMeshes\nLights\nParticles\nUI items\nAnimators\nCPU threads"
+    Label(detail, PAD, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Draws / tris\nMeshes\nLights\nParticles\nUI items\nAnimators\nCPU threads\nNetwork"
     ui.left = Label(detail, PAD, y, COLUMN, COUNTER_HEIGHT, 11, TEXT, TextAlignment.RIGHT, top)
-    Label(detail, right, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Entities\nGPU memory\nLua memory\nResolution\nRender scale\nThermal\nCPU load"
+    Label(detail, right, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Entities\nGPU memory\nLua memory\nResolution\nRender scale\nThermal\nCPU load\nPing / KB/s"
     ui.right = Label(detail, right, y, COLUMN, COUNTER_HEIGHT, 11, TEXT, TextAlignment.RIGHT, top)
     y = y + COUNTER_HEIGHT + 6
 
@@ -226,12 +226,15 @@ local function UpdateText(target)
     local wait = stats.GPUTiming and stats.GPUDisplayWaitMs or 0
     ui.gpuTitle.Text = wait > 0.05 and format("GPU WORK  (DISPLAY WAIT %.2f MS)", wait) or "GPU WORK"
     UpdateGroups()
-    ui.left.Text = format("%d / %s\n%d\n%d / %d\n%s / %s\n%d\n%d\n%d", stats.DrawCalls, Count(stats.Triangles), stats.Meshes, stats.Lights, stats.MaxLights,
-                          Count(stats.Particles), Count(stats.MaxParticles), stats.UIItems, stats.Animators, stats.CPUThreads)
-    ui.right.Text = format("%d\n%d / %d MB\n%.1f MB\n%dx%d\n%.2fx\n%s\n%s", stats.Entities, stats.GPUMemoryMB, stats.GPUMemoryBudgetMB,
+    local online = stats.NetRole ~= "none"
+    ui.left.Text = format("%d / %s\n%d\n%d / %d\n%s / %s\n%d\n%d\n%d\n%s", stats.DrawCalls, Count(stats.Triangles), stats.Meshes, stats.Lights, stats.MaxLights,
+                          Count(stats.Particles), Count(stats.MaxParticles), stats.UIItems, stats.Animators, stats.CPUThreads,
+                          online and format("%s %d", stats.NetRole, stats.NetPeers) or "off")
+    ui.right.Text = format("%d\n%d / %d MB\n%.1f MB\n%dx%d\n%.2fx\n%s\n%s\n%s", stats.Entities, stats.GPUMemoryMB, stats.GPUMemoryBudgetMB,
                            collectgarbage("count") / 1024, stats.RenderWidth, stats.RenderHeight, stats.RenderScale,
                            stats.Thermal ~= "" and stats.Thermal or "n/a",
-                           stats.CPUUsage >= 0 and format("%d%%", floor(stats.CPUUsage + 0.5)) or "--") -- The first second has no sample yet
+                           stats.CPUUsage >= 0 and format("%d%%", floor(stats.CPUUsage + 0.5)) or "--", -- The first second has no sample yet
+                           online and format("%d ms  %.1f/%.1f", floor(stats.NetPingMs + 0.5), stats.NetKBIn, stats.NetKBOut) or "--")
 end
 
 local function Update(dt)

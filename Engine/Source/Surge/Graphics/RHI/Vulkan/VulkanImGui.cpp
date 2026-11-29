@@ -165,10 +165,20 @@ namespace Surge
         constexpr const char* boldfontPath    = "Engine/Assets/Fonts/Roboto_SemiCondensed-Bold.ttf";
         constexpr const char* italicfontPath  = "Engine/Assets/Fonts/Roboto_SemiCondensed-Italic.ttf";
 
+        // (Rid) Copied from gemini - not checked
+        static const ImWchar mathRanges[] = {
+            0x0020, 0x00FF, // Basic Latin + Latin Supplement (° ± × ÷)
+            0x0370, 0x03FF, // Greek and Coptic (α β γ π Δ Σ Ω)
+            0x2030, 0x207F, // Primes & Superscripts (′ ″ ⁿ)
+            0x2190, 0x21FF, // Arrows (← → ⇒ ⇔)
+            0x2200, 0x22FF, // Mathematical Operators (∀ ∂ ∃ ∅ ∆ ∇ ∈ ∑ √ ∞ ∫ ≈ ≠ ≤ ≥ ⊂ ⊕ ⊥)
+            0,              // Null terminator required by ImGui
+        };
+
 #ifdef SURGE_PLATFORM_WINDOWS
-        io.Fonts->AddFontFromFileTTF(regularfontPath, style.FontSizeBase);
-        io.Fonts->AddFontFromFileTTF(boldfontPath, style.FontSizeBase);
-        io.Fonts->AddFontFromFileTTF(italicfontPath, style.FontSizeBase);
+        io.Fonts->AddFontFromFileTTF(regularfontPath, style.FontSizeBase, nullptr, mathRanges);
+        io.Fonts->AddFontFromFileTTF(boldfontPath, style.FontSizeBase, nullptr, mathRanges);
+        io.Fonts->AddFontFromFileTTF(italicfontPath, style.FontSizeBase, nullptr, mathRanges);
 #elif defined(SURGE_PLATFORM_ANDROID)
         LoadImGuiFont(regularfontPath, style.FontSizeBase);
         LoadImGuiFont(boldfontPath, style.FontSizeBase);

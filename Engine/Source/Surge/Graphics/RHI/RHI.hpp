@@ -4,14 +4,7 @@
 #include "Surge/Graphics/RHI/RHIHandle.hpp"
 #include "Surge/Graphics/RHI/RHIDescs.hpp"
 #include "Surge/Graphics/RHI/RHIFrameContext.hpp"
-
-#if defined(SURGE_PLATFORM_WINDOWS) || defined(SURGE_PLATFORM_ANDROID)
-#include "Surge/Graphics/RHI/Vulkan/VulkanRHI.hpp"
-namespace Surge { using BackendRHI = VulkanRHI; }
-#elif defined(SURGE_PLATFORM_APPLE)
-#include "Surge/Graphics/RHI/Metal/MetalRHI.hpp" // ERROR: This file doesn't exist yet, but will be implemented in the future when we add support for Apple platforms
-namespace Surge { using BackendRHI = MetalRHI; }
-#endif
+#include "Surge/Graphics/RHI/BackendRHI.hpp"
 
 namespace Surge
 {
@@ -113,6 +106,8 @@ namespace Surge
         void CmdBeginRenderPass(const FrameContext& ctx, FramebufferHandle h) { mBackendRHI.CmdBeginRenderPass(ctx, h); }
         void CmdEndRenderPass(const FrameContext& ctx, FramebufferHandle h) { mBackendRHI.CmdEndRenderPass(ctx, h); }
         void CmdTransitionImageLayout(const FrameContext& ctx, ImageHandle h, ImageUsage newLayout) { mBackendRHI.CmdTransitionImageLayout(ctx, h, newLayout); }
+        // Outside render passes: blits level 0 of every layer down the mip chain (TRANSFER_DST usage, a blittable format such as RGBA16F), leaves it SAMPLED
+        void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h) { mBackendRHI.CmdGenerateMipmaps(ctx, h); }
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor) { mBackendRHI.CmdSetDepthBias(ctx, constantFactor, clamp, slopeFactor); }
         void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height) { mBackendRHI.CmdSetViewport(ctx, x, y, width, height); } // Viewport + scissor, inside a render pass (Example: one region of a shadow atlas)
         void ShowMetricsWindow(float frameTimeMilliseconds) { mBackendRHI.ShowPoolDebugImGuiWindow(frameTimeMilliseconds); }
@@ -120,7 +115,7 @@ namespace Surge
         ImTextureID AddImGuiImage(ImageHandle h) { return mBackendRHI.AddImGuiImage(h); }
         ImTextureID GetImGuiImage(ImageHandle h) { return mBackendRHI.GetImGuiImage(h); }
 
-        BackendRHI& GetBackendRHI() { return mBackendRHI; } // TODO: REMOVE
+        //BackendRHI& GetBackendRHI() { return mBackendRHI; } // TODO: REMOVE
     private:
         BackendRHI mBackendRHI;
     };

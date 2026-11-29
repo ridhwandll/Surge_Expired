@@ -26,6 +26,7 @@ namespace Surge
         SG_ASSERT(desc.Height > 0, "TextureDesc::Height must be > 0");
         SG_ASSERT(desc.MipLevel > 0, "TextureDesc::Mips must be > 0");
         SG_ASSERT(desc.Layers > 0, "TextureDesc::Layers must be > 0");
+        SG_ASSERT(!desc.Cube || (desc.Layers == 6 && desc.Width == desc.Height), "TextureDesc: a cube image needs 6 layers and square faces");
 
         // Transient attachments Tf are these?
         // Transient attachments are images used for intermediate data that only exists during a single render pass.
@@ -45,6 +46,7 @@ namespace Surge
         // VkImage
         VkImageCreateInfo imageInfo = {};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        imageInfo.flags = desc.Cube ? static_cast<VkImageCreateFlags>(VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) : 0u;
         imageInfo.imageType = VK_IMAGE_TYPE_2D;
         imageInfo.format = VulkanUtils::ImageFormatToVkFormat(desc.Format);
         imageInfo.extent = { desc.Width, desc.Height, 1 };
@@ -88,7 +90,7 @@ namespace Surge
         VkImageViewCreateInfo viewInfo = {};
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = entry.Image;
-        viewInfo.viewType = desc.Layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.viewType = desc.Cube ? VK_IMAGE_VIEW_TYPE_CUBE : (desc.Layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
         viewInfo.format = VulkanUtils::ImageFormatToVkFormat(desc.Format);
         viewInfo.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
         viewInfo.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
@@ -334,6 +336,13 @@ namespace Surge
         TransitionLayout(cb, *entry, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
+    void VulkanImage::RecordMipmapGeneration(VulkanRHI& rhi, VkCommandBuffer cmd, ImageEntry& entry)
+    {
+        // Every level to TRANSFER_DST first (level 0 keeps its content: the barrier comes from its rendered layout, not UNDEFINED)
+        TransitionLayout(cmd, entry, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        GenerateMipmaps(rhi, cmd, entry);
+    }
+
     void VulkanImage::GenerateMipmaps(VulkanRHI& rhi, VkCommandBuffer cmd, ImageEntry& entry)
     {
         const Uint mipCount = entry.Desc.MipLevel;
@@ -351,7 +360,7 @@ namespace Surge
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         barrier.subresourceRange.baseArrayLayer = 0;
-        barrier.subresourceRange.layerCount = 1;
+        barrier.subresourceRange.layerCount = entry.Desc.Layers; // Every layer (cube faces) at once
         barrier.subresourceRange.levelCount = 1; // one mip at a time
 
         int32_t mipWidth = static_cast<int32_t>(entry.Desc.Width);
@@ -377,14 +386,14 @@ namespace Surge
             blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             blit.srcSubresource.mipLevel = i - 1;
             blit.srcSubresource.baseArrayLayer = 0;
-            blit.srcSubresource.layerCount = 1;
+            blit.srcSubresource.layerCount = entry.Desc.Layers;
 
             blit.dstOffsets[0] = { 0, 0, 0 };
             blit.dstOffsets[1] = { nextWidth, nextHeight, 1 };
             blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             blit.dstSubresource.mipLevel = i;
             blit.dstSubresource.baseArrayLayer = 0;
-            blit.dstSubresource.layerCount = 1;
+            blit.dstSubresource.layerCount = entry.Desc.Layers;
 
             vkCmdBlitImage(cmd, entry.Image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, entry.Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
 

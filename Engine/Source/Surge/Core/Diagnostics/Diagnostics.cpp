@@ -6,6 +6,7 @@
 #include "Surge/Core/Time/Clock.hpp"
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
+#include "Surge/Network/Network.hpp"
 #include "Surge/Utility/Platform.hpp"
 
 #include <algorithm>
@@ -237,6 +238,13 @@ namespace Surge
 
         const Ref<Scene> scene = Core::GetClient()->GetRuntimeScene();
         mCounters.Entities = scene ? static_cast<Uint>(scene->GetRegistry().alive()) : 0;
+
+        const NetStats& net = Core::GetNetwork()->GetStats();
+        mCounters.NetRole = net.Role == NetRole::SERVER ? "server" : net.Role == NetRole::CLIENT ? "client" : "none";
+        mCounters.NetPeers = net.Peers;
+        mCounters.NetPingMs = net.PingMs;
+        mCounters.NetKBInPerSec = net.KBInPerSec;
+        mCounters.NetKBOutPerSec = net.KBOutPerSec;
     }
 
     void Diagnostics::Publish()

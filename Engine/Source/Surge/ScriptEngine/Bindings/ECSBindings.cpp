@@ -347,6 +347,7 @@ namespace Surge::ScriptBinding
                                          "Radius", BIND_PROP(LightComponent, Radius),
                                          "Falloff", BIND_PROP(LightComponent, Falloff),
                                          "Type", BIND_PROP(LightComponent, Type),
+                                         "FollowSun", BIND_PROP(LightComponent, FollowSun),
                                          STRICT_READ(LightComponent));
 
         lua.new_usertype<EnvironmentComponent>("EnvironmentComponent", sol::no_constructor,
@@ -357,6 +358,8 @@ namespace Surge::ScriptBinding
                                                "Exposure", BIND_PROP(EnvironmentComponent, Exposure),
                                                "SunIntensity", BIND_PROP(EnvironmentComponent, SunIntensity),
                                                "EnableSunDisk", BIND_PROP(EnvironmentComponent, EnableSunDisk),
+                                               "AmbientFromSky", BIND_PROP(EnvironmentComponent, AmbientFromSky),
+                                               "SkyLightIntensity", BIND_PROP(EnvironmentComponent, SkyLightIntensity),
                                                "SkyAmbient", BIND_PROP(EnvironmentComponent, SkyAmbient),
                                                "HorizonAmbient", BIND_PROP(EnvironmentComponent, HorizonAmbient),
                                                "GroundAmbient", BIND_PROP(EnvironmentComponent, GroundAmbient),
@@ -424,6 +427,13 @@ namespace Surge::ScriptBinding
                                               "ShowAOOnly", BIND_PROP(PostProcessSettings, ShowAOOnly),
                                               STRICT_READ(PostProcessSettings));
 
+        lua.new_usertype<ReflectionSettings>("ReflectionSettings", sol::no_constructor,
+                                             "Enable", BIND_PROP(ReflectionSettings, Enable),
+                                             "Resolution", BIND_PROP(ReflectionSettings, Resolution),
+                                             "Intensity", BIND_PROP(ReflectionSettings, Intensity),
+                                             "TimeSliced", BIND_PROP(ReflectionSettings, TimeSliced),
+                                             STRICT_READ(ReflectionSettings));
+
         lua.new_usertype<RenderSettings>("RenderSettings", sol::no_constructor,
                                          "RenderScale", BIND_PROP(RenderSettings, RenderScale),
                                          "MaxLights", sol::property([](RenderSettings& s) { return s.Lighting.MaxLights; }, [](RenderSettings& s, Uint v) { s.Lighting.MaxLights = v; }),
@@ -434,6 +444,7 @@ namespace Surge::ScriptBinding
                                          "AO", sol::readonly_property([](RenderSettings& s) -> AmbientOcclusionSettings* { return &s.AO; }),
                                          "Bloom", sol::readonly_property([](RenderSettings& s) -> BloomSettings* { return &s.Bloom; }),
                                          "PostProcess", sol::readonly_property([](RenderSettings& s) -> PostProcessSettings* { return &s.PostProcess; }),
+                                         "Reflections", sol::readonly_property([](RenderSettings& s) -> ReflectionSettings* { return &s.Reflections; }),
                                          STRICT_READ(RenderSettings));
 
         lua.new_usertype<RendererSettingsComponent>("RendererSettingsComponent", sol::no_constructor,

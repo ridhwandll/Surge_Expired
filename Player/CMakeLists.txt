@@ -5,6 +5,7 @@ file(GLOB_RECURSE SOURCE_FILES Source/*.cpp Source/*.hpp)
 
 if(WIN32)
     add_executable(Player WIN32 ${SOURCE_FILES})
+    #add_executable(Player ${SOURCE_FILES}) #For debugging
 else()
     add_executable(Player ${SOURCE_FILES})
 endif()

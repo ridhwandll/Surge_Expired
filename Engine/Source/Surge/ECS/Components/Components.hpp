@@ -148,6 +148,7 @@ namespace Surge
         float Radius = 3.0f;
         float Falloff = 1.0f;
         LightType Type = LightType::POINT;
+        bool FollowSun = false; // Directional: shines from the active Environment's sun (Elevation/Azimuth) instead of the entity's rotation
         SURGE_REFLECTION_ENABLE;
     };
 
@@ -161,9 +162,13 @@ namespace Surge
         float SunIntensity = 5.0f;
         bool EnableSunDisk = true;
 
+        bool AmbientFromSky = true; // Diffuse ambient from the sky (environment map) instead of Sky/Horizon, Ground still lights below the horizon
+        float SkyLightIntensity = 1.0f; // Scales the sky's diffuse light: the visible sky (Exposure) and the light it casts are tuned apart
         glm::vec3 SkyAmbient { 0.35f, 0.55f, 0.90f };
         glm::vec3 HorizonAmbient { 0.45f, 0.52f, 0.60f };
         glm::vec3 GroundAmbient { 0.12f, 0.11f, 0.10f };
+
+        glm::vec3 GetSunDirection() const { return Surge::GetSunDirection(Elevation, Azimuth); } // Toward the sun
 
         SURGE_REFLECTION_ENABLE;
     };

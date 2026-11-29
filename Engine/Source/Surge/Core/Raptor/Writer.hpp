@@ -73,7 +73,7 @@ namespace Rapt0R
             if(this != &other)
             {
                 if(mOwnsMemory && mStart)
-                    std::free(mStart);
+                    Rapt0R::Free(mStart);
 
                 mStart = other.mStart;
                 mCur = other.mCur;

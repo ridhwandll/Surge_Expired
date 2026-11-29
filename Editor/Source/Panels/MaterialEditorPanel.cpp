@@ -352,8 +352,12 @@ namespace Surge
 
         // Next to the mesh the material comes from, Assets/Materials when it is unknown
         Path folder = AssetFileOps::GetAssetsRoot() / "Materials";
+
         if(mOwnerMesh && mOwnerMesh->GetID())
             folder = Path(AssetDatabase::Get().GetAbsolutePath(am->GetMetadata(mOwnerMesh->GetID()).RelativePath)).parent_path();
+
+        // TODO: Fix later
+        //(Rid) The engine crashes when trying to make a Editable copy out of the Default Meshes as the folder ends with "Engine:"
 
         Ref<Material> copy;
         const Path path = CreateMaterialFile(folder, MakeFileName(mMaterial->GetName()), copy);
@@ -531,23 +535,23 @@ namespace Surge
         const String meshName = mOwnerMesh && mOwnerMesh->GetID() ? Filesystem::GetFilenameWithExt(am->GetMetadata(mOwnerMesh->GetID()).RelativePath) : String("a mesh file");
 
         ImGui::PushStyleColor(ImGuiCol_Border, EditorUI::Colors::AccentMuted);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 2.0f);
         if(ImGui::BeginChild("##ReadOnlyBanner", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding))
         {
             ImGui::PushStyleColor(ImGuiCol_Text, EditorUI::Colors::AccentSoft);
             {
                 EditorUI::ScopedBoldFont bold;
-                ImGui::TextUnformatted("Read-only glTF material");
+                ImGui::TextUnformatted("READ ONLY glTF material");
             }
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::Text("It lives inside %s and is rebuilt from it on every import, so edits here would be lost.", meshName.c_str());
+            ImGui::Text("It lives inside %s and is rebuilt from it on every import, so edits here would be lost!", meshName.c_str());
             ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
 
             if(ImGui::Button("Make Editable Copy"))
                 MakeEditableCopy();
-            EditorUI::DelayedToolTip(mOwnerMesh ? "Saves a .smat with the same values next to the mesh and uses it for this mesh slot"
-                                                : "Saves a .smat with the same values to Assets/Materials");
+
+            EditorUI::DelayedToolTip(mOwnerMesh ? "Saves a .smat with the same values next to the mesh and uses it for this mesh slot" : "Saves a .smat with the same values to Assets/Materials");
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
@@ -616,7 +620,7 @@ namespace Surge
         if(BeginSection("Metallic & Roughness"))
         {
             sliderRow("Metallic", "Metallic", "Multiplied by the packed map's blue channel");
-            sliderRow("Roughness", "Roughness", "Multiplied by the packed map's green channel");
+            sliderRow("Roughness", "Roughness", "Multiplied by the packed map's green channel (1 - green with Green is Smoothness)");
             sliderRow("Reflectance", "Reflectance", "Specular strength of non-metals, 0.5 = 4% (most materials)");
             DrawTextureSlot("Packed Map", PACKED_SLOT);
             EndSection();
@@ -650,8 +654,8 @@ namespace Surge
 
         const int use = texture ? 1 : 0;
         mMaterial->Set<int>(info.UseFlag, use);
-        if(info.SecondUseFlag)
-            mMaterial->Set<int>(info.SecondUseFlag, use);
+        if(info.SecondUseFlag) // UseRoughnessMap 2 (green = smoothness) survives swapping the map
+            mMaterial->Set<int>(info.SecondUseFlag, texture ? (mMaterial->Get<int>(info.SecondUseFlag) == 2 ? 2 : 1) : 0);
         MarkChanged();
     }
 
@@ -752,6 +756,18 @@ namespace Surge
             useFlagCheckbox("Use Metallic (B)", info.UseFlag, "Metallic is multiplied by the map's blue channel");
             ImGui::SameLine();
             useFlagCheckbox("Use Roughness (G)", info.SecondUseFlag, "Roughness is multiplied by the map's green channel");
+
+            // UseRoughnessMap 2: Unity style maps store smoothness (1 - roughness) in green, glTF stores roughness
+            const int roughnessUse = mMaterial->Get<int>(info.SecondUseFlag);
+            ImGui::BeginDisabled(roughnessUse == 0);
+            bool smoothness = roughnessUse == 2;
+            if(ImGui::Checkbox("Green is Smoothness", &smoothness))
+            {
+                mMaterial->Set<int>(info.SecondUseFlag, smoothness ? 2 : 1);
+                MarkChanged();
+            }
+            EditorUI::DelayedToolTip("The map stores smoothness (Unity convention, e.g. Imphenzia PixPal) instead of glTF's roughness: roughness = 1 - green");
+            ImGui::EndDisabled();
         }
         else
         {

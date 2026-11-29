@@ -45,5 +45,8 @@ namespace Surge
         WindowState mWindowState;
         HWND mWin32Window;
         float mCaptionHeight = 35.0f;
+        bool mIsWindowResizing = false;
+
+        HBITMAP mSplashBitmap;         //Image when Resizing
     };
 } // namespace Surge

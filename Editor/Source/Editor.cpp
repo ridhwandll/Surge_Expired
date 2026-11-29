@@ -8,6 +8,7 @@
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
+#include "Surge/Network/Network.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 
 #include "Surge/Utility/Platform.hpp"
@@ -305,6 +306,7 @@ namespace Surge
 
         // The runtime scene removed its canvases, this also drops roots set with SetUIRoot() from regular scripts so no UI leaks into edit mode
         mRenderer->GetUIManager().ClearCanvases();
+        Core::GetNetwork()->Reset();             // Closes the session's connections and discovery, drops pending HTTP callbacks (they hold Lua functions)
         Core::GetScriptEngine()->ResetSession(); // Releases the session's modules and globals (they may still reference runtime entities)
         Core::SetTimeScale(1.0f);
 
@@ -1037,7 +1039,7 @@ int main()
     Surge::ClientOptions clientOptions;
     clientOptions.EnableImGui = true;
     clientOptions.RenderFinalImageToSwapchian = false; // We grab the imgui image id from renderer
-    clientOptions.WindowDescription = {1280, 720, "Surge Editor", Surge::WindowFlags::NO_TITLEBAR};
+    clientOptions.WindowDescription = Surge::WindowDesc(1280, 720, "Surge Editor", Surge::WindowFlags::NO_TITLEBAR, glm::vec4(Surge::EditorUI::Colors::Accent));
 
     Surge::EditorConsole::Install(); // Before Core::Initialize so the Console also shows the engine startup logs
     Surge::ShaderManager::SetCompileHook(&Surge::ShaderCompiler::CompileIfOutdated); // The Renderer loads the engine shaders during Core::Initialize

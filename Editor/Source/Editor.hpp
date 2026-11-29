@@ -106,7 +106,7 @@ namespace Surge
         void RequestHistoryJump(size_t position); //Only used in history panel
 
         void ConfirmDiscardChanges(const char* action, std::function<void()> onConfirm); // Runs onConfirm right away when nothing is unsaved
-
+        const EditorTitleBar& GetTitlebar() { return mTitleBar; }
     private:
         void UpdateGameResolution(); // Runtime cameras follow the Game view's size
         void OnImGuiRender();

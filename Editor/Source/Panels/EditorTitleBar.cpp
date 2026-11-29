@@ -12,6 +12,7 @@
 #include "Console/EditorConsole.hpp"
 #include "Panels/ConsolePanel.hpp"
 #include "Panels/ContentBrowserPanel.hpp"
+#include "Panels/UIEditorPanel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -427,7 +428,10 @@ namespace Surge
             if(playing)
                 mEditor->OnRuntimeEnd();
             else
+            {
+                mEditor->GetPanelManager().GetPanel<UIEditorPanel>()->Save();
                 mEditor->OnRuntimeStart();
+            }
         }
         if(playing)
             ImGui::PopStyleColor(3);

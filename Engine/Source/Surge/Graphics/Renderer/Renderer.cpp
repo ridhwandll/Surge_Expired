@@ -63,6 +63,8 @@ namespace Surge
         mShaderManager.Load("Particle.glsl");
         mShaderManager.Load("Renderer3DSkinned.glsl");
         mShaderManager.Load("ShadowSkinned.glsl");
+        mShaderManager.Load("EnvironmentCapture.glsl");
+        mShaderManager.Load("EnvironmentFilter.glsl");
 
         mRHI = CreateScope<GraphicsRHI>();
         mRHI->Initialize(window, clientOptions.EnableImGui);
@@ -163,6 +165,10 @@ namespace Surge
             blackBoard.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
         CreateSkinBuffers(blackBoard, "SkinMatrices");
 
+        // Before the passes set up: GeometryPass writes the maps into its descriptor sets
+        mEnvironmentMap.Initialize(mRHI.get(), mShaderManager, blackBoard.Reflections.Resolution, "Environment");
+        mEnvironmentMap.WriteTo(blackBoard);
+
         AddScenePasses(mMainRenderGraph, true);
         mMainRenderGraph.AddPass<SwapchainPass>();
         mMainRenderGraph.Setup(MakeGraphContext());
@@ -249,6 +255,11 @@ namespace Surge
 
         mUIManager.ExtractRenderData(mMainRenderGraph.GetBlackboard());
 
+        // Outside of any render pass, before every graph that samples the maps. Records nothing while the environment stays the same
+        FrameBlackboard& mainBlackBoard = mMainRenderGraph.GetBlackboard();
+        mEnvironmentMap.Update(mCurrentFrameCtx, mainBlackBoard.Env, mainBlackBoard.Reflections);
+        mEnvironmentMap.WriteTo(mainBlackBoard);
+
         if(!mViews.empty())
             ExecuteViews();
 
@@ -317,6 +328,7 @@ namespace Surge
         blackBoard.AOSettings = settings.AO;
         blackBoard.Bloom = settings.Bloom;
         blackBoard.PostProcessSettings_ = settings.PostProcess;
+        blackBoard.Reflections = settings.Reflections;
         SetRenderScale(settings.RenderScale);
     }
 
@@ -529,7 +541,18 @@ namespace Surge
         blackBoard.PostProcessSettings_ = mainBoard.PostProcessSettings_;
         blackBoard.AOSettings = mainBoard.AOSettings;
         blackBoard.Bloom = mainBoard.Bloom;
+        blackBoard.Reflections = mainBoard.Reflections;
         blackBoard.ShowUI = desc.ShowUI;
+
+        // Before the passes set up (GeometryPass binds the maps). Previews get their own: their environment is not the scene's
+        if(desc.Isolated)
+        {
+            view->Environment = CreateScope<EnvironmentMap>();
+            view->Environment->Initialize(mRHI.get(), mShaderManager, blackBoard.Reflections.Resolution, desc.DebugName + " Environment");
+            view->Environment->WriteTo(blackBoard);
+        }
+        else
+            mEnvironmentMap.WriteTo(blackBoard);
 
         BufferDesc frameUBODesc = {};
         frameUBODesc.Usage = BufferUsage::UNIFORM;
@@ -577,6 +600,8 @@ namespace Surge
     {
         FrameBlackboard& blackBoard = view.Graph->GetBlackboard();
         view.Graph->Shutdown(); // RHI destruction is deferred until the GPU is done with the in-flight frames
+        if(view.Environment)
+            view.Environment->Shutdown();
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
             mRHI->DestroyBuffer(blackBoard.FrameUBOs[i]);
         DestroySkinBuffers(blackBoard);
@@ -720,6 +745,16 @@ namespace Surge
             blackBoard.PostProcessSettings_ = mainBlackBoard.PostProcessSettings_;
             blackBoard.AOSettings = mainBlackBoard.AOSettings;
             blackBoard.Bloom = mainBlackBoard.Bloom;
+            blackBoard.Reflections = mainBlackBoard.Reflections;
+
+            // The scene's environment maps (updated in EndFrame), or the preview's own from what was submitted to it
+            if(view.Environment)
+            {
+                view.Environment->Update(mCurrentFrameCtx, blackBoard.Env, blackBoard.Reflections);
+                view.Environment->WriteTo(blackBoard);
+            }
+            else
+                mEnvironmentMap.WriteTo(blackBoard);
 
             // Isolated views draw only what was submitted to them (previews): no scene lights, sky or environment
             if(!view.Desc.Isolated)
@@ -784,6 +819,7 @@ namespace Surge
             DestroyViewImmediate(*view); // No frame end left for the ones DestroyView() queued
         mViews.clear();
         mMainRenderGraph.Shutdown();
+        mEnvironmentMap.Shutdown();
 
         mRHI->DestroyImage(blackBoard.WhiteImage);
         mRHI->DestroyImage(blackBoard.ParticleDefaultImage);

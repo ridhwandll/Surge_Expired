@@ -77,7 +77,7 @@ namespace Surge
             SaveRegistry();
 
         mAssetManager->Shutdown();
-        mAssetManager->Initialize(assetsDirectory, context);
+        mAssetManager->Initialize(assetsDirectory, context, false); // AssetRegistry.surge only: an export's Internal/Registry.rREG may be stale
         mVerifiedModTimes.clear();
         LoadRegistry();
         mProjectOpen = true;

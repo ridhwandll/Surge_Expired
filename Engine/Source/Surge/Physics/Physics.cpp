@@ -162,7 +162,7 @@ namespace Surge
     */
     namespace PhysicsLayers
     {
-        static constexpr JPH::ObjectLayer NUM_LAYERS = PhysicsSettings::MAX_LAYERS * 2;
+        [[maybe_unused]] static constexpr JPH::ObjectLayer NUM_LAYERS = PhysicsSettings::MAX_LAYERS * 2;
 
         static constexpr JPH::ObjectLayer Make(int userLayer, bool isStatic) { return static_cast<JPH::ObjectLayer>(userLayer * 2 + (isStatic ? 0 : 1)); }
         static constexpr bool IsStatic(JPH::ObjectLayer objectLayer) { return (objectLayer & 1) == 0; }

@@ -15,6 +15,7 @@
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 #include "Surge/ScriptEngine/Builtin/PerformanceOverlay.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
+#include "Surge/Network/Network.hpp"
 #include "Surge/ECS/SceneContext.hpp"
 #include "SurgeReflect/SurgeReflectRegistry.hpp"
 
@@ -81,6 +82,7 @@ namespace Surge::Core
         Renderer* GetRenderer() const { return mRenderer.Get(); }
         Physics* GetPhysics() const { return mPhysics.Get(); }
         AudioEngine* GetAudioEngine() const { return mAudioEngine.Get(); }
+        Network* GetNetwork() const { return mNetwork.Get(); }
         Diagnostics* GetDiagnostics() const { return mDiagnostics.Get(); }
         ScriptEngine* GetScriptEngine() const { return mScriptEngine.Get(); }
         AssetManager* GetAssetManager() const { return mAssetManager.Get(); }
@@ -93,6 +95,7 @@ namespace Surge::Core
         Subsystem<Renderer> mRenderer;
         Subsystem<Physics> mPhysics;
         Subsystem<AudioEngine> mAudioEngine;
+        Subsystem<Network> mNetwork;           // The Lua bindings install its event handler and hold HTTP callbacks: ScriptEngine goes first
         Subsystem<Diagnostics> mDiagnostics;   // Reads the RHI
         Subsystem<ScriptEngine> mScriptEngine; // Closes the Lua state: everything holding Lua references must be gone by then
         Subsystem<AssetManager> mAssetManager; // Shut down first: the scenes and scripts it frees hold Lua references and GPU resources
@@ -154,6 +157,9 @@ namespace Surge::Core
 
         mAudioEngine.Create();
         mAudioEngine->Initialize();
+
+        mNetwork.Create();
+        mNetwork->Initialize();
 
         mDiagnostics.Create();
         mDiagnostics->Initialize();
@@ -246,6 +252,7 @@ namespace Surge::Core
             }
             SetSuspended(false);
 
+            engine.GetNetwork()->Poll(); // Before physics: OnFixedUpdate/OnUpdate see this frame's messages
             engine.GetPhysics()->Update(sCoreData.SurgeClock.GetSeconds() * sCoreData.SurgeClock.GetTimeScale());
             engine.GetClient()->OnUpdate();
             PerformanceOverlay::Update(); // After the frame was rendered: its widget changes show next frame, the GPU numbers are 2 frames old anyway
@@ -263,6 +270,7 @@ namespace Surge::Core
                 sCoreData.FrameEndCallbacks.clear();
             }
 
+            engine.GetNetwork()->Flush(); // Every send of the frame (frame-end callbacks included) leaves in one datagram per peer
             engine.GetDiagnostics()->EndFrame(frameCapper.GetElapsedMilliseconds()); // The whole frame, before the cap sleeps
             frameCapper.EndFrameAndCap();
         }
@@ -292,6 +300,7 @@ namespace Surge::Core
     AssetManager* GetAssetManager() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetAssetManager() : nullptr; }
     ScriptEngine* GetScriptEngine() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetScriptEngine() : nullptr; }
     AudioEngine* GetAudioEngine() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetAudioEngine() : nullptr; }
+    Network* GetNetwork() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetNetwork() : nullptr; }
     Diagnostics* GetDiagnostics() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetDiagnostics() : nullptr; }
     Client* GetClient() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetClient() : nullptr; }
     Clock& GetClock() { return sCoreData.SurgeClock; }

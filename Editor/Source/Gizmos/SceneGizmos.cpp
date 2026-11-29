@@ -127,6 +127,17 @@ namespace Surge
 
         if(mSettings.ShowLightGizmos)
         {
+            // FollowSun lights point away from the first active environment's sun, like Scene::UpdateRendering submits them
+            const EnvironmentComponent* activeEnv = nullptr;
+            for(const auto& [entity, env] : registry.view<EnvironmentComponent>().each())
+            {
+                if(env.Active)
+                {
+                    activeEnv = &env;
+                    break;
+                }
+            }
+
             for(const auto& [entity, transform, light] : registry.view<TransformComponent, LightComponent>().each())
             {
                 const bool isSelected = entity == selectedHandle;
@@ -141,7 +152,10 @@ namespace Surge
                 if(light.Type == LightType::POINT)
                     mCanvas.DrawWireSphere(glm::vec3(world[3]), light.Radius, color, thickness);
                 else
-                    DrawDirectionalLight(world, color, thickness);
+                {
+                    const glm::vec3 forward = light.FollowSun && activeEnv ? -activeEnv->GetSunDirection() : glm::vec3(world[2]);
+                    DrawDirectionalLight(glm::vec3(world[3]), forward, color, thickness);
+                }
             }
         }
 
@@ -352,11 +366,10 @@ namespace Surge
         }
     }
 
-    void SceneGizmos::DrawDirectionalLight(const glm::mat4& lightWorld, ImU32 color, float thickness)
+    void SceneGizmos::DrawDirectionalLight(const glm::vec3& origin, const glm::vec3& direction, ImU32 color, float thickness)
     {
         // Constant size on screen: a disc facing the light direction with parallel rays and a center arrow
-        const glm::vec3 origin = glm::vec3(lightWorld[3]);
-        const glm::vec3 forward = glm::normalize(glm::vec3(lightWorld[2]));
+        const glm::vec3 forward = glm::normalize(direction);
         glm::vec3 u, v;
         GizmoCanvas::GetPerpendicularBasis(forward, u, v);
 

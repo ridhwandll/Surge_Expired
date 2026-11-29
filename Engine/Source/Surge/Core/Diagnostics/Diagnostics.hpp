@@ -68,6 +68,11 @@ namespace Surge
         Uint RenderWidth = 0; // 3D scene resolution, render scale applied
         Uint RenderHeight = 0;
         float RenderScale = 1.0f;
+        const char* NetRole = "none"; // Network session: "none", "server", "client"
+        Uint NetPeers = 0;
+        float NetPingMs = 0.0f;
+        float NetKBInPerSec = 0.0f;
+        float NetKBOutPerSec = 0.0f;
     };
 
     // The last SIZE measured frames, Sample(values, 0) is the oldest

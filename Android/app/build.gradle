@@ -132,6 +132,8 @@ android {
             debuggable = false
             jniDebuggable = false
             minifyEnabled = true
+            // proguard-android.txt is the default this list replaces: it keeps native method names (GameActivity's JNI entry points)
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             ndk {
                 debugSymbolLevel 'NONE'
             }

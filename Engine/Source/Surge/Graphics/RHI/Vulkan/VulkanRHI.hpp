@@ -18,17 +18,6 @@
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
-#define FORCE_VALIDATION 0
-#if FORCE_VALIDATION == 1
-    #define ENABLE_IF_VK_VALIDATION(x) { x; }
-#else
-    #ifdef SURGE_DEBUG
-        #define ENABLE_IF_VK_VALIDATION(x) { x; }
-    #else
-        #define ENABLE_IF_VK_VALIDATION(x)
-    #endif // SURGE_DEBUG
-#endif
-
 namespace Surge
 {
     struct FrameContext;
@@ -113,6 +102,7 @@ namespace Surge
         void CmdBlitToSwapchain(const FrameContext& ctx, ImageHandle srcHandle);
         void CmdTransitionImageLayout(const FrameContext& ctx, ImageHandle h, ImageUsage newLayout);
         void CmdTransitionImageLayout(VkCommandBuffer cmd, ImageHandle h, ImageUsage newLayout);
+        void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h);
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor);
         void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height);
         void CmdBeginSwapchainRenderpass(const FrameContext& ctx);

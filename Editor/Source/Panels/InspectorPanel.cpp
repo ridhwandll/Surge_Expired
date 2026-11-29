@@ -36,6 +36,8 @@
 #include "Surge/Utility/Filesystem.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
 #include <algorithm>
+#include <array>
+#include <cmath>
 
 namespace Surge
 {
@@ -47,6 +49,33 @@ namespace Surge
         constexpr float HEADER_GRADIENT_WIDTH = 0.45f; // Fraction of the header the component color fades over
         constexpr float HEADER_GRADIENT_ALPHA = 0.8f;  // Opacity at the right edge
         constexpr float OUTLINE_THICKNESS = 1.5f;
+
+        // Sun positions of the Environment component's preset dropdown (degrees). Azimuth 90 = sunrise side, 270 = sunset side
+        struct SunPreset
+        {
+            const char* Name;
+            float Elevation;
+            float Azimuth;
+        };
+        constexpr std::array<SunPreset, 6> SUN_PRESETS = { {
+            { "Sunrise", 4.0f, 90.0f },
+            { "Morning", 25.0f, 115.0f },
+            { "Noon", 70.0f, 180.0f },
+            { "Afternoon", 40.0f, 235.0f },
+            { "Golden Hour", 10.0f, 255.0f },
+            { "Sunset", 2.0f, 270.0f },
+        } };
+
+        // Index into SUN_PRESETS + 1, 0 = Custom (the sun was placed by hand)
+        int FindSunPreset(float elevation, float azimuth)
+        {
+            for(size_t i = 0; i < SUN_PRESETS.size(); i++)
+            {
+                if(std::abs(SUN_PRESETS[i].Elevation - elevation) < 0.01f && std::abs(SUN_PRESETS[i].Azimuth - azimuth) < 0.01f)
+                    return static_cast<int>(i) + 1;
+            }
+            return 0;
+        }
 
         struct ComponentStyle
         {
@@ -1008,7 +1037,11 @@ namespace Surge
                     EditorUI::TSlider<float>("Falloff", &component.Falloff, 0.1f, 2.0f);
                 }
                 else
-                    EditorUI::THint("Direction follows the entity's rotation", Colors::TextMuted, 14.0f, "Hint");
+                {
+                    EditorUI::TProperty<bool>("Follow Sun", &component.FollowSun);
+                    EditorUI::THint(component.FollowSun ? "Shines from the Environment's sun (Azimuth/Elevation), the entity's rotation is ignored"
+                                                        : "Direction follows the entity's rotation", Colors::TextMuted, 14.0f, "Hint");
+                }
             });
         }
 
@@ -1017,6 +1050,16 @@ namespace Surge
             EnvironmentComponent& component = entity.GetComponent<EnvironmentComponent>();
             DrawComponent<EnvironmentComponent>(entity, "Environment", [&component]() {
                 EditorUI::TSeparator("Sun Position");
+                std::array<const char*, SUN_PRESETS.size() + 1> presetNames = { "Custom" };
+                for(size_t i = 0; i < SUN_PRESETS.size(); i++)
+                    presetNames[i + 1] = SUN_PRESETS[i].Name;
+                int preset = FindSunPreset(component.Elevation, component.Azimuth);
+                if(EditorUI::TCombo("Preset", &preset, presetNames.data(), static_cast<int>(presetNames.size())) && preset > 0)
+                {
+                    component.Elevation = SUN_PRESETS[preset - 1].Elevation;
+                    component.Azimuth = SUN_PRESETS[preset - 1].Azimuth;
+                }
+                EditorUI::THint("Time of day: places the sun, Azimuth and Elevation below fine tune it (Custom)");
                 EditorUI::TProperty<float>("Azimuth", &component.Azimuth);
                 EditorUI::TProperty<float>("Elevation", &component.Elevation);
 
@@ -1026,10 +1069,19 @@ namespace Surge
                 EditorUI::TSlider<float>("Exposure", &component.Exposure, 0.001f, 0.1f, "%.4f");
                 EditorUI::TSlider<float>("Sun Intensity", &component.SunIntensity, 0.01f, 1.0f, "%.2f");
 
-                EditorUI::TSeparator("Ambient (Fast GI)");
+                EditorUI::TSeparator("Ambient");
+                EditorUI::TProperty<bool>("From Sky", &component.AmbientFromSky);
+                EditorUI::THint("Diffuse light from the sky's environment map, Sky/Horizon are only used without it (Reflections off in Renderer Settings)");
+                ImGui::BeginDisabled(!component.AmbientFromSky);
+                EditorUI::TSlider<float>("Sky Light", &component.SkyLightIntensity, 0.0f, 2.0f, "%.2f");
+                ImGui::EndDisabled();
+                EditorUI::THint("Strength of the sky's light on objects. Exposure brightens the sky and the light it casts together: lower this when the scene looks washed out (reflections: Renderer Settings > Reflections > Intensity)");
+                ImGui::BeginDisabled(component.AmbientFromSky);
                 EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Sky", &component.SkyAmbient);
                 EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Horizon", &component.HorizonAmbient);
+                ImGui::EndDisabled();
                 EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Ground", &component.GroundAmbient);
+                EditorUI::THint("Below the horizon: the ground the sky's environment map fades into");
             });
         }
 

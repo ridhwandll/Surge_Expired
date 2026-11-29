@@ -67,8 +67,8 @@ namespace Surge::UI
 
     WidgetDesc WidgetDesc::CreateDefault(WidgetType type, const String& name, AssetID defaultFont)
     {
-        constexpr glm::vec4 accent = { 0.25f, 0.6f, 1.0f, 1.0f };
-        constexpr glm::vec4 surface = { 0.2f, 0.21f, 0.25f, 1.0f };
+        const glm::vec4 accent = { 0.25f, 0.6f, 1.0f, 1.0f };
+        const glm::vec4 surface = { 0.2f, 0.21f, 0.25f, 1.0f };
         constexpr float round = 10000.0f; // Clamped to half the size in the shader: pill/circle
 
         WidgetDesc desc;

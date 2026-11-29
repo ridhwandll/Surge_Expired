@@ -117,6 +117,7 @@ namespace Surge
         Uint Height = 1;
         Uint MipLevel = 1;
         Uint Layers = 1;
+        bool Cube = false; // Cube compatible (Layers = 6, square): sampled through a cube view (samplerCube), layer = face
         ImageFormat Format = ImageFormat::RGBA8_SRGB;
         ImageUsage  Usage = ImageUsage::SAMPLED;
         bool Transient = false;
@@ -143,6 +144,11 @@ namespace Surge
         StoreOp Store = StoreOp::STORE;
         LoadOp StencilLoad = LoadOp::DONT_CARE;
         StoreOp StencilStore = StoreOp::DONT_CARE;
+
+        // Subresource rendered into when the image has several layers/mips (cube faces, mip levels): the framebuffer gets a view of it,
+        // its size must be that mip's. The image's tracked layout stays whole-image, see CmdTransitionImageLayout
+        Uint Layer = 0;
+        Uint Mip = 0;
     };
 
     struct FramebufferDesc

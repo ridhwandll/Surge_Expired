@@ -23,6 +23,7 @@ set(VENDOR_INCLUDES
     Vendor/basisu
     Vendor/JoltPhysics
     Vendor/lua/src
+    Vendor/enet/include
 )
 
 set(LIB_LINKS
@@ -33,6 +34,7 @@ set(LIB_LINKS
     Jolt
     lua
     miniaudio
+    enet
 )
 
 add_library(Surge STATIC ${SOURCE_FILES})
@@ -51,6 +53,7 @@ set_target_properties(Surge PROPERTIES FOLDER Engine)
 
 if (WIN32)
     set(PLATFORM_COMPILE_DEFS VK_USE_PLATFORM_WIN32_KHR NOMINMAX SURGE_PLATFORM_WINDOWS)
+    target_link_libraries(Surge PUBLIC winhttp) # Network/HTTP backend
 endif (WIN32)
 if (ANDROID)
     set(PLATFORM_COMPILE_DEFS VK_USE_PLATFORM_ANDROID_KHR SURGE_PLATFORM_ANDROID)
@@ -64,6 +67,8 @@ target_compile_definitions(Surge
     "_SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING"
     "GLM_FORCE_DEPTH_ZERO_TO_ONE"
     "GLM_FORCE_RADIANS"
+    "GLM_FORCE_INTRINSICS"
+
     ${PLATFORM_COMPILE_DEFS}
 
     $<$<CONFIG:Debug>:SURGE_DEBUG>

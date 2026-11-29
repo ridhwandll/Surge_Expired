@@ -1,5 +1,5 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
-// Fragment stage of Renderer3D.glsl and Renderer3DSkinned.glsl: forward PBR, lights, cascaded shadows
+// Fragment stage of Renderer3D.glsl and Renderer3DSkinned.glsl: forward PBR, lights, cascaded shadows, environment lighting
 const int MAX_CASCADE_COUNT = 3;
 const int MAX_LIGHTS = 64; // GeometryPass::MAX_LIGHTS
 
@@ -46,11 +46,11 @@ layout(std140, set = 0, binding = 0) uniform FrameUBO
 layout(std140, set = 0, binding = 1) uniform Lights
 {
     vec3 SkyAmbient;
-    float _pad1;
+    float EnvironmentIntensity;   // Scales the reflections from uEnvironmentMap
     vec3 HorizonAmbient;
-    float _pad2;
+    float EnvironmentMaxLod;      // uEnvironmentMap mip of roughness 1, < 0 = no map: the ambient colors' gradient reflects
     vec3 GroundAmbient;
-    float _pad3;
+    float DiffuseFromEnvironment; // >= 0: uIrradianceMap lights the diffuse, scaled by it (Sky Light). < 0: the ambient colors
 
     Light Lights[MAX_LIGHTS];
 } uLights;
@@ -65,7 +65,7 @@ layout(set = 1, binding = 0) uniform Material
     int UseAlbedoMap;
     int UseNormalMap;
     int UseMetallicMap;
-    int UseRoughnessMap;
+    int UseRoughnessMap; // 0 = off, 1 = green is roughness (glTF), 2 = green is smoothness (Unity style palettes, e.g. Imphenzia PixPal)
     int UseEmissionMap;
     vec3 Emission;
     float EmissionIntensity;
@@ -96,6 +96,10 @@ layout(std140, set = 2, binding = 1) uniform ShadowUBO
     int Enabled;
     float _pad0;
 } uShadowParams;
+
+// Environment maps (EnvironmentMap.cpp), rebuilt only when the sky changes: GGX prefiltered (mip = roughness) and diffuse irradiance
+layout(set = 2, binding = 2) uniform samplerCube uEnvironmentMap;
+layout(set = 2, binding = 3) uniform samplerCube uIrradianceMap;
 
 // (Rid) Colors and material terms are mediump (RelaxedPrecision): mobile GPUs run fp16 math at up to twice the fp32 rate
 // Positions, normals and anything with a large range (specular power, attenuation) stay highp
@@ -289,28 +293,50 @@ vec3 CalculateBRDF(vec3 N, vec3 V, vec3 L)
     return (gPBRParams.DiffuseColor + gPBRParams.SpecColor * specularTerm) * dotNL;
 }
 
-// Hemispherical Ambient GI with Vertex AO Modulation
-vec3 CalculateFastGI(vec3 N, vec3 V)
+// Hemispherical gradient of the three ambient colors around dir
+mediump vec3 HemisphereAmbient(vec3 dir)
 {
-    // Hemispherical diffuse ambient
-    mediump float skyGroundWeight = N.y * 0.5 + 0.5;
-    mediump vec3  rawSkyColor = mix(uLights.HorizonAmbient, uLights.SkyAmbient, max(N.y, 0.0));
-    mediump vec3  totalAmbientDiffuse = mix(uLights.GroundAmbient, rawSkyColor, skyGroundWeight);
+    mediump vec3 sky = mix(uLights.HorizonAmbient, uLights.SkyAmbient, max(dir.y, 0.0));
+    return mix(uLights.GroundAmbient, sky, dir.y * 0.5 + 0.5);
+}
 
-    // Metals have no diffuse
-    mediump vec3 diffuseAmbient = totalAmbientDiffuse * gPBRParams.Albedo * (1.0 - gPBRParams.Metallic);
+// Karis' analytic fit of the split sum environment BRDF (Unreal's mobile path: no LUT texture to sample), the grazing term fades out for f0 ~ 0
+mediump vec3 EnvironmentBRDF(mediump vec3 specColor, mediump float roughness, float NdotV)
+{
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    mediump vec4 r = roughness * c0 + c1;
+    mediump float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+    mediump vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return specColor * ab.x + ab.y * clamp(50.0 * specColor.g, 0.0, 1.0);
+}
 
-    // Environment reflection direction
-    vec3  R = reflect(-V, N);
-    mediump float reflSkyWeight = R.y * 0.5 + 0.5;
-    mediump vec3  rawReflColor = mix(uLights.HorizonAmbient, uLights.SkyAmbient, max(R.y, 0.0));
-    mediump vec3  environmentRefl = mix(uLights.GroundAmbient, rawReflColor, reflSkyWeight);
+// Ambient light: diffuse from the irradiance map (or the ambient colors), reflections from the prefiltered environment map
+vec3 CalculateEnvironmentLighting(vec3 N, vec3 V)
+{
+    // A branch on a uniform, not a select: a select would sample the map even when the colors light the scene. Metals have no diffuse
+    mediump vec3 diffuseLight;
+    if (uLights.DiffuseFromEnvironment >= 0.0)
+        diffuseLight = textureLod(uIrradianceMap, N, 0.0).rgb * uLights.DiffuseFromEnvironment;
+    else
+        diffuseLight = HemisphereAmbient(N);
+    mediump vec3 diffuse = diffuseLight * gPBRParams.Albedo * (1.0 - gPBRParams.Metallic);
 
-    mediump float smoothness = 1.0 - gPBRParams.Roughness;
-    mediump vec3  ambientEnv = mix(totalAmbientDiffuse, environmentRefl, smoothness * smoothness);
-    mediump vec3  specularAmbient = ambientEnv * gPBRParams.SpecColor;
+    vec3 R = reflect(-V, N);
+    if (uLights.EnvironmentMaxLod < 0.0)
+    {
+        // No environment map (reflections off): the gradient around R, blurred toward the diffuse ambient with roughness
+        mediump float smoothness = 1.0 - gPBRParams.Roughness;
+        mediump vec3 ambientEnv = mix(HemisphereAmbient(N), HemisphereAmbient(R), smoothness * smoothness);
+        return diffuse + ambientEnv * gPBRParams.SpecColor;
+    }
 
-    return (diffuseAmbient + specularAmbient);
+    float NdotV = max(dot(N, V), 0.0001);
+    mediump vec3 prefiltered = textureLod(uEnvironmentMap, R, gPBRParams.Roughness * uLights.EnvironmentMaxLod).rgb;
+
+    // A normal map can bend R below the surface, where it would reflect the inside of the mesh: fade it out (horizon occlusion)
+    mediump float horizon = min(1.0 + dot(R, normalize(vInput.Normal)), 1.0);
+    return diffuse + prefiltered * EnvironmentBRDF(gPBRParams.SpecColor, gPBRParams.Roughness, NdotV) * (uLights.EnvironmentIntensity * horizon * horizon);
 }
 
 vec3 VisualizeCascades(vec3 finalColor, int cascadeIndex)
@@ -344,19 +370,22 @@ void main()
     gPBRParams.Metallic = (uMaterial.UseMetallicMap == 1) 
         ? texture(RoughnessMetallicMap, vInput.TexCoord).b * uMaterial.Metallic 
         : uMaterial.Metallic;
-    gPBRParams.Roughness = (uMaterial.UseRoughnessMap == 1) 
-        ? texture(RoughnessMetallicMap, vInput.TexCoord).g * uMaterial.Roughness 
-        : uMaterial.Roughness;
+    gPBRParams.Roughness = uMaterial.Roughness;
+    if (uMaterial.UseRoughnessMap != 0)
+    {
+        mediump float green = texture(RoughnessMetallicMap, vInput.TexCoord).g;
+        gPBRParams.Roughness *= uMaterial.UseRoughnessMap == 2 ? 1.0 - green : green;
+    }
 
     gPBRParams.View = normalize(uFrame.CameraPos - vInput.WorldPos);
     PrepareMaterialTerms();
 
-    // GI modulated by baked vertex AO, plus emission, first: the one accumulator the lights add to. A texture read after the
+    // Environment lighting plus emission first: the one accumulator the lights add to. A texture read after the
     // loop gets hoisted above it by the compiler and its result held through the whole loop
     vec3 emission = uMaterial.Emission * uMaterial.EmissionIntensity;
     if (uMaterial.UseEmissionMap == 1)
         emission *= texture(EmissionMap, vInput.TexCoord).rgb;
-    vec3 HDRColor = CalculateFastGI(gPBRParams.Normal, gPBRParams.View) + emission;
+    vec3 HDRColor = CalculateEnvironmentLighting(gPBRParams.Normal, gPBRParams.View) + emission;
 
     // Direct lighting. GeometryPass uploads directional lights first, so Lights[0] is the sun when there is one: it is shaded
     // outside the loop (constant index, its data stays in uniform registers) together with the shadow, computed once. The loop

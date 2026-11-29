@@ -7,7 +7,7 @@ namespace Surge
 {
     /*
     * GeometryPass:
-    * Reads : BlackBoard.ShadowAtlas
+    * Reads : BlackBoard.ShadowAtlas, BlackBoard.EnvironmentMap + IrradianceMap (EnvironmentMap, the Renderer keeps them sampled)
     * Writes: Blackboard.MainPassColorImage, BlackBoard.MainPassDepthImage
     *
     * Per frame (Prepare): frustum culls every submitted submesh, sorts the survivors by material/mesh and merges identical
@@ -73,6 +73,7 @@ namespace Surge
         void EnsureInstanceCapacity(Uint frameIndex, Uint instanceCount);
         void UpdateDepthStoreOp(const FrameBlackboard& blackBoard);
         void UpdateShadowDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard);
+        void UpdateEnvironmentDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard);
 
     private:
         GraphicsRHI* mRHI;
@@ -80,6 +81,7 @@ namespace Surge
         DescriptorSetHandle mShadowMapDescriptorSet;
         SamplerHandle mShadowSampler;
         Uint mShadowAtlasVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::ShadowAtlasVersion each frame's set was written with
+        Uint mEnvironmentVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::EnvironmentVersion each frame's set was written with
         BufferHandle mLightUBOs[RHISettings::FRAMES_IN_FLIGHT];
         PipelineHandle m3DPipeline;
 

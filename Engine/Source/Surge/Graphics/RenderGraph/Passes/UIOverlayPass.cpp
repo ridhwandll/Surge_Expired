@@ -263,23 +263,100 @@ namespace Surge
         const ImageHandle fontAtlas = font->GetAtlas();
         const Uint packedColor = glm::packUnorm4x8(txt.Color);
 
-        // MSDF px range travels with every glyph vertex, so different fonts can share a batch
         const Uint pxRangeFixed = static_cast<Uint>(glm::clamp(font->GetPxRange() * 256.0f, 0.0f, 65535.0f));
         const Uint glyphFlags = TEXT_GLYPH_FLAG | (pxRangeFixed << PX_RANGE_SHIFT);
+
+        // Decodes one UTF-8 codepoint at `index` and advances `index` by 1..4 bytes
+        auto decodeUtf8 = [&](size_t& index) -> Uint {
+            const size_t len = txt.Text.size();
+            constexpr Uint DEFAULT_BYTE = 0xFFFD;
+
+            if(index >= len)
+                return DEFAULT_BYTE;
+            
+            const auto isContinuation = [](uint8_t b) -> bool { return (b & 0xC0) == 0x80; };
+
+            const uint8_t c0 = static_cast<uint8_t>(txt.Text[index++]);
+
+            // 1-byte ASCII: 0xxxxxxx (U+0000..U+007F)
+            if(c0 < 0x80)
+                return static_cast<Uint>(c0);
+
+            // 2-byte sequence: 110xxxxx 10xxxxxx (U+0080..U+07FF, non-overlong)
+            if((c0 & 0xE0) == 0xC0)
+            {
+                if(c0 < 0xC2 || index >= len)
+                    return DEFAULT_BYTE;
+                const uint8_t c1 = static_cast<uint8_t>(txt.Text[index]);
+                if(!isContinuation(c1))
+                    return DEFAULT_BYTE;
+                ++index;
+                return static_cast<Uint>(((c0 & 0x1F) << 6) | (c1 & 0x3F));
+            }
+
+            // 3-byte sequence: 1110xxxx 10xxxxxx 10xxxxxx (U+0800..U+FFFF, excluding U+D800..U+DFFF)
+            if((c0 & 0xF0) == 0xE0)
+            {
+                if(index + 1 >= len)
+                    return DEFAULT_BYTE;
+
+                const uint8_t c1 = static_cast<uint8_t>(txt.Text[index]);
+                const uint8_t c2 = static_cast<uint8_t>(txt.Text[index + 1]);
+                if(!isContinuation(c1) || !isContinuation(c2))
+                    return DEFAULT_BYTE;
+
+                const uint32_t cp =
+                    (static_cast<uint32_t>(c0 & 0x0F) << 12) |
+                    (static_cast<uint32_t>(c1 & 0x3F) << 6) |
+                    static_cast<uint32_t>(c2 & 0x3F);
+
+                // Reject overlong (< U+0800) and UTF-16 surrogates (U+D800..U+DFFF)
+                if(cp < 0x0800 || (cp >= 0xD800 && cp <= 0xDFFF))
+                    return DEFAULT_BYTE;
+
+                index += 2;
+                return static_cast<Uint>(cp);
+            }
+
+            // 4-byte sequence: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx (U+10000..U+10FFFF)
+            if((c0 & 0xF8) == 0xF0)
+            {
+                if(c0 > 0xF4 || index + 2 >= len)
+                    return DEFAULT_BYTE;
+
+                const uint8_t c1 = static_cast<uint8_t>(txt.Text[index]);
+                const uint8_t c2 = static_cast<uint8_t>(txt.Text[index + 1]);
+                const uint8_t c3 = static_cast<uint8_t>(txt.Text[index + 2]);
+                if(!isContinuation(c1) || !isContinuation(c2) || !isContinuation(c3))
+                    return DEFAULT_BYTE;
+
+                const uint32_t cp = (static_cast<uint32_t>(c0 & 0x07) << 18) | (static_cast<uint32_t>(c1 & 0x3F) << 12) | (static_cast<uint32_t>(c2 & 0x3F) << 6) | static_cast<uint32_t>(c3 & 0x3F);
+
+                // Reject overlong (< U+10000) and out-of-range (> U+10FFFF)
+                if(cp < 0x10000 || cp > 0x10FFFF)
+                    return DEFAULT_BYTE;
+
+                index += 3;
+                return static_cast<Uint>(cp);
+            }
+
+            return DEFAULT_BYTE;
+        };
 
         // Measure line widths (for alignment and word wrap)
         mLineLayoutCache.clear();
         float currentLineWidth = 0.0f;
         Uint measurePrevChar = 0;
-        for(size_t i = 0; i < txt.Text.size(); i++)
+        for(size_t i = 0; i < txt.Text.size(); )
         {
-            const char c = txt.Text[i];
-            if(txt.MaxWidth > 0.0f && c == ' ')
+            const Uint codepoint = decodeUtf8(i);
+            if(txt.MaxWidth > 0.0f && codepoint == ' ')
             {
                 float nextWordLength = 0.0f;
-                for(size_t j = i + 1; j < txt.Text.size() && txt.Text[j] != ' ' && txt.Text[j] != '\n'; j++)
+                for(size_t j = i; j < txt.Text.size() && txt.Text[j] != ' ' && txt.Text[j] != '\n'; )
                 {
-                    const FontGlyph* nextGlyph = font->GetGlyph(txt.Text[j]);
+                    const Uint nextCp = decodeUtf8(j);
+                    const FontGlyph* nextGlyph = font->GetGlyph(nextCp);
                     if(nextGlyph) nextWordLength += nextGlyph->Advance;
                 }
                 if(currentLineWidth + nextWordLength > txt.MaxWidth)
@@ -288,14 +365,14 @@ namespace Surge
                     currentLineWidth = 0.0f; measurePrevChar = 0; continue;
                 }
             }
-            if(c == '\n') { mLineLayoutCache.push_back(currentLineWidth); currentLineWidth = 0.0f; measurePrevChar = 0; continue; }
+            if(codepoint == '\n') { mLineLayoutCache.push_back(currentLineWidth); currentLineWidth = 0.0f; measurePrevChar = 0; continue; }
 
-            const FontGlyph* glyph = font->GetGlyph(c);
+            const FontGlyph* glyph = font->GetGlyph(codepoint);
             if(!glyph) continue;
 
-            if(measurePrevChar != 0) currentLineWidth += font->GetKerning(measurePrevChar, c);
+            if(measurePrevChar != 0) currentLineWidth += font->GetKerning(measurePrevChar, codepoint);
             currentLineWidth += (glyph->Advance + txt.LetterSpacing);
-            measurePrevChar = c;
+            measurePrevChar = codepoint;
         }
         mLineLayoutCache.push_back(currentLineWidth);
 
@@ -311,8 +388,6 @@ namespace Surge
         Uint drawPrevChar = 0;
         const float italicSkew = txt.Italic ? 0.25f : 0.0f;
 
-        // (Rid) In MSDF EM units, visual letters are typically ~70% of the line height (capHeight)
-        // The descending tails (p, g, y) typically extend ~20% below the baseline (descent)
         const float capHeight = font->GetLineHeight() * 0.7f;
         const float descent = font->GetLineHeight() * 0.2f;
         const Uint numLines = (Uint)mLineLayoutCache.size();
@@ -328,25 +403,25 @@ namespace Surge
 
         float cursorX = getCursorX(lineIndex);
         auto nextLine = [&]() {
-            // Since +Y goes DOWN the screen, next line must INCREASE the cursorY
             cursorY += (font->GetLineHeight() + txt.LineSpacing);
             lineIndex++;
             cursorX = getCursorX(lineIndex);
             drawPrevChar = 0;
-        };
+            };
 
         glm::vec4 localPositions[4];
         glm::vec4 positions[4];
         glm::vec2 uvs[4];
-        for(size_t i = 0; i < txt.Text.size(); i++)
+        for(size_t i = 0; i < txt.Text.size(); )
         {
-            const char c = txt.Text[i];
-            if(txt.MaxWidth > 0.0f && c == ' ')
+            const Uint codepoint = decodeUtf8(i);
+            if(txt.MaxWidth > 0.0f && codepoint == ' ')
             {
                 float nextWordLength = 0.0f;
-                for(size_t j = i + 1; j < txt.Text.size() && txt.Text[j] != ' ' && txt.Text[j] != '\n'; j++)
+                for(size_t j = i; j < txt.Text.size() && txt.Text[j] != ' ' && txt.Text[j] != '\n'; )
                 {
-                    const FontGlyph* nextGlyph = font->GetGlyph(txt.Text[j]);
+                    const Uint nextCp = decodeUtf8(j);
+                    const FontGlyph* nextGlyph = font->GetGlyph(nextCp);
                     if(nextGlyph) nextWordLength += nextGlyph->Advance;
                 }
                 const float lineWidth = lineIndex < mLineLayoutCache.size() ? mLineLayoutCache[lineIndex] : 0.0f;
@@ -354,12 +429,12 @@ namespace Surge
                 if(baseWidth + nextWordLength > txt.MaxWidth) { nextLine(); continue; }
             }
 
-            if(c == '\n') { nextLine(); continue; }
+            if(codepoint == '\n') { nextLine(); continue; }
 
-            const FontGlyph* glyph = font->GetGlyph(c);
+            const FontGlyph* glyph = font->GetGlyph(codepoint);
             if(!glyph) continue;
 
-            if(drawPrevChar != 0) cursorX += font->GetKerning(drawPrevChar, c);
+            if(drawPrevChar != 0) cursorX += font->GetKerning(drawPrevChar, codepoint);
 
             // Invert MSDF PlaneBounds Y so Text renders right-side up
             const glm::vec2 quadMin = glm::vec2(cursorX + glyph->PlaneBounds[0].x, cursorY - glyph->PlaneBounds[1].y);
@@ -382,9 +457,10 @@ namespace Surge
                 return;
 
             cursorX += (glyph->Advance + txt.LetterSpacing);
-            drawPrevChar = c;
+            drawPrevChar = codepoint;
         }
     }
+
 
     void UIOverlayPass::FlushQuadBatch()
     {

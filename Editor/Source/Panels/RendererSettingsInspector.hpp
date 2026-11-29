@@ -20,6 +20,7 @@ namespace Surge
         void DrawShadows(RenderSettings& settings);
         void DrawAmbientOcclusion(RenderSettings& settings);
         void DrawBloom(RenderSettings& settings);
+        void DrawReflections(RenderSettings& settings);
         void DrawPostProcess(RenderSettings& settings);
 
     private:

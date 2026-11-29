@@ -6,6 +6,7 @@
 #include "Surge/Graphics/Shader/ShaderManager.hpp"
 #include "Surge/Graphics/Renderer/Text.hpp"
 #include "Surge/Graphics/Renderer/RenderView.hpp"
+#include "Surge/Graphics/Renderer/EnvironmentMap.hpp"
 #include "Surge/Graphics/UISystem/UIManager.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
 
@@ -179,6 +180,7 @@ namespace Surge
             RenderViewID ID = INVALID_RENDER_VIEW;
             RenderViewDesc Desc;
             Scope<RenderGraph> Graph;
+            Scope<EnvironmentMap> Environment;   // Isolated views only: lit by their own environment (previews), the others share the scene's
             glm::uvec2 Size = { 0, 0 };          // Size of the render targets, 0 until the first resize landed
             glm::uvec2 RequestedSize = { 0, 0 };
             glm::mat4 ViewMatrix = glm::mat4(1.0f);
@@ -220,6 +222,7 @@ namespace Surge
 
         glm::uvec2 mScreenSize = { 0, 0 };
         RenderGraph mMainRenderGraph;
+        EnvironmentMap mEnvironmentMap; // The scene's: the main graph and every non isolated view sample it
 
         RenderProfile mRenderProfile = PLATFORM_RENDER_PROFILE;
         RenderSettings mAppliedSettings;

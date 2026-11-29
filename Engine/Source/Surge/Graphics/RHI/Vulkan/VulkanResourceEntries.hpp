@@ -55,6 +55,10 @@ namespace Surge
         std::array<VkClearValue, 9> ClearValues = {}; // 8 color + 1 depth
         Uint ClearCount = 0;
 
+        // Single layer/mip views of attachments with several subresources (FramebufferAttachment::Layer/Mip), destroyed with the framebuffer
+        std::array<VkImageView, 9> OwnedViews = {};
+        Uint OwnedViewCount = 0;
+
         FramebufferDesc Desc = {};
     };
 

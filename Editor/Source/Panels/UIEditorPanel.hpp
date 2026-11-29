@@ -41,6 +41,7 @@ namespace Surge
         bool IsViewportEditingEnabled() const { return mLayout && mEditInViewport; }
         bool OwnsShortcuts() const { return mOwnsShortcuts; } // Ctrl+Z & co. belong to the layout history this frame, not the scene's
 
+        void Save();
     public:
         static PanelCode GetStaticCode() { return PanelCode::UIEditor; }
 
@@ -68,7 +69,6 @@ namespace Surge
     private:
         // Document
         void LoadFromAsset();
-        void Save();
         void MarkChanged() { mDocumentChanged = true; mUnsaved = true; mNeedsRebuild = true; }
         void CommitUndoIfIdle();
         void Undo();

@@ -84,7 +84,7 @@ namespace Surge
         ImGui::SetNextWindowSize(ImVec2(420.0f, 640.0f), ImGuiCond_FirstUseEver);
         if(ImGui::Begin(PanelCodeToString(mCode), show))
         {
-            if(ImGui::BeginTabBar("##RendererTabs"))
+            if(ImGui::BeginTabBar("##RendererTabs", ImGuiTabBarFlags_DrawSelectedOverline))
             {
                 if(ImGui::BeginTabItem("RHI"))
                 {

@@ -145,7 +145,31 @@ SurgeAddVendorLibrary(miniaudio
     SOURCES "${VENDOR_ROOT}/miniaudio/miniaudio.c"
 )
 
-set(SURGE_VENDOR_LIBS volk ImGui basisu Jolt lua miniaudio)
+# enet (Network/NetSession, LanDiscovery). Bionic has every POSIX call ENet's configure step looks for
+set(ENET_ROOT "${VENDOR_ROOT}/enet")
+SurgeAddVendorLibrary(enet
+    SOURCES
+        "${ENET_ROOT}/callbacks.c"
+        "${ENET_ROOT}/compress.c"
+        "${ENET_ROOT}/host.c"
+        "${ENET_ROOT}/list.c"
+        "${ENET_ROOT}/packet.c"
+        "${ENET_ROOT}/peer.c"
+        "${ENET_ROOT}/protocol.c"
+        "${ENET_ROOT}/unix.c"
+    PUBLIC_INCLUDES "${ENET_ROOT}/include"
+    PRIVATE_DEFINES
+        HAS_FCNTL=1
+        HAS_POLL=1
+        HAS_GETADDRINFO=1
+        HAS_GETNAMEINFO=1
+        HAS_INET_PTON=1
+        HAS_INET_NTOP=1
+        HAS_MSGHDR_FLAGS=1
+        HAS_SOCKLEN_T=1
+)
+
+set(SURGE_VENDOR_LIBS volk ImGui basisu Jolt lua miniaudio enet)
 
 # Engine (OBJECT library: objects are linked straight into the .so
 # So, self-registering translation units are never dropped by the linker

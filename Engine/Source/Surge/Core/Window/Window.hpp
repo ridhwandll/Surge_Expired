@@ -24,7 +24,8 @@ namespace Surge
 
     struct WindowDesc
     {
-        WindowDesc(Uint width, Uint height, const String& title, WindowFlags flags = WindowFlags::DEFAULT) : Width(width), Height(height), Title(title), Flags(flags) {}
+        WindowDesc(Uint width, Uint height, const String& title, WindowFlags flags = WindowFlags::DEFAULT, const glm::vec3& borderColor = glm::vec3(0.0f))
+            : Width(width), Height(height), Title(title), Flags(flags), BorderColor(borderColor) {}
         WindowDesc() : Width(1280), Height(720), Title("Surge Window"), Flags(WindowFlags::DEFAULT) {}
         ~WindowDesc() = default;
 
@@ -32,6 +33,7 @@ namespace Surge
         Uint Height;
         String Title;
         WindowFlags Flags;
+        glm::vec3 BorderColor = glm::vec3 { 0.0 };
     };
 
     class Window

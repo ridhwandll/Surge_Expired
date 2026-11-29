@@ -128,13 +128,6 @@ namespace Surge
                                     WS_OVERLAPPEDWINDOW | WS_VISIBLE, (screenSize.x - mWindowData.Width) / 2, (screenSize.y - mWindowData.Height) / 2, mWindowData.Width,
                                     mWindowData.Height, nullptr, NULL, wc.hInstance, this);
 
-        // Set the title bar & border color
-        #define DWMWA_CAPTION_COLOR_ 35
-        COLORREF titlebarColor = RGB(20, 20, 20);
-        DwmSetWindowAttribute(mWin32Window, DWMWA_CAPTION_COLOR_, &titlebarColor, sizeof(titlebarColor));
-        #define DWMWA_BORDER_COLOR_ 34
-        DwmSetWindowAttribute(mWin32Window, DWMWA_BORDER_COLOR_, &titlebarColor, sizeof(titlebarColor));
-
         SURGE_GET_WIN32_LAST_ERROR
         ApplyFlags();
         SG_ASSERT(mWin32Window, "WindowsWindow creation failure!");
@@ -144,6 +137,13 @@ namespace Surge
         ShadowMargins = {1, 1, 1, 1};
         DwmExtendFrameIntoClientArea(mWin32Window, &ShadowMargins);
         SURGE_GET_WIN32_LAST_ERROR
+
+        if(auto& bc = windowData.BorderColor; bc != glm::vec3(0.0f))
+        {
+            COLORREF borderColor = RGB(bc.r * 255, bc.g * 255, bc.b * 255);
+            DwmSetWindowAttribute(mWin32Window, DWMWA_BORDER_COLOR, &borderColor, sizeof(borderColor));
+            SURGE_GET_WIN32_LAST_ERROR
+        }
     }
 
     WindowsWindow::~WindowsWindow()
@@ -288,14 +288,55 @@ namespace Surge
         if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
             return true;
 
+        auto triggerResizeCallback = [hWnd](UINT width, UINT height) {
+            WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
+            if(!data)
+                return; // (Rid) Prevents crashes if message fires before WM_CREATE finishes
+
+            data->mWindowData.Width = width;
+            data->mWindowData.Height = height;
+
+            WindowResizeEvent event(width, height);
+            if(data->mEventCallback != nullptr)
+                data->mEventCallback(event);
+            };
+
         switch (msg)
         {
+            case WM_ENTERSIZEMOVE:
+            {
+                WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
+                data->mIsWindowResizing = true;
+                break;
+            }
+            case WM_EXITSIZEMOVE:
+            {
+                WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
+                data->mIsWindowResizing = false;
+
+                RECT rect; // (Rid) WM_EXITSIZEMOVE doesn't contain sizes in lParam. Fetch actual client rect dimensions manually.
+                GetClientRect(hWnd, &rect);
+                UINT width = static_cast<UINT>(rect.right - rect.left);
+                UINT height = static_cast<UINT>(rect.bottom - rect.top);
+                triggerResizeCallback(width, height);
+
+                break;
+            }
             case WM_CREATE:
             {
                 LPCREATESTRUCT const params = reinterpret_cast<LPCREATESTRUCT>(lParam);
                 WindowsWindow* const wnd = reinterpret_cast<WindowsWindow* const>(params->lpCreateParams);
-
                 SetWindowLongPtr(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(wnd));
+
+                HINSTANCE hInstance = GetModuleHandle(nullptr);
+                wnd->mSplashBitmap = (HBITMAP)LoadImage(hInstance, MAKEINTRESOURCE(2), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION );
+
+                if(wnd->mSplashBitmap == nullptr)
+                {
+                    DWORD error = GetLastError();
+                    // If this prints, the resource system failed to locate ID 2 inside the binary.
+                    OutputDebugStringA(("Failed to load splash bitmap! Error Code: " + std::to_string(error) + "\n").c_str());
+                }
                 break;
             }
             case WM_CLOSE:
@@ -308,12 +349,13 @@ namespace Surge
             case WM_SIZE:
             {
                 WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
-                data->mWindowData.Width = (UINT)LOWORD(lParam);
-                data->mWindowData.Height = (UINT)HIWORD(lParam);
-
-                WindowResizeEvent event((UINT)LOWORD(lParam), (UINT)HIWORD(lParam));
-                if (data->mEventCallback != nullptr)
-                    data->mEventCallback(event);
+                if(data && data->mIsWindowResizing)
+                {
+                    InvalidateRect(hWnd, nullptr, FALSE);
+                    UpdateWindow(hWnd);
+                    break;
+                }
+                triggerResizeCallback(LOWORD(lParam), HIWORD(lParam));
                 break;
             }
             case WM_KEYUP:
@@ -489,8 +531,45 @@ namespace Surge
             case WM_SETCURSOR:
             {
                 if(LOWORD(lParam) == HTCLIENT)
-                {
                     break;
+                return DefWindowProc(hWnd, msg, wParam, lParam);
+            }
+            case WM_PAINT:
+            {
+                WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
+                if(data && data->mIsWindowResizing)
+                {
+                    PAINTSTRUCT ps;
+                    HDC hdc = BeginPaint(hWnd, &ps);
+
+                    RECT clientRect;
+                    GetClientRect(hWnd, &clientRect);
+                    int winWidth = clientRect.right - clientRect.left;
+                    int winHeight = clientRect.bottom - clientRect.top;
+
+                    HBRUSH brush = CreateSolidBrush(RGB(10, 10, 10));
+                    FillRect(hdc, &clientRect, brush);
+                    DeleteObject(brush);
+
+                    if(data->mSplashBitmap)
+                    {
+                        HDC hMemDC = CreateCompatibleDC(hdc);
+                        HGDIOBJ hOldObj = SelectObject(hMemDC, data->mSplashBitmap);
+
+                        BITMAP bmp;
+                        GetObject(data->mSplashBitmap, sizeof(BITMAP), &bmp);
+
+                        int x = (winWidth - bmp.bmWidth) / 2;
+                        int y = (winHeight - bmp.bmHeight) / 2;
+
+                        BitBlt(hdc, x, y, bmp.bmWidth, bmp.bmHeight, hMemDC, 0, 0, SRCCOPY);
+
+                        SelectObject(hMemDC, hOldObj);
+                        DeleteDC(hMemDC);
+                    }
+
+                    EndPaint(hWnd, &ps);
+                    return 0;
                 }
                 return DefWindowProc(hWnd, msg, wParam, lParam);
             }

@@ -173,11 +173,12 @@ namespace Surge
         shadowSamplerDesc.DebugName = "ShadowComparisonSampler";
         mShadowSampler = mRHI->CreateSampler(shadowSamplerDesc);
 
-        // Create DescriptorSetSlot::TWO: shadow atlas + ShadowUBO, the atlas binding is rewritten when ShadowPass recreates the atlas
+        // Create DescriptorSetSlot::TWO: shadow atlas + ShadowUBO + environment maps, the atlas binding is rewritten when ShadowPass recreates
+        // the atlas, the environment maps' when the Renderer's EnvironmentMap swaps or recreates them
         mShadowMapDescriptorSet = mRHI->CreateDescriptorSet(m3DPipeline, DescriptorSetSlot::TWO, DescriptorUpdateFrequency::DYNAMIC, "ShadowMap DescriptorSet [Set2]");
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
         {
-            std::array<DescriptorWrite, 2> writes = {};
+            std::array<DescriptorWrite, 4> writes = {};
             writes[0].Binding = 0;
             writes[0].Type = DescriptorType::TEXTURE;
             writes[0].Sampler = mShadowSampler;
@@ -186,8 +187,17 @@ namespace Surge
             writes[1].Type = DescriptorType::UNIFORM_BUFFER;
             writes[1].Buffer = blackBoard.ShadowUBOs[i];
             writes[1].BufferRange = sizeof(ShadowUBO);
+            writes[2].Binding = 2;
+            writes[2].Type = DescriptorType::TEXTURE;
+            writes[2].Sampler = blackBoard.EnvironmentSampler;
+            writes[2].Texture = blackBoard.EnvironmentMap;
+            writes[3].Binding = 3;
+            writes[3].Type = DescriptorType::TEXTURE;
+            writes[3].Sampler = blackBoard.EnvironmentSampler;
+            writes[3].Texture = blackBoard.IrradianceMap;
             mRHI->UpdateDescriptorSet(mShadowMapDescriptorSet, writes.data(), static_cast<Uint>(writes.size()), i);
             mShadowAtlasVersion[i] = blackBoard.ShadowAtlasVersion;
+            mEnvironmentVersion[i] = blackBoard.EnvironmentVersion;
         }
 
         mImageReads.push_back(blackBoard.ShadowAtlas);
@@ -314,6 +324,25 @@ namespace Surge
         mShadowAtlasVersion[ctx.FrameIndex] = blackBoard.ShadowAtlasVersion;
     }
 
+    void GeometryPass::UpdateEnvironmentDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard)
+    {
+        // The Renderer's EnvironmentMap swapped its double buffered maps (a rebuild finished) or recreated them (resolution change)
+        if(mEnvironmentVersion[ctx.FrameIndex] == blackBoard.EnvironmentVersion)
+            return;
+
+        std::array<DescriptorWrite, 2> writes = {};
+        writes[0].Binding = 2;
+        writes[0].Type = DescriptorType::TEXTURE;
+        writes[0].Sampler = blackBoard.EnvironmentSampler;
+        writes[0].Texture = blackBoard.EnvironmentMap;
+        writes[1].Binding = 3;
+        writes[1].Type = DescriptorType::TEXTURE;
+        writes[1].Sampler = blackBoard.EnvironmentSampler;
+        writes[1].Texture = blackBoard.IrradianceMap;
+        mRHI->UpdateDescriptorSet(mShadowMapDescriptorSet, writes.data(), static_cast<Uint>(writes.size()), ctx.FrameIndex);
+        mEnvironmentVersion[ctx.FrameIndex] = blackBoard.EnvironmentVersion;
+    }
+
     void GeometryPass::UploadLights(const FrameContext& ctx, const FrameBlackboard& blackBoard)
     {
         // Pick the lights that matter: every directional light first, then point lights that touch the view frustum, nearest first
@@ -351,11 +380,12 @@ namespace Surge
                 mLightData.Lights[count++] = blackBoard.LightList[mPointLightOrder[i].Data2].GPULight;
         }
 
-        if(blackBoard.Env.HasEnvironment)
+        const Environnment& env = blackBoard.Env;
+        if(env.HasEnvironment)
         {
-            mLightData.SkyAmbient = blackBoard.Env.SkyAmbient;
-            mLightData.HorizonAmbient = blackBoard.Env.HorizonAmbient;
-            mLightData.GroundAmbient = blackBoard.Env.GroundAmbient;
+            mLightData.SkyAmbient = env.SkyAmbient;
+            mLightData.HorizonAmbient = env.HorizonAmbient;
+            mLightData.GroundAmbient = env.GroundAmbient;
         }
         else
         {
@@ -363,6 +393,13 @@ namespace Surge
             mLightData.HorizonAmbient = glm::vec3(0.0f);
             mLightData.GroundAmbient = glm::vec3(0.0f);
         }
+
+        // Without a map (reflections off) the shader falls back to the ambient colors for both diffuse and reflections. The irradiance
+        // map only replaces the colors when it holds the sky: a map of the colors' own gradient lights like the colors, for one more sample
+        const bool hasMap = blackBoard.HasEnvironmentMap;
+        mLightData.EnvironmentIntensity = hasMap ? glm::max(blackBoard.Reflections.Intensity, 0.0f) : 0.0f;
+        mLightData.EnvironmentMaxLod = hasMap ? blackBoard.EnvironmentMaxLod : -1.0f;
+        mLightData.DiffuseFromEnvironment = hasMap && env.HasEnvironment && env.ShowSky && env.AmbientFromSky ? glm::max(env.SkyLightIntensity, 0.0f) : -1.0f;
 
         // Only the header + the lights in use, not the whole MAX_LIGHTS entry array
         const Uint uploadSize = static_cast<Uint>(offsetof(LightUBOData, Lights) + sizeof(Light) * count);
@@ -503,6 +540,7 @@ namespace Surge
         SURGE_PROFILE_FUNC("GeometryPass::Prepare");
         UpdateDepthStoreOp(blackBoard);
         UpdateShadowDescriptors(ctx, blackBoard);
+        UpdateEnvironmentDescriptors(ctx, blackBoard);
         UpdateSkinDescriptors(ctx, blackBoard);
         UploadLights(ctx, blackBoard);
         BuildDrawList(ctx, blackBoard);
@@ -582,6 +620,10 @@ namespace Surge
         if(animation.Animators > 0)
             ImGui::Text("Animators: %u, %u culled, %u over budget", animation.Animators, animation.Culled, animation.OverBudget);
         ImGui::Text("Lights: %u uploaded / %u submitted", mUploadedLightCount, static_cast<Uint>(blackBoard.LightList.size()));
+        if(blackBoard.HasEnvironmentMap)
+            ImGui::Text("Environment map: %u px, %u mips%s", blackBoard.Reflections.Resolution, static_cast<Uint>(blackBoard.EnvironmentMaxLod) + 1u, mLightData.DiffuseFromEnvironment >= 0.0f ? ", sky diffuse" : "");
+        else
+            ImGui::Text("Environment map: off (ambient colors)");
         ImGui::Text("Depth stored: %s", mDepthStored ? "Yes" : "No (transient, AO off)");
     }
 

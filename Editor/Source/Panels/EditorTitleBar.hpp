@@ -15,12 +15,13 @@ namespace Surge
     class EditorTitleBar
     {
     public:
-        static constexpr float HEIGHT = 40.0f;
+        static constexpr float HEIGHT = 35.0f;
 
         void Init(Editor* editor);
         void Shutdown();
         void Render(); // Project Browser variant (logo + window buttons) while no project is open
 
+        const String& GetFPSText() const { return mFpsText; }
     private:
         // x values are relative to the bar. The right aligned parts return their left edge and draw nothing when they would cross minX
         void UpdatePlayModeAnimation();

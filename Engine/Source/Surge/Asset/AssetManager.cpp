@@ -35,12 +35,13 @@ namespace Surge
 
     AssetManager::~AssetManager() = default;
 
-    void AssetManager::Initialize(const Path& assetDirectory, const AssetContext& context)
+    void AssetManager::Initialize(const Path& assetDirectory, const AssetContext& context, bool readCookedRegistry)
     {
         SG_ASSERT(context.AssetManager_ == this, "[AssetManager] The context must point back to this AssetManager!");
         mContext = context;
         mAssetsDirectory = assetDirectory.generic_string();
-        LoadCookedRegistry();
+        if(readCookedRegistry)
+            LoadCookedRegistry();
         Log<Severity::Info>("[AssetManager] Initialized. Directory: '{}' // {} asset(s) in registry", mAssetsDirectory, mAssetRegistry.size());
         mInitialized = true;
     }

@@ -34,8 +34,9 @@ namespace Surge
         AssetManager();
         ~AssetManager();
 
-        // context.AssetManager_ is this AssetManager. Reads the cooked registry (Internal/Registry.rREG) when the directory has one (exported games)
-        void Initialize(const Path& assetDirectory, const AssetContext& context);
+        // context.AssetManager_ is this AssetManager. Reads the cooked registry (Internal/Registry.rREG) when the directory has one (exported games).
+        // The Editor passes readCookedRegistry = false: an export leaves that file in the project, its text registry is the truth there
+        void Initialize(const Path& assetDirectory, const AssetContext& context, bool readCookedRegistry = true);
         void Shutdown();
 
         // What the formats create assets with (Renderer, SceneContext), for code that reads cooked files itself

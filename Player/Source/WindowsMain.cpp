@@ -6,7 +6,13 @@
 #include "Surge/Core/Client.hpp"
 #include "Player.hpp"
 
+#define USE_WINMAIN 1
+
+#if USE_WINMAIN
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
+#else
+int main()
+#endif
 {
     Surge::ClientOptions clientOptions;
     clientOptions.EnableImGui = false;
