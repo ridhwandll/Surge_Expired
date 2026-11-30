@@ -11,6 +11,7 @@
 #include "Gizmos/SceneGizmos.hpp"
 #include "Settings/EditorSettings.hpp"
 #include "Viewport/ViewportManager.hpp"
+#include "Scripting/ScriptChecker.hpp"
 
 #include "Asset/AssetDatabase.hpp"
 #include <functional>
@@ -72,8 +73,9 @@ namespace Surge
         void OpenShortcutsWindow() { mShowShortcutsWindow = true; }
 
         EditorSettings& GetSettings() { return mSettings; }
-        bool IsLightTheme() const { return mPreferences.LightTheme; }
-        void SetLightTheme(bool light); // Saved right away, applied at frame end (pushed ImGui colors would restore the old theme when popped)
+        void SaveSettings(); // EditorSettings.json (only written when something changed), captures the camera views first
+        bool IsLightTheme() const { return mSettings.LightTheme; }
+        void SetLightTheme(bool light); // Into the project's EditorSettings.json right away, applied at frame end (pushed ImGui colors would restore the old theme when popped)
         void FocusEntity(Entity entity);
         void RequestResetLayout() { mResetLayoutRequested = true; }
         ImageHandle GetToolIcon(ToolIcon icon) const { return mToolIcons[static_cast<size_t>(icon)]; }
@@ -107,6 +109,7 @@ namespace Surge
 
         void ConfirmDiscardChanges(const char* action, std::function<void()> onConfirm); // Runs onConfirm right away when nothing is unsaved
         const EditorTitleBar& GetTitlebar() { return mTitleBar; }
+        const ScriptChecker& GetScriptChecker() const { return mScriptChecker; } // Every script's syntax + project checks: any problem blocks Play
     private:
         void UpdateGameResolution(); // Runtime cameras follow the Game view's size
         void OnImGuiRender();
@@ -117,7 +120,6 @@ namespace Surge
         void SelectEntityByUUID(UUID id);
         void QueueHistoryStep(std::function<bool(EditorHistory&, UUID&)> step); // Runs at the frame end, then restores the selection
         void RefreshCameraViewports();
-        void SaveSettings(); // Captures the camera view first
     private:
         bool mShowTitlebar = true;
         bool mShowShortcutsWindow = false;
@@ -142,6 +144,7 @@ namespace Surge
         EntityTreeSnapshot mClipboard;
 
         SceneGizmos mGizmos;
+        ScriptChecker mScriptChecker;
         std::function<void(Scene&)> mSceneRenderHook; // View cameras + editor-only debug geometry, runs inside the scene's rendering
 
         Ref<Scene> mRetiredScene;          // The scene LoadScene() replaced, kept alive until the next OnUpdate()
@@ -150,7 +153,6 @@ namespace Surge
         Path mProjectFilePath;
         EditorSettings mSettings;
         EditorSettingsStore mSettingsStore;
-        EditorPreferences mPreferences;
     };
 
 } // namespace Surge

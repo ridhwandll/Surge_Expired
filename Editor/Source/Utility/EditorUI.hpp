@@ -11,10 +11,18 @@
 #include <cstdarg>
 
 #define IMGUI_ENTITY_PAYLOAD "ENTITY_PAYLOAD" // Hierarchy drag & drop, payload: entt::entity of the Hierarchy's scene
+#define IMGUI_COMPONENT_PAYLOAD "COMPONENT_PAYLOAD" // Inspector component headers, payload: Surge::EditorUI::ComponentPayload
 
 // The Editor's ImGui toolkit: palette, fonts, scoped styles and widgets. Function name prefixed with T means it is used inside ImGui::BeginTable
 namespace Surge::EditorUI
 {
+    // A component header dragged out of the Inspector (the Script Editor turns it into Lua)
+    struct ComponentPayload
+    {
+        uint32_t Entity;      // entt::entity of the scene the panels show (Editor::GetContextScene)
+        char LuaAccessor[32]; // entity.<LuaAccessor>, e.g. "RigidbodyC"
+    };
+
     // 8 bits per channel (IM_COL32 values) as an ImVec4, converts back to the same ImU32
     consteval ImVec4 Rgba8(int r, int g, int b, int a = 255) { return ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f); }
     constexpr ImVec4 WithAlpha(const ImVec4& color, float alpha) { return ImVec4(color.x, color.y, color.z, alpha); }
@@ -216,6 +224,83 @@ namespace Surge::EditorUI
             constexpr ImVec4 Unknown = Gray(0.45f);
             constexpr ImVec4 Folder = ImVec4(0.86f, 0.7f, 0.36f, 1.0f);
         } // namespace Asset
+
+        // Script Editor syntax colors, Visual Assist's Enhanced Syntax Coloring (Dark: the VA dark defaults, Light: VA on VS light). Picked by theme in ScriptLanguage::GetPalette
+        namespace Code
+        {
+            struct Palette
+            {
+                ImVec4 Text, Keyword, Number, String, Punctuation, Comment;
+                ImVec4 Method, Type, Variable, Constant, EnumMember, Namespace; // VA roles: functions/methods, classes/enums, variables, macros (constants), enum members, namespaces (Lua libraries)
+                ImVec4 Background, Cursor, Selection, Whitespace, LineNumber, CurrentLineNumber, CurrentLine, CurrentLineBorder, BracketBackground, BracketActive, BracketError;
+                ImVec4 IndentGuide, IndentGuideActive; // Visual Studio's scope lines, the one around the cursor brighter
+                ImVec4 ReferenceHighlight;            // Behind every use of the name under the cursor
+                ImVec4 CallbackHint;                  // "Called by SurgeEngine" over the engine callbacks (Rider's code vision)
+                ImVec4 TabStrip;                      // Behind the script tabs, darker than the text so the strip reads apart from it
+            };
+
+            constexpr Palette Dark = {
+                .Text = Rgba8(220, 220, 220),
+                .Keyword = Rgba8(86, 156, 214),
+                .Number = Rgba8(181, 206, 168),
+                .String = Rgba8(214, 157, 133),
+                .Punctuation = Rgba8(180, 180, 180),
+                .Comment = Rgba8(87, 166, 74),
+                .Method = Rgba8(255, 128, 0),
+                .Type = Rgba8(255, 215, 0),
+                .Variable = Rgba8(189, 183, 107),
+                .Constant = Rgba8(189, 99, 197),
+                .EnumMember = Rgba8(185, 122, 30),
+                .Namespace = Rgba8(255, 218, 185),
+                .Background = Rgba8(24, 24, 24),
+                .Cursor = Rgba8(220, 220, 220),
+                .Selection = Rgba8(38, 79, 120),
+                .Whitespace = Rgba8(70, 70, 70),
+                .LineNumber = Rgba8(110, 110, 110),
+                .CurrentLineNumber = Rgba8(200, 200, 200),
+                .CurrentLine = Rgba8(255, 255, 255, 8),
+                .CurrentLineBorder = Rgba8(255, 255, 255, 20),
+                .BracketBackground = Rgba8(70, 70, 70),
+                .BracketActive = Rgba8(140, 140, 140),
+                .BracketError = Rgba8(230, 60, 60),
+                .IndentGuide = Rgba8(58, 58, 58),
+                .IndentGuideActive = Rgba8(115, 115, 115),
+                .ReferenceHighlight = Rgba8(255, 255, 255, 28),
+                .CallbackHint = Rgba8(120, 120, 120),
+                .TabStrip = Rgba8(10, 10, 10),
+            };
+
+            constexpr Palette Light = {
+                .Text = Rgba8(0, 0, 0),
+                .Keyword = Rgba8(0, 0, 255),
+                .Number = Rgba8(9, 134, 88),
+                .String = Rgba8(163, 21, 21),
+                .Punctuation = Rgba8(60, 60, 60),
+                .Comment = Rgba8(0, 128, 0),
+                .Method = Rgba8(136, 0, 0),
+                .Type = Rgba8(43, 145, 175),
+                .Variable = Rgba8(0, 0, 128),
+                .Constant = Rgba8(111, 0, 138),
+                .EnumMember = Rgba8(47, 79, 79),
+                .Namespace = Rgba8(0, 110, 110),
+                .Background = Rgba8(250, 250, 250),
+                .Cursor = Rgba8(0, 0, 0),
+                .Selection = Rgba8(173, 214, 255),
+                .Whitespace = Rgba8(200, 200, 200),
+                .LineNumber = Rgba8(150, 150, 150),
+                .CurrentLineNumber = Rgba8(50, 50, 50),
+                .CurrentLine = Rgba8(0, 0, 0, 8),
+                .CurrentLineBorder = Rgba8(0, 0, 0, 20),
+                .BracketBackground = Rgba8(215, 215, 215),
+                .BracketActive = Rgba8(150, 150, 150),
+                .BracketError = Rgba8(220, 30, 30),
+                .IndentGuide = Rgba8(222, 222, 222),
+                .IndentGuideActive = Rgba8(150, 150, 150),
+                .ReferenceHighlight = Rgba8(0, 0, 0, 24),
+                .CallbackHint = Rgba8(128, 128, 128),
+                .TabStrip = Rgba8(228, 228, 228),
+            };
+        } // namespace Code
     } // namespace Colors
 
     // Console lines, status bar messages
@@ -237,6 +322,9 @@ namespace Surge::EditorUI
     // Fonts loaded by VulkanImGui.cpp: 0 = regular, 1 = bold
     inline ImFont* RegularFont() { return ImGui::GetIO().Fonts->Fonts[0]; }
     inline ImFont* BoldFont() { return ImGui::GetIO().Fonts->Fonts[1]; }
+    // Monospace font of the Script Editor: Editor/Assets/Fonts/JetBrainsMono-Medium.ttf, ImGui's built-in font when it's missing. Before the first frame
+    void LoadCodeFont();
+    ImFont* CodeFont(); // The regular font until LoadCodeFont ran
 
     struct ScopedBoldFont
     {

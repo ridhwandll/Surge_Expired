@@ -2,11 +2,11 @@
 
 -- ==============================================================================
 -- SURGE ENGINE: MASTER INTELLISENSE FILE
--- The Surge Lua VS Code extension (SurgeLuaExt repo) ships this file to the Lua
--- language server, nothing needs to be copied into a project. Without the extension:
--- drop this file in your Assets/Scripts directory (never add it to a ScriptComponent)
--- and install the VSCode Lua extension by sumneko
--- https://marketplace.visualstudio.com/items?itemName=sumneko.lua
+-- The Editor's Script Editor reads this file (Editor/Source/Scripting/LuaApi): autocomplete, parameter info,
+-- quick info on hover, Surge type coloring and Alt+G into the API all come from the annotations below
+-- (---@class / ---@field / ---@param / ---@return and the --- doc comments above each definition).
+-- Nothing needs to be copied into a project. It is read once per Editor session: restart the Editor
+-- after changing it. Never add it to a ScriptComponent: it only declares, nothing here runs
 -- ==============================================================================
 
 -- ==============================================================================
@@ -56,44 +56,65 @@
 ---@class Property
 Property = {}
 
+--- A number edited with a drag field, or a slider when min < max.
+---   Speed = Property.Float(6.5, 0, 20, "Meters per second")
 ---@param value number|nil Default (0)
 ---@param min number|nil Range minimum, used when min < max
 ---@param max number|nil Range maximum
----@param tooltip string|nil
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return number
 function Property.Float(value, min, max, tooltip) end
 
+--- A whole number edited with a drag field, or a slider when min < max.
 ---@param value integer|nil Default (0)
 ---@param min integer|nil Range minimum, used when min < max
 ---@param max integer|nil Range maximum
----@param tooltip string|nil
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return integer
 function Property.Int(value, min, max, tooltip) end
 
+--- A checkbox.
 ---@param value boolean|nil Default (false)
----@param tooltip string|nil
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return boolean
 function Property.Bool(value, tooltip) end
 
+--- A single line text field.
 ---@param value string|nil Default ("")
----@param tooltip string|nil
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return string
 function Property.String(value, tooltip) end
 
----@param tooltip string|nil
+--- A Vec2 edited as two numbers.
+---@param x number|nil Default (0)
+---@param y number|nil Default (0)
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return Vec2
 function Property.Vec2(x, y, tooltip) end
 
----@param tooltip string|nil
+--- A Vec3 edited as three numbers (positions, directions, Euler angles in degrees).
+---@param x number|nil Default (0)
+---@param y number|nil Default (0)
+---@param z number|nil Default (0)
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return Vec3
 function Property.Vec3(x, y, z, tooltip) end
 
----@param tooltip string|nil
+--- A Vec4 edited as four numbers. Use Property.Color for colors.
+---@param x number|nil Default (0)
+---@param y number|nil Default (0)
+---@param z number|nil Default (0)
+---@param w number|nil Default (0)
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return Vec4
 function Property.Vec4(x, y, z, w, tooltip) end
 
---- A Vec4 edited with a color picker (defaults to white).
----@param tooltip string|nil
+--- A Vec4 edited with a color picker (defaults to white). Components are 0..1 (x, y, z, w = r, g, b, a).
+---@param r number|nil Default (1)
+---@param g number|nil Default (1)
+---@param b number|nil Default (1)
+---@param a number|nil Default (1)
+---@param tooltip string|nil Shown when hovering the field in the Inspector
 ---@return Vec4
 function Property.Color(r, g, b, a, tooltip) end
 
@@ -135,18 +156,22 @@ Time = {}
 --- Seconds since the last frame, scaled by the time scale (also the deltaTime OnUpdate receives).
 ---@return number
 function Time.GetDeltaTime() end
+--- Real seconds since the last frame, ignoring the time scale. Use it for UI animations and pause menus.
 ---@return number
 function Time.GetUnscaledDeltaTime() end
 --- Scaled seconds since the play session started.
 ---@return number
 function Time.GetTime() end
+--- Real seconds since the play session started, ignoring the time scale.
 ---@return number
 function Time.GetUnscaledTime() end
+--- Frames since the play session started.
 ---@return integer
 function Time.GetFrameCount() end
 --- The fixed physics step (1 / the project's physics Fixed Rate, 1/60 s by default), what OnFixedUpdate receives.
 ---@return number
 function Time.GetFixedDeltaTime() end
+--- The current time scale (1 = normal speed), see SetTimeScale.
 ---@return number
 function Time.GetTimeScale() end
 --- 0 freezes the game (physics and script delta time), 0.5 is slow motion, 1 is normal. Rendering, input and audio keep running.
@@ -159,6 +184,8 @@ Scene = {}
 ---@param name string
 ---@return Entity|nil
 function Scene.FindEntity(name) end
+--- Creates an empty entity (with a Name and Transform) in the running scene. Add components with entity:AddMeshC() & co.
+--- nil when no scene is running.
 ---@param name string
 ---@return Entity|nil
 function Scene.CreateEntity(name) end
@@ -169,11 +196,12 @@ function Scene.CreateEntity(name) end
 ---@return boolean
 function Scene.Load(scenePath) end
 
+--- Result of Physics.Raycast.
 ---@class RaycastHit
----@field Entity Entity|nil
----@field Point Vec3
----@field Normal Vec3
----@field Distance number
+---@field Entity Entity|nil The entity owning the hit body, nil if it no longer exists
+---@field Point Vec3 World position of the hit
+---@field Normal Vec3 Surface normal at the hit point
+---@field Distance number From the ray origin to Point
 
 ---@class Physics
 Physics = {}
@@ -207,19 +235,25 @@ function Physics.ShouldCollide(layerA, layerB) end
 --- File IO: save on events (level done, settings changed), not every frame.
 ---@class Storage
 Storage = {}
+--- Writes a value under key (one JSON file per key), replacing what was saved before. False on an invalid key or value, or a write error.
+---   Storage.Save("progress", { level = 3, coins = 120 })
 ---@param key string
 ---@param value any
----@return boolean
+---@return boolean ok
 function Storage.Save(key, value) end
+--- Reads the value saved under key, or default when nothing is saved (or the file is unreadable).
+---   local progress = Storage.Load("progress", { level = 1, coins = 0 })
 ---@param key string
 ---@param default any Returned when nothing is saved under key
 ---@return any
 function Storage.Load(key, default) end
+--- Whether something is saved under key.
 ---@param key string
 ---@return boolean
 function Storage.Has(key) end
+--- Removes the value saved under key. False when the key is invalid or the file could not be removed.
 ---@param key string
----@return boolean
+---@return boolean ok
 function Storage.Delete(key) end
 
 --- Diagnostics: live performance numbers, the frame pacing profiling switch and the performance overlay (Ctrl+F3, or a two finger
@@ -284,17 +318,21 @@ function Diagnostics.GetStats(stats) end
 --- fully loaded, so GPUWorkMs shows the real cost. Paced, phones lower the GPU clock until the work fills the frame interval.
 ---@param enabled boolean
 function Diagnostics.SetFramePacing(enabled) end
+--- Whether frame pacing (and the frame cap) is on, see SetFramePacing.
 ---@return boolean
 function Diagnostics.IsFramePacingEnabled() end
 --- Off -> Compact -> Detailed -> Off. Bind it to a button where there is no keyboard.
 function Diagnostics.ToggleOverlay() end
+--- Shows the performance overlay in a given mode.
 ---@param mode string "Off" | "Compact" | "Detailed"
 function Diagnostics.SetOverlay(mode) end
+--- The performance overlay's current mode.
 ---@return string "Off" | "Compact" | "Detailed"
 function Diagnostics.GetOverlay() end
 --- Ctrl+F3 and the two finger triple tap, on by default. Lock them in a shipped game, ToggleOverlay/SetOverlay keep working.
 ---@param enabled boolean
 function Diagnostics.SetHotkeyEnabled(enabled) end
+--- Whether Ctrl+F3 / the two finger triple tap toggle the overlay.
 ---@return boolean
 function Diagnostics.IsHotkeyEnabled() end
 
@@ -319,20 +357,25 @@ function Diagnostics.IsHotkeyEnabled() end
 
 ---@class Http
 Http = {}
+--- Sends a GET request. The callback runs on a later frame with the response.
+---   Http.Get("https://example.com/news.json", function(r) if r.Ok then local news = Json.Decode(r.Body) end end)
 ---@param url string
 ---@param callback fun(response: HttpResponse)|nil
 ---@param headers table<string, string>|nil
 ---@return integer requestID 0 when refused (the callback still runs, with Error set)
 function Http.Get(url, callback, headers) end
+--- Sends a POST request with a body. The callback runs on a later frame with the response.
+---   Http.Post(url, Json.Encode(score), onDone, { ["Content-Type"] = "application/json" })
 ---@param url string
 ---@param body string Json.Encode a table first to post JSON (and set a Content-Type header)
 ---@param callback fun(response: HttpResponse)|nil
 ---@param headers table<string, string>|nil
----@return integer requestID
+---@return integer requestID 0 when refused (the callback still runs, with Error set)
 function Http.Post(url, body, callback, headers) end
+--- Sends a request with every option (method, headers, body, timeout, size limit).
 ---@param options HttpOptions
 ---@param callback fun(response: HttpResponse)|nil
----@return integer requestID
+---@return integer requestID 0 when refused (the callback still runs, with Error set)
 function Http.Request(options, callback) end
 --- The request may still run, its callback never does.
 ---@param requestID integer
@@ -341,11 +384,14 @@ function Http.Cancel(requestID) end
 --- JSON <-> Lua values: sequences 1..n are arrays, other tables objects with string keys, Math.Vec2/3/4 {"$vec3": [x, y, z]}.
 ---@class Json
 Json = {}
+--- Lua value -> JSON text. Returns nil and an error naming the bad field for values JSON cannot hold
+--- (functions, entities and other userdata except vectors, boolean/table keys, cyclic tables).
 ---@param value any
 ---@param pretty boolean|nil Indented output
 ---@return string|nil text
 ---@return string|nil error
 function Json.Encode(value, pretty) end
+--- JSON text -> Lua value. Returns nil and an error for invalid JSON. Never raises an error, safe on server responses.
 ---@param text string
 ---@return any value
 ---@return string|nil error
@@ -357,19 +403,21 @@ function Json.Decode(text) end
 --- A client sees the server as peer 0 (Network.SERVER), a server numbers its clients 1..N. Only builds of the same project and protocol connect.
 --- Handlers are global: register them in a module (or in OnCreate) and Network.Off them when their entity goes. They are cleared when Play stops.
 --- The session survives Scene.Load. On Android the app is suspended in the background, peers time out after 10 s: handle "timeout" and reconnect.
+--- A LAN host found by Network.StartDiscovery.
 ---@class NetServerInfo
----@field Name string
----@field Address string IPv4
----@field Port integer
----@field Players integer
+---@field Name string The name the host passed to Network.Advertise
+---@field Address string IPv4, pass it to Network.Connect
+---@field Port integer Game port, pass it to Network.Connect
+---@field Players integer Connected clients
 ---@field MaxPlayers integer
 
+--- Live session numbers, see Network.GetStats.
 ---@class NetStats
 ---@field Role string "none", "server", "client"
----@field Peers integer
+---@field Peers integer Connected peers
 ---@field PingMs number Client: to the server, server: average over the clients
----@field KBIn number
----@field KBOut number
+---@field KBIn number KB/s received over the last second
+---@field KBOut number KB/s sent over the last second
 
 ---@class Network
 ---@field DEFAULT_PORT integer 47777
@@ -392,19 +440,25 @@ function Network.Connect(address, port) end
 function Network.Disconnect(peer) end
 --- Closes the session (and stops advertising) without callbacks.
 function Network.Stop() end
+--- What this app is in the current session.
 ---@return string "none" | "server" | "client"
 function Network.GetRole() end
+--- This app is hosting a session.
 ---@return boolean
 function Network.IsServer() end
+--- This app is connected or connecting to a server.
 ---@return boolean
 function Network.IsClient() end
 --- Client: accepted by the server. Server: hosting.
 ---@return boolean
 function Network.IsConnected() end
+--- Client: Connect was called and the server has not answered yet.
 ---@return boolean
 function Network.IsConnecting() end
+--- Number of connected peers (server: clients the server accepted).
 ---@return integer
 function Network.GetPeerCount() end
+--- IDs of the connected peers (server: its clients 1..N, client: { Network.SERVER }). A new table each call.
 ---@return integer[]
 function Network.GetPeers() end
 --- Round trip time in milliseconds.
@@ -421,14 +475,19 @@ function Network.GetStats(stats) end
 ---@param handler fun(peer: integer, data: any)
 ---@return integer handle For Network.Off
 function Network.On(name, handler) end
+--- Removes a handler registered with On, OnConnected or OnDisconnected.
 ---@param handle integer
 function Network.Off(handle) end
+--- Calls handler(peer) when a peer joins. Server: a client connected. Client: the server accepted us (peer = Network.SERVER).
 ---@param handler fun(peer: integer)
----@return integer handle
+---@return integer handle For Network.Off
 function Network.OnConnected(handler) end
+--- Calls handler(peer, reason) when a peer leaves or a connection attempt fails.
 ---@param handler fun(peer: integer, reason: string) reason: "closed", "timeout", "kicked", "wrong_game", "full", "failed"
----@return integer handle
+---@return integer handle For Network.Off
 function Network.OnDisconnected(handler) end
+--- Sends a named message to one peer (it leaves at the end of the frame).
+---   Network.Send(peer, "Chat", { from = "Ana", text = "hi" })
 ---@param peer integer
 ---@param name string
 ---@param data any
@@ -436,16 +495,17 @@ function Network.OnDisconnected(handler) end
 ---@return boolean ok
 ---@return string|nil error
 function Network.Send(peer, name, data, reliable) end
+--- Client: sends a named message to the server, same as Network.Send(Network.SERVER, ...).
 ---@param name string
 ---@param data any
----@param reliable boolean|nil
+---@param reliable boolean|nil true by default
 ---@return boolean ok
 ---@return string|nil error
 function Network.SendToServer(name, data, reliable) end
 --- Server: to every client (but exceptPeer). Client: to the server.
 ---@param name string
 ---@param data any
----@param reliable boolean|nil
+---@param reliable boolean|nil true by default
 ---@param exceptPeer integer|nil
 ---@return boolean ok
 ---@return string|nil error
@@ -456,12 +516,15 @@ function Network.Broadcast(name, data, reliable, exceptPeer) end
 ---@return boolean ok
 ---@return string|nil error
 function Network.Advertise(serverName) end
+--- Stops answering LAN discovery probes (the session keeps running).
 function Network.StopAdvertising() end
 --- Broadcasts a probe once a second on the local network until StopDiscovery.
 ---@return boolean ok
 ---@return string|nil error
 function Network.StartDiscovery() end
+--- Stops probing and forgets the discovered servers.
 function Network.StopDiscovery() end
+--- StartDiscovery is running.
 ---@return boolean
 function Network.IsDiscovering() end
 --- Hosts that answered in the last 3 seconds. A new table each call: read it when the list is shown, not every frame.
@@ -471,10 +534,13 @@ function Network.GetDiscoveredServers() end
 -- ==============================================================================
 -- LOGGING
 -- ==============================================================================
+--- Writes to the Editor Console (and logcat on Android, the "SurgeEngine" tag), prefixed with "Lua:".
+--- Each function takes one string: format first, e.g. Log.Info(string.format("Score %d", score)) or Log.Info("Hit " .. tostring(other)).
+--- print(...) also works: it accepts any values, joins them with tabs and logs them as Info.
 ---@class Log
 Log = {}
 
---- Logs a trace message.
+--- Logs a trace message (the most verbose level).
 ---@param message string
 function Log.Trace(message) end
 
@@ -486,39 +552,46 @@ function Log.Info(message) end
 ---@param message string
 function Log.Debug(message) end
 
---- Logs a warning message.
+--- Logs a warning message (yellow in the Console).
 ---@param message string
 function Log.Warn(message) end
 
---- Logs an error message.
+--- Logs an error message (red in the Console). Does not stop the script: use error() for that.
 ---@param message string
 function Log.Error(message) end
+
+--- Logs a fatal error message. Only logs: the game keeps running.
+---@param message string
+function Log.Fatal(message) end
 
 -- ==============================================================================
 -- INPUT
 -- ==============================================================================
+--- Keyboard, mouse, touch and gamepads. "Is...Pressed" = held down this frame, "Was...Pressed/Released" = changed this frame.
+--- Read input in OnUpdate: OnFixedUpdate can run zero or several times a frame, so a Was... edge can be missed or seen twice there.
 ---@class Input
 Input = {}
 
---- Checks if a specific keyboard key is currently being held down.
----@param key number
+--- True while the key is held down.
+---   if Input.IsKeyPressed(Key.W) then ... end
+---@param key number Key
 ---@return boolean
 function Input.IsKeyPressed(key) end
 
---- Checks if a specific mouse button is currently being held down.
----@param button number
+--- True while the mouse button is held down (the primary touch also holds Mouse.ButtonLeft).
+---@param button number Mouse
 ---@return boolean
 function Input.IsMouseButtonPressed(button) end
 
---- Gets the current X and Y position of the mouse cursor.
+--- Cursor position in window pixels, (0, 0) = top left. On a touch screen: the primary touch.
 ---@return Vec2
 function Input.GetMousePosition() end
 
---- Gets the current X position of the mouse cursor.
+--- Cursor X in window pixels (no Vec2 allocated).
 ---@return number
 function Input.GetMouseX() end
 
---- Gets the current Y position of the mouse cursor.
+--- Cursor Y in window pixels, from the top (no Vec2 allocated).
 ---@return number
 function Input.GetMouseY() end
 
@@ -532,19 +605,21 @@ function Input.SetCursorMode(cursorMode) end
 ---@param y number
 function Input.SetMousePosition(x, y) end
 
---- True only in the frame the key went down / up.
----@param key number
+--- True only in the frame the key went down (jump, open a menu).
+---@param key number Key
 ---@return boolean
 function Input.WasKeyPressed(key) end
----@param key number
+--- True only in the frame the key went up.
+---@param key number Key
 ---@return boolean
 function Input.WasKeyReleased(key) end
 
---- True only in the frame the mouse button went down / up (the primary touch also drives Mouse.ButtonLeft).
----@param button number
+--- True only in the frame the mouse button went down (the primary touch also drives Mouse.ButtonLeft).
+---@param button number Mouse
 ---@return boolean
 function Input.WasMouseButtonPressed(button) end
----@param button number
+--- True only in the frame the mouse button went up.
+---@param button number Mouse
 ---@return boolean
 function Input.WasMouseButtonReleased(button) end
 
@@ -579,35 +654,42 @@ function Input.GetTouches() end
 ---@return boolean
 function Input.IsTouchSupported() end
 
---- Left mouse button acts as a touch (default true).
+--- Left mouse button acts as a touch (default true), so touch controls can be tested on desktop.
 ---@param enabled boolean
 function Input.SetMouseTouchEmulation(enabled) end
+--- Whether the left mouse button acts as a touch.
 ---@return boolean
 function Input.IsMouseTouchEmulationEnabled() end
 
 -- Gamepads (XInput on Windows, USB/Bluetooth controllers on Android) ---------------
 -- index is 1-based (1 .. Input.MaxGamepads). Sticks: -1..1, +X right, +Y down. Triggers: 0..1.
 
+--- Number of gamepad slots (gamepad indices are 1 .. Input.MaxGamepads).
 ---@type number
 Input.MaxGamepads = 4
 
----@param index number
+--- Whether a gamepad is connected in this slot. A disconnected slot reads as released buttons and centered axes.
+---@param index number 1-based
 ---@return boolean
 function Input.IsGamepadConnected(index) end
----@param index number
+--- True while the gamepad button is held down.
+---@param index number 1-based
 ---@param button number GamepadButton
 ---@return boolean
 function Input.IsGamepadButtonPressed(index, button) end
----@param index number
+--- True only in the frame the gamepad button went down.
+---@param index number 1-based
 ---@param button number GamepadButton
 ---@return boolean
 function Input.WasGamepadButtonPressed(index, button) end
----@param index number
+--- True only in the frame the gamepad button went up.
+---@param index number 1-based
 ---@param button number GamepadButton
 ---@return boolean
 function Input.WasGamepadButtonReleased(index, button) end
---- Deadzones applied.
----@param index number
+--- Stick (-1..1, +Y down) or trigger (0..1) value, dead zones applied.
+---   local moveX = Input.GetGamepadAxis(1, GamepadAxis.LeftX)
+---@param index number 1-based
 ---@param axis number GamepadAxis
 ---@return number
 function Input.GetGamepadAxis(index, axis) end
@@ -616,18 +698,20 @@ function Input.GetGamepadAxis(index, axis) end
 --- false = the game handles it (e.g. pause / go back a screen).
 ---@param exits boolean
 function Input.SetBackButtonExitsApp(exits) end
+--- Whether the Android back button closes the app, see SetBackButtonExitsApp.
 ---@return boolean
 function Input.DoesBackButtonExitApp() end
 
+--- One finger (or the emulating mouse) in a frame. A copy: read it again next frame, it does not update.
 ---@class Touch
 ---@field ID number Stable while the contact lasts (smallest free index: 0, 1, 2...)
 ---@field Phase number TouchPhase
 ---@field Position Vec2 Window pixels
----@field StartPosition Vec2
+---@field StartPosition Vec2 Where the finger landed (swipe distance = Position - StartPosition)
 ---@field Delta Vec2 Movement since the previous frame
----@field X number
----@field Y number
----@field Pressure number
+---@field X number Position.x without allocating a Vec2
+---@field Y number Position.y without allocating a Vec2
+---@field Pressure number As the device reports it (usually 0..1, some phones go above 1), 1 for the mouse
 ---@field Duration number Seconds since the touch began
 ---@field IsMouse boolean Emulated by the left mouse button
 local Touch = {}
@@ -641,6 +725,7 @@ TouchPhase = {
     CANCELED = 4
 }
 
+--- Xbox layout names (A = bottom face button). Android controllers map to the same positions.
 GamepadButton = {
     A = 0, B = 1, X = 2, Y = 3,
     LeftShoulder = 4, RightShoulder = 5,
@@ -649,6 +734,7 @@ GamepadButton = {
     DPadUp = 11, DPadDown = 12, DPadLeft = 13, DPadRight = 14
 }
 
+--- Sticks -1..1 (+X right, +Y down), triggers 0..1.
 GamepadAxis = {
     LeftX = 0, LeftY = 1,
     RightX = 2, RightY = 3,
@@ -658,6 +744,7 @@ GamepadAxis = {
 -- ==============================================================================
 -- ENUMS & CODES
 -- ==============================================================================
+--- Keyboard keys for Input.IsKeyPressed & co. Android hardware keys use the same codes, the back button is Key.Escape.
 Key = {
     Space = 32, Comma = 188, Minus = 189, Period = 190,
     D0 = 48, D1 = 49, D2 = 50, D3 = 51, D4 = 52, D5 = 53, D6 = 54, D7 = 55, D8 = 56, D9 = 57,
@@ -673,33 +760,39 @@ Key = {
     LeftShift = 160, RightShift = 161, LeftControl = 162, RightControl = 163, LeftAlt = 164, RightAlt = 165
 }
 
+--- For Input.SetCursorMode.
 CursorMode = {
-    Normal = 0,
-    Locked = 1
+    Normal = 0, -- Visible, moves freely
+    Locked = 1  -- Hidden and kept inside the window (mouse look)
 }
 
+--- Mouse buttons for Input.IsMouseButtonPressed & co.
 Mouse = {
     ButtonLeft = 1,
     ButtonRight = 2,
     ButtonMiddle = 4
 }
 
+--- RigidbodyComponent.Type.
 RigidbodyType = {
-    STATIC = 0,
-    DYNAMIC = 1,
-    KINEMATIC = 2
+    STATIC = 0,   -- Never moves (ground, walls)
+    DYNAMIC = 1,  -- Moved by forces, gravity and collisions
+    KINEMATIC = 2 -- Moved by its velocity only, pushes dynamic bodies but is not pushed back
 }
 
+--- LightComponent.Type.
 LightType = {
-    DIRECTIONAL = 0,
-    POINT = 1
+    DIRECTIONAL = 0, -- Sun-like: parallel rays set by the entity's rotation (or the sun with FollowSun), casts the cascaded shadows
+    POINT = 1        -- Shines in every direction from the entity's position, up to Radius
 }
 
+--- The two profiles of a RendererSettingsComponent (Windows renders DESKTOP, Android MOBILE).
 RenderProfile = {
     DESKTOP = 0,
     MOBILE = 1
 }
 
+--- ShadowSettings:ApplyQualityPreset values.
 ShadowQuality = {
     LOW = 0,
     MEDIUM = 1,
@@ -707,6 +800,7 @@ ShadowQuality = {
     ULTRA = 3
 }
 
+--- AmbientOcclusionSettings:ApplyQualityPreset values.
 AOQuality = {
     LOW = 0,
     MEDIUM = 1,
@@ -714,6 +808,7 @@ AOQuality = {
     ULTRA = 3
 }
 
+--- BloomSettings:ApplyQualityPreset values.
 BloomQuality = {
     LOW = 0,
     MEDIUM = 1,
@@ -721,22 +816,25 @@ BloomQuality = {
     ULTRA = 3
 }
 
+--- Horizontal text alignment (TextComponent.Alignment, UIText.TextAlignment).
 TextAlignment = {
     LEFT = 0,
     CENTER = 1,
     RIGHT = 2
 }
 
+--- Vertical text alignment (TextComponent.VerticalAlignment, UIText.TextVAlignment).
 TextVerticalAlignment = {
     TOP = 0,
     CENTER = 1,
     BOTTOM = 2
 }
 
+--- How a spatialized AudioSourceComponent fades between MinDistance and MaxDistance.
 AttenuationModel = {
-    NONE = 0,
-    INVERSE_DISTANCE = 1,
-    LINEAR_DISTANCE = 2,
+    NONE = 0,                -- Same volume at any distance
+    INVERSE_DISTANCE = 1,    -- Realistic: fast drop close by, long tail
+    LINEAR_DISTANCE = 2,     -- Straight fade to silence at MaxDistance
     EXPONENTIAL_DISTANCE = 3
 }
 
@@ -762,20 +860,26 @@ ParticleCullingMode = {
 ---@operator div(number|Vec2): Vec2
 ---@operator unm: Vec2
 local Vec2 = {}
+--- Overwrites the components in place (the only mutating method, no allocation).
 ---@param x number
 ---@param y number
 function Vec2:Set(x, y) end
+--- The components as plain numbers: local x, y = v:Unpack()
 ---@return number x, number y
 function Vec2:Unpack() end
+--- A new vector with the same components. Assignment (b = a) shares one vector, use Clone before calling Set on a copy.
 ---@return Vec2
 function Vec2:Clone() end
+--- Length (magnitude).
 ---@return number
 function Vec2:Length() end
+--- Squared length, cheaper than Length: compare it with a squared distance.
 ---@return number
 function Vec2:LengthSquared() end
 --- Unit length copy, zero vector stays zero
 ---@return Vec2
 function Vec2:Normalize() end
+--- Dot product: > 0 when both point the same way, 0 when perpendicular.
 ---@param other Vec2
 ---@return number
 function Vec2:Dot(other) end
@@ -783,9 +887,11 @@ function Vec2:Dot(other) end
 ---@param other Vec2
 ---@return number
 function Vec2:Cross(other) end
+--- Distance between the two points.
 ---@param other Vec2
 ---@return number
 function Vec2:Distance(other) end
+--- Squared distance, cheaper than Distance for range checks: a:DistanceSquared(b) < r * r
 ---@param other Vec2
 ---@return number
 function Vec2:DistanceSquared(other) end
@@ -797,49 +903,63 @@ function Vec2:Angle(other) end
 ---@param other Vec2
 ---@return number
 function Vec2:SignedAngle(other) end
+--- Rotated counter-clockwise by an angle in radians.
 ---@param angleRad number
 ---@return Vec2
 function Vec2:Rotate(angleRad) end
 --- Rotated 90 degrees counter-clockwise (-y, x)
 ---@return Vec2
 function Vec2:Perpendicular() end
+--- Linear interpolation to target (t = 0: self, 1: target, unclamped).
 ---@param target Vec2
 ---@param t number
 ---@return Vec2
 function Vec2:Lerp(target, t) end
+--- Moves towards target by at most maxDistance, never overshoots: pos = pos:MoveTowards(goal, speed * dt)
 ---@param target Vec2
 ---@param maxDistance number
 ---@return Vec2
 function Vec2:MoveTowards(target, maxDistance) end
+--- Same direction, length capped at maxLength.
 ---@param maxLength number
 ---@return Vec2
 function Vec2:ClampLength(maxLength) end
+--- The part of self along onto (zero when onto is zero).
 ---@param onto Vec2
 ---@return Vec2
 function Vec2:Project(onto) end
+--- Bounces self (a direction) off a surface with normal n (n must be normalized).
 ---@param n Vec2
 ---@return Vec2
 function Vec2:Reflect(n) end
+--- Refracts self (normalized direction) through a surface with normal n, eta = ratio of refraction indices. Zero on total internal reflection.
 ---@param n Vec2
 ---@param eta number
 ---@return Vec2
 function Vec2:Refract(n, eta) end
+--- Per component minimum.
 ---@param other Vec2
 ---@return Vec2
 function Vec2:Min(other) end
+--- Per component maximum.
 ---@param other Vec2
 ---@return Vec2
 function Vec2:Max(other) end
+--- Per component clamp between min and max.
 ---@param min Vec2
 ---@param max Vec2
 ---@return Vec2
 function Vec2:Clamp(min, max) end
+--- Per component absolute value.
 ---@return Vec2
 function Vec2:Abs() end
+--- Per component floor.
 ---@return Vec2
 function Vec2:Floor() end
+--- Per component ceil.
 ---@return Vec2
 function Vec2:Ceil() end
+--- Per component round (halves away from zero).
 ---@return Vec2
 function Vec2:Round() end
 --- Per component |a - b| <= epsilon (default 1e-6)
@@ -858,32 +978,42 @@ function Vec2:Approximately(other, epsilon) end
 ---@operator div(number|Vec3): Vec3
 ---@operator unm: Vec3
 local Vec3 = {}
+--- Overwrites the components in place (the only mutating method, no allocation).
 ---@param x number
 ---@param y number
 ---@param z number
 function Vec3:Set(x, y, z) end
+--- The components as plain numbers: local x, y, z = v:Unpack()
 ---@return number x, number y, number z
 function Vec3:Unpack() end
+--- A new vector with the same components. Assignment (b = a) shares one vector, use Clone before calling Set on a copy.
 ---@return Vec3
 function Vec3:Clone() end
+--- A Vec2 of x and y.
 ---@return Vec2
 function Vec3:XY() end
+--- Length (magnitude).
 ---@return number
 function Vec3:Length() end
+--- Squared length, cheaper than Length: compare it with a squared distance.
 ---@return number
 function Vec3:LengthSquared() end
 --- Unit length copy, zero vector stays zero
 ---@return Vec3
 function Vec3:Normalize() end
+--- Dot product: > 0 when both point the same way, 0 when perpendicular.
 ---@param other Vec3
 ---@return number
 function Vec3:Dot(other) end
+--- Cross product: perpendicular to both (right-handed).
 ---@param other Vec3
 ---@return Vec3
 function Vec3:Cross(other) end
+--- Distance between the two points.
 ---@param other Vec3
 ---@return number
 function Vec3:Distance(other) end
+--- Squared distance, cheaper than Distance for range checks: a:DistanceSquared(b) < r * r
 ---@param other Vec3
 ---@return number
 function Vec3:DistanceSquared(other) end
@@ -896,46 +1026,60 @@ function Vec3:Angle(other) end
 ---@param axis Vec3
 ---@return number
 function Vec3:SignedAngle(other, axis) end
+--- Linear interpolation to target (t = 0: self, 1: target, unclamped).
 ---@param target Vec3
 ---@param t number
 ---@return Vec3
 function Vec3:Lerp(target, t) end
+--- Moves towards target by at most maxDistance, never overshoots: pos = pos:MoveTowards(goal, speed * dt)
 ---@param target Vec3
 ---@param maxDistance number
 ---@return Vec3
 function Vec3:MoveTowards(target, maxDistance) end
+--- Same direction, length capped at maxLength.
 ---@param maxLength number
 ---@return Vec3
 function Vec3:ClampLength(maxLength) end
+--- The part of self along onto (zero when onto is zero).
 ---@param onto Vec3
 ---@return Vec3
 function Vec3:Project(onto) end
+--- Self with the part along normal removed: slides a movement along a surface.
 ---@param normal Vec3
 ---@return Vec3
 function Vec3:ProjectOnPlane(normal) end
+--- Bounces self (a direction) off a surface with normal n (n must be normalized).
 ---@param n Vec3
 ---@return Vec3
 function Vec3:Reflect(n) end
+--- Refracts self (normalized direction) through a surface with normal n, eta = ratio of refraction indices. Zero on total internal reflection.
 ---@param n Vec3
 ---@param eta number
 ---@return Vec3
 function Vec3:Refract(n, eta) end
+--- Per component minimum.
 ---@param other Vec3
 ---@return Vec3
 function Vec3:Min(other) end
+--- Per component maximum.
 ---@param other Vec3
 ---@return Vec3
 function Vec3:Max(other) end
+--- Per component clamp between min and max.
 ---@param min Vec3
 ---@param max Vec3
 ---@return Vec3
 function Vec3:Clamp(min, max) end
+--- Per component absolute value.
 ---@return Vec3
 function Vec3:Abs() end
+--- Per component floor.
 ---@return Vec3
 function Vec3:Floor() end
+--- Per component ceil.
 ---@return Vec3
 function Vec3:Ceil() end
+--- Per component round (halves away from zero).
 ---@return Vec3
 function Vec3:Round() end
 --- Per component |a - b| <= epsilon (default 1e-6)
@@ -956,81 +1100,109 @@ function Vec3:Approximately(other, epsilon) end
 ---@operator div(number|Vec4): Vec4
 ---@operator unm: Vec4
 local Vec4 = {}
+--- Overwrites the components in place (the only mutating method, no allocation).
 ---@param x number
 ---@param y number
 ---@param z number
 ---@param w number
 function Vec4:Set(x, y, z, w) end
+--- The components as plain numbers: local r, g, b, a = color:Unpack()
 ---@return number x, number y, number z, number w
 function Vec4:Unpack() end
+--- A new vector with the same components. Assignment (b = a) shares one vector, use Clone before calling Set on a copy.
 ---@return Vec4
 function Vec4:Clone() end
+--- A Vec2 of x and y.
 ---@return Vec2
 function Vec4:XY() end
+--- A Vec3 of x, y and z (a color without alpha).
 ---@return Vec3
 function Vec4:XYZ() end
+--- Length (magnitude).
 ---@return number
 function Vec4:Length() end
+--- Squared length, cheaper than Length.
 ---@return number
 function Vec4:LengthSquared() end
+--- Unit length copy, zero vector stays zero
 ---@return Vec4
 function Vec4:Normalize() end
+--- Dot product.
 ---@param other Vec4
 ---@return number
 function Vec4:Dot(other) end
+--- Distance between the two points.
 ---@param other Vec4
 ---@return number
 function Vec4:Distance(other) end
+--- Squared distance, cheaper than Distance.
 ---@param other Vec4
 ---@return number
 function Vec4:DistanceSquared(other) end
+--- Unsigned angle in radians [0, pi]
 ---@param other Vec4
 ---@return number
 function Vec4:Angle(other) end
+--- Linear interpolation to target (t = 0: self, 1: target, unclamped). Blends colors.
 ---@param target Vec4
 ---@param t number
 ---@return Vec4
 function Vec4:Lerp(target, t) end
+--- Moves towards target by at most maxDistance, never overshoots.
 ---@param target Vec4
 ---@param maxDistance number
 ---@return Vec4
 function Vec4:MoveTowards(target, maxDistance) end
+--- Same direction, length capped at maxLength.
 ---@param maxLength number
 ---@return Vec4
 function Vec4:ClampLength(maxLength) end
+--- The part of self along onto (zero when onto is zero).
 ---@param onto Vec4
 ---@return Vec4
 function Vec4:Project(onto) end
+--- Reflects self off a surface with normal n (n must be normalized).
 ---@param n Vec4
 ---@return Vec4
 function Vec4:Reflect(n) end
+--- Refracts self through a surface with normal n, eta = ratio of refraction indices.
 ---@param n Vec4
 ---@param eta number
 ---@return Vec4
 function Vec4:Refract(n, eta) end
+--- Per component minimum.
 ---@param other Vec4
 ---@return Vec4
 function Vec4:Min(other) end
+--- Per component maximum.
 ---@param other Vec4
 ---@return Vec4
 function Vec4:Max(other) end
+--- Per component clamp between min and max.
 ---@param min Vec4
 ---@param max Vec4
 ---@return Vec4
 function Vec4:Clamp(min, max) end
+--- Per component absolute value.
 ---@return Vec4
 function Vec4:Abs() end
+--- Per component floor.
 ---@return Vec4
 function Vec4:Floor() end
+--- Per component ceil.
 ---@return Vec4
 function Vec4:Ceil() end
+--- Per component round (halves away from zero).
 ---@return Vec4
 function Vec4:Round() end
+--- Per component |a - b| <= epsilon (default 1e-6)
 ---@param other Vec4
 ---@param epsilon number|nil
 ---@return boolean
 function Vec4:Approximately(other, epsilon) end
 
+--- A rotation. Combine with a * b (b first, then a), rotate a vector with q * v.
+--- Transforms store Euler angles in degrees: Math.Quat.FromEuler(Math.Vec3.new(x, y, z) * Math.Deg2Rad) converts.
 ---@class Quat
 ---@field x number
 ---@field y number
@@ -1039,28 +1211,37 @@ function Vec4:Approximately(other, epsilon) end
 ---@operator mul(Quat): Quat
 ---@operator mul(Vec3): Vec3
 local Quat = {}
+--- Overwrites the components in place (raw quaternion components, not angles).
 ---@param x number
 ---@param y number
 ---@param z number
 ---@param w number
 function Quat:Set(x, y, z, w) end
+--- The components as plain numbers.
 ---@return number x, number y, number z, number w
 function Quat:Unpack() end
+--- A new quaternion with the same components.
 ---@return Quat
 function Quat:Clone() end
---- Euler angles in radians
+--- Euler angles in radians (x = pitch, y = yaw, z = roll). Multiply by Math.Rad2Deg for a TransformC.Rotation.
 ---@return Vec3
 function Quat:Euler() end
+--- The rotation as an angle (radians) around an axis.
 ---@return number angleRad, Vec3 axis
 function Quat:ToAngleAxis() end
+--- The rotation matrix.
 ---@return Mat4
 function Quat:ToMat4() end
+--- Unit length copy. Re-normalize after many multiplications to stop drift.
 ---@return Quat
 function Quat:Normalize() end
+--- The opposite rotation.
 ---@return Quat
 function Quat:Inverse() end
+--- Conjugate (the inverse for a unit quaternion, cheaper).
 ---@return Quat
 function Quat:Conjugate() end
+--- Dot product of the components (1 or -1 = same rotation).
 ---@param other Quat
 ---@return number
 function Quat:Dot(other) end
@@ -1068,6 +1249,7 @@ function Quat:Dot(other) end
 ---@param other Quat
 ---@return number
 function Quat:Angle(other) end
+--- Spherical interpolation to b (constant angular speed, t = 0: self, 1: b).
 ---@param b Quat
 ---@param t number
 ---@return Quat
@@ -1077,6 +1259,7 @@ function Quat:Slerp(b, t) end
 ---@param t number
 ---@return Quat
 function Quat:Lerp(b, t) end
+--- Turns towards target by at most maxAngleRad, never overshoots: rot = rot:RotateTowards(goal, turnSpeed * dt)
 ---@param target Quat
 ---@param maxAngleRad number
 ---@return Quat
@@ -1088,48 +1271,60 @@ function Quat:Rotate(v) end
 --- Rotated -Z (the engine's forward)
 ---@return Vec3
 function Quat:Forward() end
+--- Rotated +X.
 ---@return Vec3
 function Quat:Right() end
+--- Rotated +Y.
 ---@return Vec3
 function Quat:Up() end
 
 --- Column major like GLSL: Get(column, row), indices 0-3, translation is column 3.
+--- a * b applies b first. Methods return new matrices (only Set/SetColumn mutate).
 ---@class Mat4
 ---@operator mul(Mat4): Mat4
 ---@operator mul(Vec4): Vec4
 local Mat4 = {}
---- nil when out of range
----@param column integer
----@param row integer
+--- One element, nil when out of range
+---@param column integer 0-3
+---@param row integer 0-3
 ---@return number|nil
 function Mat4:Get(column, row) end
---- Ignored when out of range
----@param column integer
----@param row integer
+--- Writes one element in place, ignored when out of range
+---@param column integer 0-3
+---@param row integer 0-3
 ---@param value number
 function Mat4:Set(column, row, value) end
----@param column integer
+--- One column (column 3 holds the translation), nil when out of range.
+---@param column integer 0-3
 ---@return Vec4|nil
 function Mat4:GetColumn(column) end
----@param column integer
+--- Writes one column in place, ignored when out of range.
+---@param column integer 0-3
 ---@param value Vec4
 function Mat4:SetColumn(column, value) end
+--- self * translation(v): the translation applies before self.
 ---@param v Vec3
 ---@return Mat4
 function Mat4:Translate(v) end
+--- self * rotation(angleRad around axis): the rotation applies before self.
 ---@param angleRad number
----@param axis Vec3
+---@param axis Vec3 Must be normalized
 ---@return Mat4
 function Mat4:Rotate(angleRad, axis) end
+--- self * scale(v): the scale applies before self.
 ---@param v Vec3
 ---@return Mat4
 function Mat4:Scale(v) end
+--- The inverse matrix (world -> local for a transform).
 ---@return Mat4
 function Mat4:Inverse() end
+--- Rows and columns swapped.
 ---@return Mat4
 function Mat4:Transpose() end
+--- Determinant (0 = not invertible, negative = mirrored).
 ---@return number
 function Mat4:Determinant() end
+--- A new matrix with the same elements.
 ---@return Mat4
 function Mat4:Clone() end
 --- Position (w = 1, divided by w for projections)
@@ -1140,6 +1335,7 @@ function Mat4:TransformPoint(p) end
 ---@param d Vec3
 ---@return Vec3
 function Mat4:TransformDirection(d) end
+--- Splits a transform matrix into position, rotation and scale.
 ---@return Vec3 position, Quat rotation, Vec3 scale
 function Mat4:Decompose() end
 
@@ -1168,6 +1364,7 @@ Math = {
     Easing = {}
 }
 
+--- Creates a Vec2: no args = (0, 0), one number = both components.
 ---@overload fun(): Vec2
 ---@overload fun(scalar: number): Vec2
 ---@param x number
@@ -1175,6 +1372,8 @@ Math = {
 ---@return Vec2
 function Math.Vec2.new(x, y) end
 
+--- Creates a Vec3: no args = (0, 0, 0), one number = every component, or a Vec2 + z.
+---   local up = Math.Vec3.new(0, 1, 0)
 ---@overload fun(): Vec3
 ---@overload fun(scalar: number): Vec3
 ---@overload fun(xy: Vec2, z: number): Vec3
@@ -1184,6 +1383,7 @@ function Math.Vec2.new(x, y) end
 ---@return Vec3
 function Math.Vec3.new(x, y, z) end
 
+--- Creates a Vec4: no args = (0, 0, 0, 0), one number = every component, or a Vec3 + w. Colors: Math.Vec4.new(r, g, b, a).
 ---@overload fun(): Vec4
 ---@overload fun(scalar: number): Vec4
 ---@overload fun(xyz: Vec3, w: number): Vec4
@@ -1211,17 +1411,25 @@ function Math.Mat4.Identity() end
 ---@return Mat4
 function Math.Mat4.TRS(position, rotation, scale) end
 
----@param fovYRad number
----@param aspect number
+--- Perspective projection matrix.
+---@param fovYRad number Vertical field of view in radians
+---@param aspect number Width / height
 ---@param near number
 ---@param far number
 ---@return Mat4
 function Math.Mat4.Perspective(fovYRad, aspect, near, far) end
 
+--- Orthographic projection matrix.
+---@param left number
+---@param right number
+---@param bottom number
+---@param top number
+---@param near number
+---@param far number
 ---@return Mat4
 function Math.Mat4.Orthographic(left, right, bottom, top, near, far) end
 
---- View matrix
+--- View matrix of a camera at eye looking at target (the inverse of the camera's transform).
 ---@param eye Vec3
 ---@param target Vec3
 ---@param up Vec3
@@ -1235,13 +1443,17 @@ function Math.Mat4.LookAt(eye, target, up) end
 ---@overload fun(euler: Vec3): Quat
 function Math.Quat.new() end
 
+--- No rotation.
 ---@return Quat
 function Math.Quat.Identity() end
 
+--- Rotation from Euler angles in radians (x = pitch, y = yaw, z = roll), the same conversion transforms use.
 ---@param eulerRad Vec3
 ---@return Quat
 function Math.Quat.FromEuler(eulerRad) end
 
+--- Rotation of angleRad around axis (normalized for you).
+---   local spin = Math.Quat.AngleAxis(Math.Pi * dt, Math.Up())
 ---@param angleRad number
 ---@param axis Vec3
 ---@return Quat
@@ -1260,39 +1472,53 @@ function Math.Quat.FromToRotation(from, to) end
 function Math.Quat.LookRotation(dir, up) end
 
 -- Easing (t in [0, 1], all return 0 at 0 and 1 at 1)
+-- "In" starts slow, "Out" ends slow, "InOut" both. Feed the result to a Lerp:
+--   local k = Math.Easing.CubicOut(Math.Clamp01(elapsed / duration)); pos = from:Lerp(to, k)
+--- No easing, returns t.
 ---@param t number
 ---@return number
 function Math.Easing.Linear(t) end
+--- t^2: starts slow, speeds up.
 ---@param t number
 ---@return number
 function Math.Easing.QuadIn(t) end
+--- Starts fast, slows down (quadratic).
 ---@param t number
 ---@return number
 function Math.Easing.QuadOut(t) end
+--- Slow at both ends (quadratic).
 ---@param t number
 ---@return number
 function Math.Easing.QuadInOut(t) end
+--- t^3: starts slower than QuadIn.
 ---@param t number
 ---@return number
 function Math.Easing.CubicIn(t) end
+--- Starts fast, slows down (cubic). A good default for UI motion.
 ---@param t number
 ---@return number
 function Math.Easing.CubicOut(t) end
+--- Slow at both ends (cubic).
 ---@param t number
 ---@return number
 function Math.Easing.CubicInOut(t) end
+--- Starts slow, gentle (sine).
 ---@param t number
 ---@return number
 function Math.Easing.SineIn(t) end
+--- Ends slow, gentle (sine).
 ---@param t number
 ---@return number
 function Math.Easing.SineOut(t) end
+--- Slow at both ends, gentle (sine).
 ---@param t number
 ---@return number
 function Math.Easing.SineInOut(t) end
+--- Starts very slow, ends very fast (exponential).
 ---@param t number
 ---@return number
 function Math.Easing.ExpoIn(t) end
+--- Starts very fast, ends very slow (exponential).
 ---@param t number
 ---@return number
 function Math.Easing.ExpoOut(t) end
@@ -1304,29 +1530,37 @@ function Math.Easing.BackIn(t) end
 ---@param t number
 ---@return number
 function Math.Easing.BackOut(t) end
+--- Overshoots and wobbles like a spring before settling at 1.
 ---@param t number
 ---@return number
 function Math.Easing.ElasticOut(t) end
+--- Bounces at the start (BounceOut reversed).
 ---@param t number
 ---@return number
 function Math.Easing.BounceIn(t) end
+--- Lands on 1 and bounces like a dropped ball.
 ---@param t number
 ---@return number
 function Math.Easing.BounceOut(t) end
 
 -- Trigonometry (radians)
+--- Sine of an angle in radians.
 ---@param rad number
 ---@return number
 function Math.Sin(rad) end
+--- Cosine of an angle in radians.
 ---@param rad number
 ---@return number
 function Math.Cos(rad) end
+--- Tangent of an angle in radians.
 ---@param rad number
 ---@return number
 function Math.Tan(rad) end
+--- Arc sine in radians [-pi/2, pi/2], x in [-1, 1].
 ---@param x number
 ---@return number
 function Math.Asin(x) end
+--- Arc cosine in radians [0, pi], x in [-1, 1].
 ---@param x number
 ---@return number
 function Math.Acos(x) end
@@ -1335,25 +1569,31 @@ function Math.Acos(x) end
 ---@param x number|nil
 ---@return number
 function Math.Atan(y, x) end
+--- Angle in radians [-pi, pi] of the point (x, y): the heading of a 2D direction.
 ---@param y number
 ---@param x number
 ---@return number
 function Math.Atan2(y, x) end
+--- Degrees -> radians.
 ---@param deg number
 ---@return number
 function Math.ToRadians(deg) end
+--- Radians -> degrees.
 ---@param rad number
 ---@return number
 function Math.ToDegrees(rad) end
 
 -- Exponents
+--- Square root.
 ---@param val number
 ---@return number
 function Math.Sqrt(val) end
+--- base raised to exp.
 ---@param base number
 ---@param exp number
 ---@return number
 function Math.Pow(base, exp) end
+--- e raised to x.
 ---@param x number
 ---@return number
 function Math.Exp(x) end
@@ -1364,6 +1604,7 @@ function Math.Exp(x) end
 function Math.Log(x, base) end
 
 -- Rounding
+--- Absolute value (an integer stays an integer).
 ---@param val number
 ---@return number
 function Math.Abs(val) end
@@ -1371,9 +1612,11 @@ function Math.Abs(val) end
 ---@param val number
 ---@return integer
 function Math.Sign(val) end
+--- Largest whole number <= val.
 ---@param val number
 ---@return integer|number
 function Math.Floor(val) end
+--- Smallest whole number >= val.
 ---@param val number
 ---@return integer|number
 function Math.Ceil(val) end
@@ -1391,23 +1634,27 @@ function Math.Trunc(val) end
 function Math.Fract(val) end
 
 -- Min / Max / Clamp
+--- Smallest of the arguments.
 ---@param ... number
 ---@return number
 function Math.Min(...) end
+--- Largest of the arguments.
 ---@param ... number
 ---@return number
 function Math.Max(...) end
+--- val limited to [min, max].
 ---@param val number
 ---@param min number
 ---@param max number
 ---@return number
 function Math.Clamp(val, min, max) end
+--- val limited to [0, 1].
 ---@param val number
 ---@return number
 function Math.Clamp01(val) end
 
 -- Interpolation
---- Unclamped
+--- a + (b - a) * t, unclamped (t outside 0..1 extrapolates).
 ---@param a number
 ---@param b number
 ---@param t number
@@ -1420,8 +1667,15 @@ function Math.Lerp(a, b, t) end
 ---@return number
 function Math.InverseLerp(a, b, value) end
 --- Maps value from [inMin, inMax] to [outMin, outMax] (unclamped)
+---   local volume = Math.Remap(distance, 0, 50, 1, 0)
+---@param value number
+---@param inMin number
+---@param inMax number
+---@param outMin number
+---@param outMax number
 ---@return number
 function Math.Remap(value, inMin, inMax, outMin, outMax) end
+--- 0 below edge0, 1 above edge1, a smooth S curve between (like GLSL smoothstep).
 ---@param edge0 number
 ---@param edge1 number
 ---@param x number
@@ -1442,6 +1696,7 @@ function Math.Repeat(t, length) end
 ---@param length number
 ---@return number
 function Math.PingPong(t, length) end
+--- Moves current towards target by at most maxDelta, never overshoots: hp = Math.MoveTowards(hp, targetHp, 20 * dt)
 ---@param current number
 ---@param target number
 ---@param maxDelta number
@@ -1489,33 +1744,44 @@ function Math.RandomRange(min, max) end
 ---@param max integer
 ---@return integer
 function Math.RandomInt(min, max) end
+--- Restarts Math's random sequence: the same seed gives the same numbers (replays, procedural levels).
 ---@param seed integer
 function Math.SetSeed(seed) end
+--- Uniform random point inside a circle of radius 1.
 ---@return Vec2
 function Math.RandomInsideUnitCircle() end
+--- Uniform random direction (a point on a sphere of radius 1).
 ---@return Vec3
 function Math.RandomOnUnitSphere() end
+--- Uniform random point inside a sphere of radius 1.
 ---@return Vec3
 function Math.RandomInsideUnitSphere() end
 
 -- Vector Math
+--- Same as a:Lerp(b, t).
 ---@param a Vec3
 ---@param b Vec3
 ---@param t number
 ---@return Vec3
 function Math.LerpVec3(a, b, t) end
 
--- Directional Vectors (forward is -Z)
+-- Directional Vectors (forward is -Z). Each call returns a new Vec3: cache them in a local outside hot loops.
+--- (0, 1, 0)
 ---@return Vec3
 function Math.Up() end
+--- (0, -1, 0)
 ---@return Vec3
 function Math.Down() end
+--- (1, 0, 0)
 ---@return Vec3
 function Math.Right() end
+--- (-1, 0, 0)
 ---@return Vec3
 function Math.Left() end
+--- (0, 0, -1), the engine's forward
 ---@return Vec3
 function Math.Forward() end
+--- (0, 0, 1)
 ---@return Vec3
 function Math.Back() end
 
@@ -1571,17 +1837,19 @@ function SetUIRoot(root) end
 
 --- Rect transform (UI units, scaled by the canvas): AnchorMin/AnchorMax are normalized points in the parent rect,
 --- equal = point anchor, different = stretch with the parent on that axis (Size is then added to the stretched size).
+--- Every vector property returns a copy: change it and assign it back (w.Offset = Math.Vec2.new(10, 20)), w.Offset:Set() changes nothing.
+--- Each event setter (OnClick...) keeps one callback per widget, a second call replaces the first.
 ---@class UIWidget
----@field Name string
+---@field Name string Used by FindWidget / FindChild
 ---@field Visible boolean Hidden widgets (and their children) are not drawn and receive no input
 ---@field Interactable boolean Receives clicks/hover (set automatically by OnClick/OnHoverEnter/OnHoverExit)
 ---@field Anchor Vec2 Point anchor (sets AnchorMin and AnchorMax)
----@field AnchorMin Vec2
+---@field AnchorMin Vec2 Normalized point in the parent rect, (0, 0) = top left, (1, 1) = bottom right
 ---@field AnchorMax Vec2
----@field Pivot Vec2
----@field Offset Vec2
----@field Size Vec2
----@field Color Vec4
+---@field Pivot Vec2 Normalized point of the widget placed at the anchor, (0.5, 0.5) = center
+---@field Offset Vec2 UI units from the anchor to the pivot (+Y down)
+---@field Size Vec2 UI units (added to the stretched size on a stretched axis)
+---@field Color Vec4 Tint (r, g, b, a), multiplied with the texture
 UIWidget = {}
 
 --- Creates a new UIWidget (empty container).
@@ -1590,21 +1858,25 @@ function UIWidget.new() end
 --- Adds (or re-parents) a child. Adding the same child twice does nothing.
 ---@param child UIWidget
 function UIWidget:AddChild(child) end
+--- Detaches a child (and its subtree). Nothing happens if it is not a child of this widget.
 ---@param child UIWidget
 function UIWidget:RemoveChild(child) end
 --- Finds a descendant by name (depth first), returns the concrete type (UIButton, UIText...) or nil.
 ---@param name string
 ---@return UIWidget|UIButton|UIText|UIImage|UIImageButton|UIProgressBar|UIToggle|UISlider|UIJoystick|UIScrollView|UIListView|UILayoutGroup|UIInputField|UIDropdown|UIModal|UITabView|UISpinner|UISafeArea|nil
 function UIWidget:FindChild(name) end
---- callback(self) receives the clicked widget
----@param callback function
+--- callback(self) when the widget is tapped / clicked (pressed and released on it). Makes the widget Interactable.
+---   button:OnClick(function(self) Log.Info(self.Name .. " clicked") end)
+---@param callback fun(self: UIWidget)
 function UIWidget:OnClick(callback) end
----@param callback function
+--- callback(self) when the cursor enters the widget (desktop mouse, no hover on touch screens). Makes the widget Interactable.
+---@param callback fun(self: UIWidget)
 function UIWidget:OnHoverEnter(callback) end
----@param callback function
+--- callback(self) when the cursor leaves the widget. Makes the widget Interactable.
+---@param callback fun(self: UIWidget)
 function UIWidget:OnHoverExit(callback) end
 --- callback(self) when the value of a Toggle, Slider, InputField, Dropdown, TabView changes
----@param callback function
+---@param callback fun(self: UIWidget)
 function UIWidget:OnValueChanged(callback) end
 
 ---@class UIImage : UIWidget
@@ -1618,11 +1890,11 @@ function UIWidget:OnValueChanged(callback) end
 ---@field BorderWidth number UI units
 ---@field BorderColor Vec4
 UIImage = {}
---- Replaces the texture (relative path, "" = plain color).
+--- Replaces the texture (Assets-relative path, "" = plain color). Loads the texture: call it on changes, not every frame.
 ---@param textureRelPath string
 function UIImage:SetTexture(textureRelPath) end
 
---- Creates a new UIImage from a texture relative path.
+--- Creates a new UIImage from an Assets-relative texture path ("" = a plain Color rectangle, rounded with CornerRadius).
 ---@param textureRelPath string
 ---@return UIImage
 function UIImage.new(textureRelPath) end
@@ -1630,11 +1902,11 @@ function UIImage.new(textureRelPath) end
 --- Text is aligned inside its rect. The default Size of (0, 0) aligns it around the anchor point,
 --- a non zero width enables word wrapping at that width.
 ---@class UIText : UIWidget
----@field Text string
----@field FontSize number
----@field TextAlignment number
----@field TextVAlignment number
----@field WordWrap boolean
+---@field Text string Set it when the value changes: building a string ("Score " .. n) every frame creates garbage
+---@field FontSize number UI units
+---@field TextAlignment number TextAlignment
+---@field TextVAlignment number TextVerticalAlignment
+---@field WordWrap boolean Shorthand for Overflow: true = WRAP, false = NO_WRAP
 ---@field Overflow UITextOverflow WRAP, TRUNCATE ("..."), NO_WRAP
 UIText = {}
 
@@ -1644,31 +1916,35 @@ UIText = {}
 ---@return UIText
 function UIText.new(text, fontRelPath) end
 
+--- A clickable image with a text label. Handle clicks with OnClick.
 ---@class UIButton : UIImage
----@field NormalColor Vec4
----@field HoverColor Vec4
----@field PressedColor Vec4
+---@field NormalColor Vec4 Tint at rest
+---@field HoverColor Vec4 Tint under the cursor
+---@field PressedColor Vec4 Tint while held down
 UIButton = {}
 
 --- Creates a new UIButton.
+---   local play = UIButton.new("Play", "", "")
+---   play:OnClick(function() Scene.Load("Scenes/Level1.srg") end)
 ---@param text string
----@param fontRelPath string
----@param textureRelPath string
+---@param fontRelPath string Assets-relative font path, "" = the engine UI font
+---@param textureRelPath string Assets-relative texture path, "" = a plain colored rectangle
 ---@return UIButton
 function UIButton.new(text, fontRelPath, textureRelPath) end
 
---- Gets the button's internal text widget.
+--- Gets the button's label widget (change its Text, FontSize, Color).
 ---@return UIText
 function UIButton:GetText() end
 
+--- A clickable image without a label (icons). Handle clicks with OnClick.
 ---@class UIImageButton : UIImage
----@field NormalColor Vec4
----@field HoverColor Vec4
----@field PressedColor Vec4
+---@field NormalColor Vec4 Tint at rest
+---@field HoverColor Vec4 Tint under the cursor
+---@field PressedColor Vec4 Tint while held down
 UIImageButton = {}
 
 --- Creates a new UIImageButton.
----@param textureRelPath string
+---@param textureRelPath string Assets-relative texture path, "" = a plain colored rectangle
 ---@return UIImageButton
 function UIImageButton.new(textureRelPath) end
 
@@ -1706,6 +1982,7 @@ function UI.GetSafeAreaInsets() end
 ---@field BackgroundColor Vec4
 ---@field FillColor Vec4
 UIProgressBar = {}
+--- Creates a progress bar (Min 0, Max 1). Health bars, loading bars: set Value every change.
 ---@return UIProgressBar
 function UIProgressBar.new() end
 
@@ -1713,17 +1990,19 @@ function UIProgressBar.new() end
 --- OnValueChanged(function(self) ... self.IsOn ... end)
 ---@class UIToggle : UIWidget
 ---@field IsOn boolean Setting it fires OnValueChanged
----@field Group string
+---@field Group string Radio group name, "" = independent toggle
 ---@field AllowSwitchOff boolean Grouped toggles: tapping the active one turns it off
 ---@field Style UIToggleStyle
----@field BoxColor Vec4
----@field CheckColor Vec4
----@field KnobColor Vec4
+---@field BoxColor Vec4 Checkbox box / switch track
+---@field CheckColor Vec4 Check mark / track when on
+---@field KnobColor Vec4 Switch knob
 UIToggle = {}
+--- Creates a toggle with a text label.
 ---@param label string
----@param fontRelPath string
+---@param fontRelPath string Assets-relative font path, "" = the engine UI font
 ---@return UIToggle
 function UIToggle.new(label, fontRelPath) end
+--- The label widget (change its Text, FontSize, Color).
 ---@return UIText
 function UIToggle:GetLabel() end
 
@@ -1733,14 +2012,15 @@ function UIToggle:GetLabel() end
 ---@field NormalizedValue number 0..1 (read only)
 ---@field Min number
 ---@field Max number
----@field WholeNumbers boolean
----@field Direction UIFillOrigin
+---@field WholeNumbers boolean Snaps Value to integers
+---@field Direction UIFillOrigin Edge the fill grows from (LEFT = a left-to-right slider)
 ---@field HandleSize number UI units
 ---@field TrackThickness number UI units, 0 = whole rect
 ---@field TrackColor Vec4
 ---@field FillColor Vec4
 ---@field HandleColor Vec4
 UISlider = {}
+--- Creates a slider (Min 0, Max 1). Volume, sensitivity settings: read Value in OnValueChanged.
 ---@return UISlider
 function UISlider.new() end
 
@@ -1754,10 +2034,12 @@ function UISlider.new() end
 ---@field HandleSize number UI units, 0 = 45% of the base
 ---@field DeadZone number 0..1
 ---@field HandleRange number Max knob travel in base radii
----@field HideWhenIdle boolean
+---@field HideWhenIdle boolean Invisible until touched (with FLOATING: appears under the finger)
 ---@field BaseColor Vec4
 ---@field KnobColor Vec4
 UIJoystick = {}
+--- Creates a virtual joystick. Give it a large rect (e.g. the left half of the screen) with Mode = FLOATING.
+---   local move = stick.Direction * stick.Magnitude
 ---@return UIJoystick
 function UIJoystick.new() end
 
@@ -1767,6 +2049,7 @@ function UIJoystick.new() end
 ---@field DotSize number Fraction of the diameter
 ---@field Speed number Revolutions per second
 UISpinner = {}
+--- Creates a busy indicator (show it while an Http request runs).
 ---@return UISpinner
 function UISpinner.new() end
 
@@ -1774,6 +2057,7 @@ function UISpinner.new() end
 ---@class UISafeArea : UIWidget
 ---@field Edges number Bits: 1 left, 2 top, 4 right, 8 bottom (15 = all)
 UISafeArea = {}
+--- Creates a safe area container. Stretch it over the canvas and put the HUD inside, so nothing sits under a notch or the navigation bar.
 ---@return UISafeArea
 function UISafeArea.new() end
 
@@ -1785,10 +2069,11 @@ function UISafeArea.new() end
 ---@field CellSize Vec2 GRID
 ---@field Columns number GRID, 0 = as many as fit
 ---@field ChildAlignment Vec2 0 = left/top, 0.5 = center, 1 = right/bottom
----@field ControlChildWidth boolean
----@field ControlChildHeight boolean
+---@field ControlChildWidth boolean Children take the full width (VERTICAL) or share it equally (HORIZONTAL)
+---@field ControlChildHeight boolean Children take the full height (HORIZONTAL) or share it equally (VERTICAL)
 ---@field FitContent boolean Resize to the content
 UILayoutGroup = {}
+--- Creates a layout group (VERTICAL by default lists, menus; GRID for inventories). Add children with AddChild.
 ---@return UILayoutGroup
 function UILayoutGroup.new() end
 
@@ -1803,7 +2088,8 @@ function UILayoutGroup.new() end
 ---@field TextColor Vec4
 ---@field ActiveTextColor Vec4
 UITabView = {}
----@param fontRelPath string
+--- Creates a tab view. Add one child per page, named after its tab.
+---@param fontRelPath string Assets-relative font path for the tab labels, "" = the engine UI font
 ---@return UITabView
 function UITabView.new(fontRelPath) end
 
@@ -1818,72 +2104,86 @@ function UITabView.new(fontRelPath) end
 ---@field ShowScrollbars boolean
 ---@field ScrollbarColor Vec4
 UIScrollView = {}
+--- Creates a scroll view. Its children are the content: anything outside its rect is clipped.
 ---@return UIScrollView
 function UIScrollView.new() end
 
 --- Recycling list: only the visible items exist. The layout's first child is the item template (or use OnCreateItem).
+--- Items are reused while scrolling: keep per-item state in your data table, not in the item widgets.
+---   list:OnBindItem(function(item, i) item:FindChild("Label").Text = names[i] end)
+---   list.ItemCount = #names
 ---@class UIListView : UIScrollView
----@field ItemCount number
+---@field ItemCount number Number of data rows. Setting it rebinds the visible items
 ---@field ItemSize Vec2 0 = template size (width 0 = full width)
----@field Spacing Vec2
----@field Padding Vec4
----@field Columns number
+---@field Spacing Vec2 UI units between items
+---@field Padding Vec4 left, top, right, bottom
+---@field Columns number More than 1 makes a grid
 UIListView = {}
+--- Creates an empty list view, for lists built from code (set OnCreateItem and OnBindItem).
 ---@return UIListView
 function UIListView.new() end
 --- callback(item, index): fill an item for data index (1 based). Called when items scroll into view.
----@param callback function
+---@param callback fun(item: UIWidget, index: integer)
 function UIListView:OnBindItem(callback) end
 --- callback() returns a new item widget, for lists built from code (no layout template).
----@param callback function
+---@param callback fun(): UIWidget
 function UIListView:OnCreateItem(callback) end
 --- Rebinds the visible items (the data changed).
 function UIListView:Refresh() end
+--- Scrolls so that the item at index is visible.
 ---@param index number 1 based
 function UIListView:ScrollToIndex(index) end
 
 --- Text entry, opens the soft keyboard on Android. OnValueChanged fires on every edit.
 ---@class UIInputField : UIWidget
----@field Text string
----@field Placeholder string
+---@field Text string Setting it fires OnValueChanged
+---@field Placeholder string Grey hint shown while Text is empty
 ---@field IsFocused boolean (read only)
----@field ContentType UIContentType
----@field MultiLine boolean
+---@field ContentType UIContentType Picks the soft keyboard and filters input (PASSWORD shows dots)
+---@field MultiLine boolean Enter adds a line instead of submitting
 ---@field MaxLength number 0 = unlimited
 ---@field FontSize number
 ---@field TextColor Vec4
 ---@field PlaceholderColor Vec4
 ---@field BackgroundColor Vec4
 UIInputField = {}
----@param fontRelPath string
+--- Creates a text field.
+---@param fontRelPath string Assets-relative font path, "" = the engine UI font
 ---@return UIInputField
 function UIInputField.new(fontRelPath) end
+--- Starts editing: takes the keyboard focus and opens the soft keyboard on Android.
 function UIInputField:Focus() end
+--- Ends editing: drops the focus and hides the soft keyboard.
 function UIInputField:Blur() end
 --- Enter / keyboard Done. A single line field loses the focus first.
----@param callback function
+---@param callback fun(self: UIInputField)
 function UIInputField:OnSubmit(callback) end
----@param callback function
+--- callback(self) when the field gains the focus.
+---@param callback fun(self: UIInputField)
 function UIInputField:OnFocus(callback) end
----@param callback function
+--- callback(self) when the field loses the focus.
+---@param callback fun(self: UIInputField)
 function UIInputField:OnBlur(callback) end
 
 --- Picks one option, the open list is drawn above everything. OnValueChanged fires on selection.
 ---@class UIDropdown : UIWidget
----@field Options string[]
----@field SelectedIndex number 1 based, 0 = nothing
----@field SelectedText string (read only)
+---@field Options string[] Reading it returns a new table, assigning one replaces the list: dropdown.Options = { "Low", "High" }
+---@field SelectedIndex number 1 based, 0 = nothing. Setting it fires OnValueChanged
+---@field SelectedText string (read only) "" when nothing is selected
 ---@field IsOpen boolean (read only)
----@field Placeholder string
----@field MaxVisibleItems number
+---@field Placeholder string Shown while nothing is selected
+---@field MaxVisibleItems number Rows of the open list before it scrolls
 ---@field FontSize number
 ---@field TextColor Vec4
 ---@field BackgroundColor Vec4
 UIDropdown = {}
----@param fontRelPath string
+--- Creates a dropdown.
+---@param fontRelPath string Assets-relative font path, "" = the engine UI font
 ---@return UIDropdown
 function UIDropdown.new(fontRelPath) end
+--- Opens the option list (as if tapped).
 function UIDropdown:Open() end
+--- Closes the option list without changing the selection.
 function UIDropdown:Close() end
 
 --- Popup above every canvas with a dimmed backdrop that blocks the input below. Its children are its content.
@@ -1894,37 +2194,43 @@ function UIDropdown:Close() end
 ---@field CloseOnBack boolean Back / Escape closes it
 ---@field PanelColor Vec4
 UIModal = {}
+--- Creates a hidden modal. Add its content with AddChild, then Show() it.
 ---@return UIModal
 function UIModal.new() end
+--- Opens the modal above every canvas.
 function UIModal:Show() end
+--- Closes the modal (fires OnClose).
 function UIModal:Hide() end
----@param callback function
+--- callback(self) when the modal closes: Hide(), a backdrop tap (CloseOnBackdrop) or Back / Escape (CloseOnBack).
+---@param callback fun(self: UIModal)
 function UIModal:OnClose(callback) end
 
 -- ==============================================================================
 -- RENDERER & APPLICATION
 -- ==============================================================================
 
+--- Immediate drawing: submissions last one frame, call them every frame (from OnUpdate) to keep something visible.
 ---@class Renderer
 Renderer = {}
 
---- Submits a single debug line to be drawn this frame.
+--- Draws a world space line this frame (debugging: rays, paths, ranges).
+---   Renderer.DrawLine(origin, origin + dir * 10, Math.Vec4.new(1, 0, 0, 1))
 ---@param point0 Vec3
 ---@param point1 Vec3
----@param color Vec4
+---@param color Vec4 r, g, b, a
 function Renderer.DrawLine(point0, point1, color) end
 
---- Submits a single quad to be drawn this frame
----@param Position Vec3
----@param Rotation Vec3
+--- Draws a flat, colored 1x1 quad this frame, scaled by Scale.
+---@param Position Vec3 World position of the quad's center
+---@param Rotation Vec3 Euler angles in degrees
 ---@param Scale Vec3
----@param color Vec4
+---@param color Vec4 r, g, b, a
 function Renderer.DrawQuad(Position, Rotation, Scale, color) end
 
 ---@class Application
 Application = {}
 
---- Requests the application to close.
+--- Closes the app (Android: finishes the activity). Careful: in Play mode it closes the Editor itself, without a save prompt.
 function Application.RequestExit() end
 
 -- ==============================================================================
@@ -1934,184 +2240,227 @@ function Application.RequestExit() end
 --- Property names (Renderer3D): Albedo (Vec3), Metallic, Roughness, Reflectance, Emission (Vec3), EmissionIntensity (floats),
 --- UseAlbedoMap, UseNormalMap, UseMetallicMap, UseRoughnessMap, UseEmissionMap (ints). UseRoughnessMap: 1 = the map's green is
 --- roughness (glTF), 2 = it is smoothness (Unity style palettes such as Imphenzia PixPal)
+--- A material is a shared asset: editing one (from MeshC:GetMaterial) changes every mesh that uses it.
+--- The name must exist in the material's shader: a wrong name asserts in Debug builds and crashes Release builds.
 ---@class Material
 local Material = {}
+--- Re-uploads the material's values to the GPU. Not needed after the Set* functions, they do it themselves.
 function Material:MarkDirty() end
+--- Sets a float property.
+---   mat:SetFloat("Roughness", 0.2)
 ---@param name string
 ---@param val number
 function Material:SetFloat(name, val) end
+--- Reads a float property.
 ---@param name string
 ---@return number
 function Material:GetFloat(name) end
+--- Sets an int property (the Use...Map switches).
 ---@param name string
 ---@param val number
 function Material:SetInt(name, val) end
+--- Reads an int property.
 ---@param name string
 ---@return number
 function Material:GetInt(name) end
+--- Sets a Vec2 property.
 ---@param name string
 ---@param val Vec2
 function Material:SetVec2(name, val) end
+--- Reads a Vec2 property.
 ---@param name string
 ---@return Vec2
 function Material:GetVec2(name) end
+--- Sets a Vec3 property (Albedo, Emission colors).
+---   mat:SetVec3("Albedo", Math.Vec3.new(1, 0.2, 0.2))
 ---@param name string
 ---@param val Vec3
 function Material:SetVec3(name, val) end
+--- Reads a Vec3 property.
 ---@param name string
 ---@return Vec3
 function Material:GetVec3(name) end
+--- Sets a Vec4 property.
 ---@param name string
 ---@param val Vec4
 function Material:SetVec4(name, val) end
+--- Reads a Vec4 property.
 ---@param name string
 ---@return Vec4
 function Material:GetVec4(name) end
 
+--- Component fields hand out copies of vectors: change a copy and assign it back.
+---   local p = entity.TransformC.Position; p.y = p.y + 1; entity.TransformC.Position = p
+---   entity.TransformC.Position:Set(0, 1, 0) -- does nothing: it edits a copy
 ---@class NameComponent
----@field Name string
+---@field Name string The entity's name (Scene.FindEntity, entity:FindEntityByName)
 local NameComponent = {}
 
+--- Position, rotation and scale relative to the parent entity (the world when it has none).
+--- On an entity with a running Rigidbody the physics body writes Position/Rotation every frame: move it with
+--- velocities, forces and impulses instead.
 ---@class TransformComponent
 ---@field Position Vec3
----@field Rotation Vec3
+---@field Rotation Vec3 Euler angles in degrees (x = pitch, y = yaw, z = roll)
 ---@field Scale Vec3
----@field IsDirty boolean
 local TransformComponent = {}
+--- Position = Position + offset (parent space, not along the entity's own axes).
 ---@param offset Vec3
 function TransformComponent:Translate(offset) end
+--- Rotation = Rotation + offset (Euler degrees).
+---   entity.TransformC:Rotate(Math.Vec3.new(0, 90 * dt, 0)) -- spins 90 degrees a second around Y
 ---@param offset Vec3
 function TransformComponent:Rotate(offset) end
+--- Scale = Scale * multi (per component).
 ---@param multi Vec3
 function TransformComponent:ScaleBy(multi) end
+--- Flags the transform for a matrix rebuild. The setters and Translate/Rotate/ScaleBy already do it.
 function TransformComponent:MarkDirty() end
+--- Whether the matrix has changed since it was last rebuilt (this frame's edits not yet applied).
+---@return boolean
+function TransformComponent:IsDirty() end
 
+--- A flat colored quad drawn at the entity's transform (2D games, simple markers).
 ---@class SpriteRendererComponent
----@field Active boolean
----@field Color Vec4
+---@field Active boolean Inactive sprites are not drawn
+---@field Color Vec4 r, g, b, a
 local SpriteRendererComponent = {}
 
+--- A camera. The first active Primary camera renders the game.
 ---@class CameraComponent
 ---@field Active boolean
----@field Primary boolean
----@field FixedAspectRatio boolean
----@field FieldOfView number Perspective vertical field of view in degrees
+---@field Primary boolean The camera the game renders from (keep one Primary camera per scene)
+---@field FixedAspectRatio boolean Keeps its aspect ratio when the window is resized
+---@field FieldOfView number Perspective vertical field of view in degrees (clamped to 1-170)
 local CameraComponent = {}
 
+--- Draws a mesh asset at the entity's transform. Skinned meshes need an AnimatorC to move.
 ---@class MeshComponent
----@field Active boolean
----@field DropShadow boolean
+---@field Active boolean Inactive meshes are not drawn
+---@field DropShadow boolean Casts shadows from directional lights
 local MeshComponent = {}
---- Loads and assigns a mesh asset from a project-relative path.
+--- Loads and assigns a mesh asset from an Assets-relative path ("Meshes/Rock.glb"). Logs a warning and keeps the old mesh on a bad path.
+--- It loads synchronously: preload meshes with a Property.Asset or swap between a few, do not call it every frame.
 ---@param meshAssetPath string
 function MeshComponent:SetMesh(meshAssetPath) end
---- Gets the material at the given submesh index (from the base mesh asset).
----@param index number
----@return Material
+--- The material of a submesh (the override when one is set), nil without a mesh. 0-based index.
+--- The Material is shared: editing it changes every entity drawing this mesh (and every mesh using that material).
+---@param index number 0-based submesh index
+---@return Material|nil
 function MeshComponent:GetMaterial(index) end
---- Overrides the material at the given submesh index. Accepts either a
---- project-relative path to a material asset, or an existing Material.
----@param index number
+--- Overrides the material at the given submesh index. Accepts either an
+--- Assets-relative path to a material asset, or an existing Material.
+--- The override is stored on the mesh asset: every entity using this mesh gets it.
+---@param index number 0-based submesh index
 ---@param materialPathOrMaterial string|Material
 function MeshComponent:SetMaterialOverride(index, materialPathOrMaterial) end
----@param index number
+--- Removes the override of a submesh, back to the mesh's own material.
+---@param index number 0-based submesh index
 function MeshComponent:ClearMaterialOverride(index) end
----@param index number
+--- Whether a submesh has a material override.
+---@param index number 0-based submesh index
 ---@return boolean
 function MeshComponent:HasOverride(index) end
 
+--- A light. Each frame the Renderer uses every directional light, then the nearest point lights touching the view,
+--- up to MaxLights (8 on Android, 64 on desktop). Every pixel pays for every used light: keep point lights few on mobile.
 ---@class LightComponent
 ---@field Active boolean
----@field Color Vec3
----@field Intensity number
----@field Radius number
----@field Falloff number
----@field Type number
+---@field Color Vec3 Linear r, g, b
+---@field Intensity number Brightness multiplier
+---@field Radius number Point: range in meters, no light beyond it
+---@field Falloff number Point: how fast the light fades towards Radius (higher = faster)
+---@field Type number LightType
 ---@field FollowSun boolean Directional: shines from the active Environment's sun instead of the entity's rotation
 local LightComponent = {}
 
+--- Procedural sky (Preetham), sun position and ambient light of the scene. The first active one is used.
 ---@class EnvironmentComponent
 ---@field Active boolean
----@field Elevation number
----@field Azimuth number
----@field Turbidity number
----@field Exposure number
----@field SunIntensity number
----@field EnableSunDisk boolean
+---@field Elevation number Sun height above the horizon in degrees (0 = sunset, 90 = noon)
+---@field Azimuth number Sun compass direction in degrees
+---@field Turbidity number Haze: 2 = clear sky, higher = hazier and more orange
+---@field Exposure number Brightness of the visible sky
+---@field SunIntensity number Brightness of the sun disk
+---@field EnableSunDisk boolean Draws the sun in the sky
 ---@field AmbientFromSky boolean Diffuse ambient from the sky instead of SkyAmbient/HorizonAmbient (needs Reflections enabled)
 ---@field SkyLightIntensity number Scales the sky's diffuse light (AmbientFromSky), apart from the visible sky's Exposure
----@field SkyAmbient Vec3
----@field HorizonAmbient Vec3
----@field GroundAmbient Vec3
+---@field SkyAmbient Vec3 Ambient color from above (when AmbientFromSky is off)
+---@field HorizonAmbient Vec3 Ambient color from the sides
+---@field GroundAmbient Vec3 Ambient color from below
 local EnvironmentComponent = {}
 
+--- Directional light shadows (cascaded shadow maps). The most expensive feature on phones: fewer cascades first.
 ---@class ShadowSettings
 ---@field Enable boolean
 ---@field Quality number Read-only, ShadowQuality. Use ApplyQualityPreset() to change it.
 ---@field CascadeCount integer 1 - 3, every cascade draws its casters again
 ---@field Resolution integer Per cascade: 512, 1024, 2048 or 4096
 ---@field FilterSize integer Tent PCF width: 3, 5 or 7
----@field DitheredBlend boolean
+---@field DitheredBlend boolean Cascade blend picks one cascade per pixel (noise) instead of sampling both (cheaper)
 ---@field Distance number View distance the cascades cover
 ---@field FadeRange number Fraction of Distance over which shadows fade out
 ---@field CascadeSplitLambda number 0 = uniform splits, 1 = logarithmic
----@field CascadeBlend number
+---@field CascadeBlend number Fraction of each cascade blended into the next one, hides the resolution jump
 ---@field ShowCascades boolean Debug tint, not saved
----@field NormalBias number
----@field DepthBiasConstant number
+---@field NormalBias number Receiver offset along its normal in shadow texels: raise it against shadow acne
+---@field DepthBiasConstant number Caster depth bias: raise it against acne, lower it if shadows detach from objects
 ---@field DepthBiasClamp number
----@field DepthBiasSlope number
+---@field DepthBiasSlope number Extra depth bias on surfaces at grazing angles to the light
 local ShadowSettings = {}
--- Sets Quality and the knobs it drives (cascades, resolution, filter, dithered blend)
+--- Sets Quality and the knobs it drives (cascades, resolution, filter, dithered blend)
 ---@param quality number ShadowQuality
 function ShadowSettings:ApplyQualityPreset(quality) end
 
+--- Screen space ambient occlusion (darkens creases and contact areas).
 ---@class AmbientOcclusionSettings
 ---@field Enable boolean
 ---@field Quality number Read-only, AOQuality. Use ApplyQualityPreset() to change it.
 ---@field ResolutionScale number 0.25 - 1, AO target size relative to the scene
----@field SliceCount integer
----@field StepsPerSlice integer
----@field BlurRadius integer 0 = no blur
----@field AccurateNormals boolean
+---@field SliceCount integer Directions sampled per pixel (cost scales with SliceCount * StepsPerSlice)
+---@field StepsPerSlice integer Samples per direction
+---@field BlurRadius integer In AO texels, 0 = no blur
+---@field AccurateNormals boolean 4 tap normal reconstruction instead of screen space derivatives
 ---@field Radius number World space
----@field Intensity number
----@field FalloffRange number
----@field MaxDistance number
----@field BlurSharpness number
+---@field Intensity number Final visibility power (higher = darker)
+---@field FalloffRange number Fraction of Radius over which occluders fade out
+---@field MaxDistance number AO fades out completely at this view distance
+---@field BlurSharpness number Higher keeps edges sharper
 local AmbientOcclusionSettings = {}
--- Sets Quality and the knobs it drives (resolution, slices, steps, blur, normals)
+--- Sets Quality and the knobs it drives (resolution, slices, steps, blur, normals)
 ---@param quality number AOQuality
 function AmbientOcclusionSettings:ApplyQualityPreset(quality) end
 
+--- Glow around bright (HDR) pixels.
 ---@class BloomSettings
 ---@field Enable boolean
 ---@field Quality number Read-only, BloomQuality. Use ApplyQualityPreset() to change it.
----@field UseCompute boolean
----@field MipCount integer 2 - 8
----@field HighQualityFilter boolean
----@field AntiFlicker boolean
----@field HighQualityComposite boolean
+---@field UseCompute boolean Compute shader path, falls back to fragment shaders without compute support
+---@field MipCount integer 2 - 8, more = a wider glow
+---@field HighQualityFilter boolean 13 tap downsample + 9 tap tent upsample, otherwise the cheaper dual filter
+---@field AntiFlicker boolean Stops tiny bright highlights from flickering
+---@field HighQualityComposite boolean 9 tap tent when upscaling the bloom in post-processing
 ---@field Threshold number Linear HDR brightness where bloom starts
----@field Knee number
+---@field Knee number Soft threshold, fraction of Threshold
 ---@field Intensity number 0 skips bloom entirely
----@field Scatter number
----@field ClampValue number
----@field Tint Vec3
+---@field Scatter number How far the glow spreads (0..1)
+---@field ClampValue number Max HDR value fed into bloom
+---@field Tint Vec3 Color multiplier of the glow
 local BloomSettings = {}
--- Sets Quality and the knobs it drives (compute path, mip count, filters)
+--- Sets Quality and the knobs it drives (compute path, mip count, filters)
 ---@param quality number BloomQuality
 function BloomSettings:ApplyQualityPreset(quality) end
 
+--- Full screen effects applied after the scene (at full resolution).
 ---@class PostProcessSettings
----@field VignetteIntensity number
----@field VignetteSoftness number
----@field Grain number
+---@field VignetteIntensity number Darkening towards the screen edges, 0 = off
+---@field VignetteSoftness number Width of the vignette's gradient
+---@field Grain number Film grain amount, 0 = off
 ---@field ShowAOOnly boolean Debug view, not saved
 local PostProcessSettings = {}
 
--- Environment lighting: the sky captured into a cube map, prefiltered for reflections and convolved for the sky's diffuse light.
--- Rebuilt only when the sky or the ambient colors change
+--- Environment lighting: the sky captured into a cube map, prefiltered for reflections and convolved for the sky's diffuse light.
+--- Rebuilt only when the sky or the ambient colors change
 ---@class ReflectionSettings
 ---@field Enable boolean Off: the ambient colors light the scene, no environment map
 ---@field Resolution integer Face size of the environment map: 32, 64, 128 or 256
@@ -2119,14 +2468,14 @@ local PostProcessSettings = {}
 ---@field TimeSliced boolean Spreads a rebuild over 8 frames (a moving sun costs a slice per frame) instead of one
 local ReflectionSettings = {}
 
--- One profile of a RendererSettingsComponent. Nested settings are references: profile.Bloom.Intensity = 2 edits the component,
--- the Renderer applies the change the next frame
+--- One profile of a RendererSettingsComponent. Nested settings are references: profile.Bloom.Intensity = 2 edits the component,
+--- the Renderer applies the change the next frame
 ---@class RenderSettings
 ---@field RenderScale number 0.5 - 1, resolution of the 3D scene (UI and post-processing stay at full resolution)
----@field MaxLights integer
----@field MaxParticles integer
----@field EmissionQuality number 0.1 - 1
----@field MaxSkinMatrices integer
+---@field MaxLights integer Lights used per frame (directional first, then the nearest point lights), at most 64
+---@field MaxParticles integer Live particle budget of the whole scene
+---@field EmissionQuality number 0.1 - 1, scales every emission rate and burst count (fewer particles on weak devices)
+---@field MaxSkinMatrices integer Joint budget of every animated mesh in a frame
 ---@field Shadows ShadowSettings
 ---@field AO AmbientOcclusionSettings
 ---@field Bloom BloomSettings
@@ -2134,97 +2483,123 @@ local ReflectionSettings = {}
 ---@field Reflections ReflectionSettings
 local RenderSettings = {}
 
--- Render settings of the scene, one profile per platform (Android: Mobile, Windows: Desktop). The first active one in the scene is used
+--- Render settings of the scene, one profile per platform (Android: Mobile, Windows: Desktop). The first active one in the scene is used
+---   local s = Scene.FindEntity("Environment").RendererSettingsC:GetCurrentProfile()
+---   s.Shadows:ApplyQualityPreset(ShadowQuality.LOW); s.RenderScale = 0.7
+--- Changes made at runtime are not saved: store the player's choice with Storage and apply it on start.
 ---@class RendererSettingsComponent
 ---@field Active boolean
----@field Desktop RenderSettings
----@field Mobile RenderSettings
+---@field Desktop RenderSettings Used on Windows
+---@field Mobile RenderSettings Used on Android
 local RendererSettingsComponent = {}
--- The profile this platform renders with (in the Editor: the one being previewed). Use it for in-game graphics options
+--- The profile this platform renders with (in the Editor: the one being previewed). Use it for in-game graphics options
 ---@return RenderSettings
 function RendererSettingsComponent:GetCurrentProfile() end
--- Puts a profile back to the engine defaults of that platform
+--- Puts a profile back to the engine defaults of that platform
 ---@param profile number RenderProfile
 function RendererSettingsComponent:ResetProfile(profile) end
 
+--- A physics body (Jolt). Needs a collider component on the same entity. Only exists while the scene runs (Play mode):
+--- in edit mode the functions do nothing and the getters return zero.
+--- The settings are read when the body is created (scene start): changing them later does not affect the running body,
+--- except Layer. Apply forces in OnFixedUpdate, impulses and velocity changes anywhere.
 ---@class RigidbodyComponent
 ---@field Active boolean
----@field Type number
+---@field Type number RigidbodyType
 ---@field Layer integer Physics layer (0-15, Physics.GetLayer), takes effect immediately
----@field Mass number
----@field Interpolate boolean
+---@field Mass number Kilograms (dynamic bodies)
+---@field Interpolate boolean Smooths the drawn position between physics steps (players, cameras follow targets)
 ---@field UseGravity boolean
----@field IsSensor boolean
----@field ContinuousCollision boolean
----@field FreezeRotationX boolean
+---@field IsSensor boolean Detects overlaps (OnTriggerEnter/Exit) without colliding
+---@field ContinuousCollision boolean Stops fast bodies (bullets) from passing through thin colliders, costs more
+---@field FreezeRotationX boolean Locks rotation around X (FreezeRotationX + Z keeps a character upright)
 ---@field FreezeRotationY boolean
 ---@field FreezeRotationZ boolean
----@field LinearDamping number
----@field AngularDamping number
----@field Friction number
----@field Bounciness number
+---@field LinearDamping number Slows movement over time (air drag)
+---@field AngularDamping number Slows spinning over time
+---@field Friction number 0 = ice, 1 = rubber
+---@field Bounciness number 0 = no bounce, 1 = bounces back at full speed
 local RigidbodyComponent = {}
+--- Pushes the body continuously (newtons, mass matters). Call it every step from OnFixedUpdate.
 ---@param force Vec3
 function RigidbodyComponent:AddForce(force) end
+--- Instant kick (velocity change * mass): jumps, explosions, hits. Call it once.
+---   rb:AddImpulse(Math.Vec3.new(0, 5 * rb.Mass, 0))
 ---@param impulse Vec3
 function RigidbodyComponent:AddImpulse(impulse) end
+--- Sets the velocity directly (meters per second, world space): character movement, kinematic bodies.
 ---@param vel Vec3
 function RigidbodyComponent:SetLinearVelocity(vel) end
+--- Current velocity in meters per second (world space).
 ---@return Vec3
 function RigidbodyComponent:GetLinearVelocity() end
+--- Spins the body continuously (world space axis * strength). Call it every step from OnFixedUpdate.
 ---@param torque Vec3
 function RigidbodyComponent:AddTorque(torque) end
+--- Instant spin kick (world space axis * strength). Call it once.
 ---@param impulse Vec3
 function RigidbodyComponent:AddAngularImpulse(impulse) end
+--- Sets the spin directly (radians per second around each world axis).
 ---@param vel Vec3
 function RigidbodyComponent:SetAngularVelocity(vel) end
+--- Current spin in radians per second around each world axis.
 ---@return Vec3
 function RigidbodyComponent:GetAngularVelocity() end
 
+-- Colliders give a Rigidbody its shape, scaled by the entity's Scale. Like the Rigidbody settings they are read when the
+-- body is created: changing a size at runtime does not resize the running body.
+
+--- Box shape centered on the entity.
 ---@class BoxColliderComponent
 ---@field Active boolean
----@field ShowCollider boolean
----@field HalfExtents Vec3
+---@field ShowCollider boolean Draws the shape in the Editor's Scene view
+---@field HalfExtents Vec3 Half the box size on each axis (0.5 = a 1 meter cube)
 local BoxColliderComponent = {}
 
+--- Sphere shape centered on the entity (scaled by the largest Scale axis).
 ---@class SphereColliderComponent
 ---@field Active boolean
----@field ShowCollider boolean
+---@field ShowCollider boolean Draws the shape in the Editor's Scene view
 ---@field Radius number
 local SphereColliderComponent = {}
 
+--- Capsule along Y (characters).
 ---@class CapsuleColliderComponent
 ---@field Active boolean
----@field ShowCollider boolean
----@field Height number
+---@field ShowCollider boolean Draws the shape in the Editor's Scene view
+---@field Height number Total height, the rounded ends included
 ---@field Radius number
 local CapsuleColliderComponent = {}
 
+--- Cylinder along Y.
 ---@class CylinderColliderComponent
 ---@field Active boolean
----@field ShowCollider boolean
----@field Height number
+---@field ShowCollider boolean Draws the shape in the Editor's Scene view
+---@field Height number Total height
 ---@field Radius number
 local CylinderColliderComponent = {}
 
+--- Convex hull of the entity's mesh (MeshC): fits props closely, works on dynamic bodies.
 ---@class ConvexColliderComponent
 ---@field Active boolean
----@field ShowCollider boolean
----@field LocalOffset Vec3
----@field LocalRotation Vec3
+---@field ShowCollider boolean Draws the shape in the Editor's Scene view
+---@field LocalOffset Vec3 Shape offset from the entity
+---@field LocalRotation Vec3 Shape rotation in Euler degrees
 local ConvexColliderComponent = {}
 
+--- Exact triangles of the entity's mesh (MeshC): level geometry. Use it on static bodies, prefer simple shapes for moving ones.
 ---@class MeshColliderComponent
 ---@field Active boolean
----@field LocalOffset Vec3
----@field LocalRotation Vec3
+---@field LocalOffset Vec3 Shape offset from the entity
+---@field LocalRotation Vec3 Shape rotation in Euler degrees
 local MeshColliderComponent = {}
 
 ---@class ScriptComponent
 ---@field Active boolean Turns every script of the entity off (OnDisable) and on (OnEnable)
 ---@field Count integer Number of scripts on the entity
 local ScriptComponent = {}
---- Adds a script asset (project-relative path). It starts at the beginning of the next frame (OnCreate, OnEnable).
+--- Adds a script asset (Assets-relative path, "Scripts/Enemy.lua"). It starts at the beginning of the next frame (OnCreate, OnEnable).
+--- Returns false (and logs a warning) when the path is not a script asset.
 ---@param scriptAssetPath string
 ---@return boolean
 function ScriptComponent:AddScript(scriptAssetPath) end
@@ -2232,42 +2607,48 @@ function ScriptComponent:AddScript(scriptAssetPath) end
 ---@param scriptAssetPath string
 ---@return boolean
 function ScriptComponent:SetScript(scriptAssetPath) end
+--- Whether the entity runs a script with this name (scripts added this frame count from the next one).
 --- name: the script's file name without extension, e.g. "Player" for Scripts/Player.lua
 ---@param name string
 ---@return boolean
 function ScriptComponent:HasScript(name) end
+--- Whether the named script is enabled (false when the entity has no such script).
 ---@param name string
 ---@return boolean
 function ScriptComponent:IsScriptActive(name) end
---- OnDisable / OnEnable run at the start of the next frame.
+--- Enables or disables one script. OnDisable / OnEnable run when the scene loop reaches that script: this frame if it
+--- comes after the caller, else the next. Returns false when the entity has no such script.
 ---@param name string
 ---@param active boolean
 ---@return boolean
 function ScriptComponent:SetScriptActive(name, active) end
 
+--- World space text drawn at the entity's transform (labels, damage numbers). For HUDs use a UI canvas.
 ---@class TextComponent
----@field Active boolean
+---@field Active boolean Inactive text is not drawn
 ---@field Text string
----@field Color Vec4
----@field MaxWidth number
----@field LetterSpacing number
----@field Alignment number
----@field VerticalAlignment number
----@field LineSpacing number
----@field ShadowEnabled boolean
+---@field Color Vec4 r, g, b, a
+---@field MaxWidth number Wraps lines at this width, 0 = no wrapping
+---@field LetterSpacing number Extra space between characters
+---@field Alignment number TextAlignment
+---@field VerticalAlignment number TextVerticalAlignment
+---@field LineSpacing number Extra space between lines
+---@field ShadowEnabled boolean Draws a drop shadow behind the text
 ---@field ShadowColor Vec4
 ---@field ShadowOffset Vec2
 local TextComponent = {}
 
+--- A screen space UI canvas: draws a UI Layout (made in the UI Editor) and/or a SetUIRoot tree, optionally driven by a script.
 ---@class UICanvasComponent
 ---@field Active boolean
----@field ShowCanvas boolean
+---@field ShowCanvas boolean Draws the canvas (false hides it and its input)
 ---@field SortOrder integer Higher draws on top and receives input first
----@field ScriptAsset number
+---@field ScriptAsset any The canvas script asset (set in the Inspector, not useful from Lua)
 local UICanvasComponent = {}
 
 --- Finds a widget of this canvas by name (UI Layout made in the UI Editor, or the SetUIRoot tree), returns the concrete type or nil.
---- Example: entity.UICanvasC:FindWidget("PlayButton"):OnClick(function(self) Log(self.Name) end)
+--- Logs a warning when nothing has that name. Find widgets once (OnCreate) and keep them in locals.
+--- Example: entity.UICanvasC:FindWidget("PlayButton"):OnClick(function(self) Log.Info(self.Name) end)
 ---@param name string
 ---@return UIWidget|UIButton|UIText|UIImage|UIImageButton|UIProgressBar|UIToggle|UISlider|UIJoystick|UIScrollView|UIListView|UILayoutGroup|UIInputField|UIDropdown|UIModal|UITabView|UISpinner|UISafeArea|nil
 function UICanvasComponent:FindWidget(name) end
@@ -2288,32 +2669,36 @@ function UICanvasComponent:ScreenToCanvas(x, y) end
 ---@return Vec2
 function UICanvasComponent:GetCanvasSize() end
 
+--- Plays an audio clip. The sound is created when the scene starts (IsInitialized): Play/Stop/Seek before that only log a warning.
 ---@class AudioSourceComponent
 ---@field Active boolean
----@field Volume number
----@field Pitch number
+---@field Volume number 0 = silent, 1 = the clip's own volume
+---@field Pitch number Playback speed and pitch, 1 = normal, 2 = an octave up
 ---@field Loop boolean
----@field PlayOnAwake boolean
----@field IsSpatialized boolean
----@field IsStreaming boolean
+---@field PlayOnAwake boolean Starts playing when the scene starts
+---@field IsSpatialized boolean 3D sound: panned and attenuated by the entity's position relative to the scene's Audio Listener
+---@field IsStreaming boolean Decodes while playing (music, long clips) instead of decoding once into memory (short effects)
 ---@field IsPlaying boolean Read-only.
----@field IsInitialized boolean Read-only.
----@field MinDistance number
----@field MaxDistance number
+---@field IsInitialized boolean Read-only. The sound exists and Play/Stop/Seek work
+---@field MinDistance number Spatialized: full volume closer than this
+---@field MaxDistance number Spatialized: no further attenuation beyond this
 ---@field Attenuation number AttenuationModel enum value.
 local AudioSourceComponent = {}
+--- Starts playback from the current position (the start for a new sound, where Stop left it otherwise).
+---   src:Seek(0); src:Play() -- restart from the beginning
 function AudioSourceComponent:Play() end
+--- Stops playback. The position is kept: Play resumes from there.
 function AudioSourceComponent:Stop() end
 --- Seeks the audio to given time (seconds)
 ---@param time number
 function AudioSourceComponent:Seek(time) end
---- Loads and assigns an audio clip from a project-relative path.
+--- Loads and assigns an audio clip from an Assets-relative path ("Audio/Jump.wav"). The sound is rebuilt with the new clip on the next frame.
 ---@param audioAssetPath string
 function AudioSourceComponent:SetAudioClip(audioAssetPath) end
 
 --- Plays the animation clips of the entity's mesh (a glTF with a skin or animated nodes). Needs a MeshC on the same entity.
 --- Clips come from the mesh itself and from up to 4 clip sources set in the Inspector (other animated meshes with the same joint names).
----   local anim = Self.AnimatorC
+---   local anim = entity.AnimatorC
 ---   anim:Play("Run", 0.2) -- crossfade over 0.2 s
 ---@class AnimatorComponent
 ---@field Active boolean Inactive animators show the rest pose.
@@ -2322,7 +2707,7 @@ function AudioSourceComponent:SetAudioClip(audioAssetPath) end
 ---@field Loop boolean Applies to the playing clips.
 ---@field Speed number Playback speed, negative plays backwards.
 ---@field AnimateOffscreen boolean false: outside the camera only the time advances (saves CPU on phones).
----@field Paused boolean
+---@field Paused boolean Freezes the pose and the clock
 ---@field CurrentClip string Read-only. Name of the playing clip, empty when none.
 local AnimatorComponent = {}
 --- Plays a clip by name, crossfading from the current one over fadeSeconds (0 or nil = instant). Playing the clip that already
@@ -2337,18 +2722,21 @@ function AnimatorComponent:Stop() end
 ---@param clip string|nil
 ---@return boolean
 function AnimatorComponent:IsPlaying(clip) end
+--- Whether the animator has a clip with this name (from the mesh or a clip source).
 ---@param clip string
 ---@return boolean
 function AnimatorComponent:HasClip(clip) end
 --- Seconds into the playing clip.
 ---@return number
 function AnimatorComponent:GetTime() end
+--- Jumps to a time in the playing clip (seconds).
 ---@param seconds number
 function AnimatorComponent:SetTime(seconds) end
 --- Length in seconds of a clip (the playing one without a name), 0 if unknown.
 ---@param clip string|nil
 ---@return number
 function AnimatorComponent:GetDuration(clip) end
+--- Names of every clip the animator can play. A new table each call.
 ---@return string[]
 function AnimatorComponent:GetClipNames() end
 --- Index of a joint (skeleton node) by name, -1 when not found. Available once the animator updated (from the first OnUpdate on),
@@ -2369,7 +2757,7 @@ function AnimatorComponent:GetJointWorldTransform(joint) end
 ---@field Active boolean Inactive systems are neither simulated nor drawn.
 ---@field AutoPlay boolean Starts on its own when the scene runs.
 ---@field AutoDestroy boolean Destroys the entity once the effect finished (one-shot effects).
----@field SimulationSpeed number
+---@field SimulationSpeed number 1 = normal, 0.5 = slow motion (on top of the game's time scale)
 ---@field EmissionMultiplier number Scales every emission rate and burst.
 ---@field Seed integer 0 = a different random sequence every play.
 ---@field Culling number ParticleCullingMode enum value.
@@ -2383,6 +2771,7 @@ function ParticleSystemComponent:Play() end
 --- Stops emitting, the live particles finish unless clear is true.
 ---@param clear boolean|nil
 function ParticleSystemComponent:Stop(clear) end
+--- Freezes the effect and its particles where they are, Play resumes.
 function ParticleSystemComponent:Pause() end
 --- Clears the particles and plays from the start.
 function ParticleSystemComponent:Restart() end
@@ -2411,6 +2800,9 @@ function Particles.Play(effectAssetPath, position, rotation) end
 -- ECS ENTITY
 -- ==============================================================================
 
+--- An object of the scene: a handle to its components. Every callback receives its own entity as the first argument.
+--- Compare entities with == (two handles to the same entity are equal), tostring(entity) gives "Entity (Name)".
+--- A component field (entity.TransformC...) is nil when the entity does not have that component.
 ---@class Entity
 ---@field NameC NameComponent|nil
 ---@field TransformC TransformComponent|nil
@@ -2435,28 +2827,29 @@ function Particles.Play(effectAssetPath, position, rotation) end
 ---@field AnimatorC AnimatorComponent|nil
 local Entity = {}
 
+--- False once the entity was destroyed (or for a failed lookup). Check it before using an entity you kept,
+--- e.g. the 'other' of a contact event or a stored target.
 ---@return boolean
 function Entity:IsValid() end
 
----@return number
-function Entity:GetID() end
-
---- Marks the entity for deferred destruction (end of frame).
+--- Marks the entity for deferred destruction (end of frame): its scripts get OnDisable/OnDestroy, it stays usable this frame.
 function Entity:Destroy() end
 
---- Destroys the entity immediately.
+--- Destroys the entity right away. Prefer Destroy: code later in the frame may still use this entity.
 function Entity:DestroyImmediate() end
 
+--- First entity with this name in the same scene. Returns an invalid entity (not nil) when none is found: check :IsValid().
+--- Scene.FindEntity does the same and returns nil instead.
 ---@param targetName string
 ---@return Entity
 function Entity:FindEntityByName(targetName) end
 
---- Creates a new child entity in this entity's scene.
+--- Creates a new entity (with a Name and Transform) in this entity's scene. It is not parented: call :SetParent(entity) for that.
 ---@param name string
 ---@return Entity
 function Entity:CreateEntity(name) end
 
---- Reparents this entity under the given parent entity.
+--- Reparents this entity under the given parent entity: its Transform becomes relative to the parent.
 ---@param parent Entity
 function Entity:SetParent(parent) end
 
@@ -2474,7 +2867,11 @@ function Entity:GetScript(name) end
 ---@return table[]
 function Entity:GetScripts() end
 
--- Generated Has/Add/Remove/GetOrAdd functions
+-- Has/Add/Remove functions, one set per component (generated):
+--   entity:HasMeshC()    -- true when the entity has the component (same as entity.MeshC ~= nil)
+--   entity:AddMeshC()    -- adds a default component and returns it. The entity must not have one yet: check Has... first
+--   entity:RemoveMeshC() -- removes it (nothing happens when it is missing)
+-- Reading entity.MeshC returns nil when the component is missing.
 ---@return boolean
 function Entity:HasNameC() end
 ---@return NameComponent

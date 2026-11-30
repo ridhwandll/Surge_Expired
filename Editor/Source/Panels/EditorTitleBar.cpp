@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Panels/EditorTitleBar.hpp"
 #include "Editor.hpp"
+#include <format>
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/Diagnostics/Diagnostics.hpp"
 #include "Surge/Asset/AssetManager.hpp"
@@ -420,10 +421,17 @@ namespace Surge
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ITEM_ROUNDING);
         ImGui::SetCursorPos(ImVec2(x + PLAY_GROUP_PADDING, groupY + PLAY_GROUP_PADDING));
 
-        // Play/Stop: shown toggled while running
+        // Play/Stop: shown toggled while running. Any script problem (syntax or project check) blocks Play, Stop always works
+        const ScriptChecker& scripts = mEditor->GetScriptChecker();
+        const bool blocked = !playing && scripts.HasProblems();
         if(playing)
             PushToggledColors();
-        if(GizmoIcons::IconButton("##PlayStop", playing ? GizmoIcon::STOP : GizmoIcon::PLAY, PLAY_BUTTON_SIZE, playing ? amber : sPalette.Text, 0.55f))
+        if(blocked)
+            ImGui::BeginDisabled();
+        const bool playStopPressed = GizmoIcons::IconButton("##PlayStop", playing ? GizmoIcon::STOP : GizmoIcon::PLAY, PLAY_BUTTON_SIZE, playing ? amber : sPalette.Text, 0.55f);
+        if(blocked)
+            ImGui::EndDisabled();
+        if(playStopPressed)
         {
             if(playing)
                 mEditor->OnRuntimeEnd();
@@ -435,7 +443,15 @@ namespace Surge
         }
         if(playing)
             ImGui::PopStyleColor(3);
-        EditorUI::ItemTooltip(playing ? "Stop (F5)" : "Play (F5)");
+        if(blocked)
+        {
+            const size_t problems = scripts.GetProblemCount();
+            const String tooltip = std::format("Play is disabled: {} script problem{} in {} script{}.\nThe Console lists them, double click one to open it.", problems,
+                                               problems == 1 ? "" : "s", scripts.GetScriptsWithProblems(), scripts.GetScriptsWithProblems() == 1 ? "" : "s");
+            EditorUI::ItemTooltip(tooltip.c_str());
+        }
+        else
+            EditorUI::ItemTooltip(playing ? "Stop (F5)" : "Play (F5)");
 
         if(!playing)
             ImGui::BeginDisabled();

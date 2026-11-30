@@ -19,9 +19,6 @@ namespace Surge::Platform
     // Opens the file or folder in the system's file explorer. If the path is a folder, it will open it. If it's a file, it will open the containing folder and select the file.
     void OpenInExplorer(const String& path);
 
-    // If VSCode is installed and available in the system's PATH, this will open the specified workspace and file in VSCode. If the workspacePath is empty, it will only open the file.
-    void OpenInVSCode(const String& workspacePath, const String& path);
-
     // Moves a file or folder (with its contents) to the OS recycle bin so it can be restored. False when it could not be moved
     bool MoveToRecycleBin(const String& path);
 

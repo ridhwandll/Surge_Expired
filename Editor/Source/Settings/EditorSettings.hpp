@@ -24,6 +24,32 @@ namespace Surge
         Vector<String> Favorites; // Folders relative to the Assets folder
     };
 
+    // Script Editor tabs and view options
+    struct ScriptEditorSettings
+    {
+        Vector<UUID> OpenScripts;           // Tab order
+        UUID ActiveScript = UUID::INVALID;
+        float FontSize = 16.0f;             // Ctrl+Wheel, Ctrl+= / Ctrl+-
+        float LineSpacing = 1.0f;           // 1..2, times the font's line height
+        int TabSize = 4;                    // 2, 4 or 8
+        bool InsertSpaces = true;           // Tab inserts spaces
+        bool AutoIndent = true;
+        bool AutoClosePairs = true;         // ( [ { " ' close themselves, selections get surrounded
+        bool MatchBrackets = true;
+        bool LineNumbers = true;
+        bool HighlightCurrentLine = true;
+        bool IndentGuides = true;           // Visual Studio's vertical scope lines
+        bool HighlightReferences = true;    // Every use of the name under the cursor
+        bool EngineCallbackHints = true;    // "Called by SurgeEngine" over OnUpdate & co
+        bool AutoCompletion = true;         // The list opens while typing (Ctrl+Space always opens it)
+        bool InsertParentheses = true;      // Accepting a function inserts () (the cursor inside when it takes parameters)
+        bool ParameterInfo = true;          // The signature after typing ( or ,
+        bool QuickInfo = true;              // SurgeAPI.lua's documentation of the name under the mouse
+        bool WordWrap = false;
+        bool MiniMap = false;
+        bool ShowWhitespace = false;
+    };
+
     // An open Scene/Game view, restored with the project
     struct ViewportSettings
     {
@@ -47,6 +73,8 @@ namespace Surge
     {
         static constexpr const char* FILE_NAME = "EditorSettings.json";
 
+        bool LightTheme = false; // "Theme": Dark/Light (VIEW > Theme), applied when the project opens
+
         // Viewports, empty: one Scene and one Game view
         bool ShowAxes = true;
         Vector<ViewportSettings> Viewports;
@@ -60,6 +88,7 @@ namespace Surge
         float SnapScale = 0.5f;
 
         ContentBrowserSettings ContentBrowser;
+        ScriptEditorSettings ScriptEditor;
 
         // Session
         UUID LastScene = UUID::INVALID;
@@ -67,17 +96,6 @@ namespace Surge
 
         String ToString() const;
         void FromString(const String& text); // Unknown/missing/mistyped keys keep their defaults
-    };
-
-    // Editor wide preferences, shared by every project (<PersistentStorage>/EditorPreferences.json)
-    struct EditorPreferences
-    {
-        static constexpr const char* FILE_NAME = "EditorPreferences.json";
-
-        bool LightTheme = false;
-
-        static EditorPreferences Load(); // Defaults when the file is missing or broken
-        void Save() const;
     };
 
     // Reads/writes EditorSettings next to the project file, the file is only touched when something changed

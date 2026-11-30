@@ -135,7 +135,7 @@ Surge is designed to be lightweight and follows good code over good sphagetti co
 - **Multiple scripts per entity**, each in its own environment: `OnCreate`, `OnEnable/Disable`, `OnFixedUpdate`, `OnUpdate`, `OnLateUpdate`, `OnDestroy`, collision and trigger callbacks.
 - **Modules** with `require("Scripts.Game.State")` (only script assets, so it works the same on Android), shared state without `_G`.
 - **Properties** declared in Lua show up in the Inspector (floats with ranges, colors, enums, arrays, entity and asset references), saved sparsely per entity and written once before `OnCreate`: zero per-frame cost.
-- APIs for every component, input/touch/gamepad, `Physics.Raycast`, `Particles.Play`, `Scene.Load/FindEntity/CreateEntity`, `Time.*`, persistent `Storage.*` save data, the UI system and materials. Full VS Code IntelliSense ships in `SurgeAPI.lua`.
+- APIs for every component, input/touch/gamepad, `Physics.Raycast`, `Particles.Play`, `Scene.Load/FindEntity/CreateEntity`, `Time.*`, persistent `Storage.*` save data, the UI system and materials. Scripts are written in the Editor's built-in **Script Editor**: Visual Assist style coloring and navigation, autocomplete, parameter info and hover docs from `SurgeAPI.lua`, project checks (asset paths, modules, script names, layers, misspelled callbacks) with quick fixes, snippets and refactoring.
 
 ```lua
 local State = require("Scripts.Game.State")
@@ -209,9 +209,6 @@ Requirements: a recent Visual Studio with the **C++ Clang (ClangCL)** toolset, a
 3. Set **Editor** (not **Player**) as the startup project. The working directory is ALWAYS the repository root.
 
 Build the whole solution in Release mode before running editor. Shaders are compiled to SPIR-V with shaderc on Windows and cached in `Engine/Assets/Shaders/SPIRV/`.
-
-> Extension for Lua scripting
-[SurgeLuaExt](https://github.com/ridhwandll/SurgeLuaExt) is the VSCode extension for Surge scripts. I recommend cloning the [extension](https://github.com/ridhwandll/SurgeLuaExt) repository and doing as instructed on the README.md of SurgeLuaExt will make your life easier while scripting in Surge Lua.
 
 ### Android
 

@@ -378,20 +378,8 @@ namespace Surge
                 OpenNewProjectPage();
             ImGui::PopStyleVar();
 
-            // Same setting as VIEW > Theme in the editor
-            constexpr float themeButtonHeight = 30.0f;
+            // The theme lives in each project's EditorSettings.json (VIEW > Theme), the browser shows the last project's
             const float hintY = ImGui::GetWindowHeight() - 40.0f;
-            ImGui::SetCursorPosY(hintY - themeButtonHeight - ImGui::GetTextLineHeightWithSpacing() - 18.0f);
-            EditorUI::FieldLabel("THEME");
-            Editor* editor = static_cast<Editor*>(Core::GetClient());
-            const bool light = editor->IsLightTheme();
-            const float themeButtonWidth = std::floor((ImGui::GetContentRegionAvail().x - 4.0f) * 0.5f);
-            if(EditorUI::ActionButton("##DarkTheme", "Normal", light ? EditorUI::ButtonStyle::GHOST : EditorUI::ButtonStyle::SECONDARY, ImVec2(themeButtonWidth, themeButtonHeight)))
-                editor->SetLightTheme(false);
-            ImGui::SameLine(0.0f, 4.0f);
-            if(EditorUI::ActionButton("##LightTheme", "Flashbang", light ? EditorUI::ButtonStyle::SECONDARY : EditorUI::ButtonStyle::GHOST, ImVec2(themeButtonWidth, themeButtonHeight)))
-                editor->SetLightTheme(true);
-
             ImGui::SetCursorPosY(hintY);
             ImGui::TextColored(Colors::TextMuted, "Drop a .surgeproj file or its folder here\nto open it");
         }

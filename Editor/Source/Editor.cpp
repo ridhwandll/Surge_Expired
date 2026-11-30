@@ -30,7 +30,9 @@
 #include "Panels/AssetRegistryPanel.hpp"
 #include "Panels/RendererPanel.hpp"
 #include "Panels/ParticleEditorPanel.hpp"
+#include "Panels/ScriptEditorPanel.hpp"
 #include "Console/EditorConsole.hpp"
+#include "StatusBar/EditorStatusBar.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 
@@ -98,10 +100,6 @@ namespace Surge
 
         SceneViewport::SetupManipulatorStyle();
 
-        // Before the first frame: the Project Browser opens in the saved theme
-        mPreferences = EditorPreferences::Load();
-        EditorUI::SetTheme(mPreferences.LightTheme ? EditorUI::Theme::LIGHT : EditorUI::Theme::DARK);
-
         // Cookers + the cook hook: from here on the AssetManager cooks stale assets as they load
         AssetDatabase::Get().Initialize(mAssetManager);
 
@@ -111,6 +109,8 @@ namespace Surge
         iconSamplerDesc.WrapV = WrapMode::CLAMP;
         iconSamplerDesc.DebugName = "EditorIconSampler";
         mIconSampler = mRenderer->GetRHI()->CreateSampler(iconSamplerDesc);
+
+        EditorUI::LoadCodeFont(); // Script Editor, ImGui bakes it on demand from the next frame
 
         // Configure panels
         SceneHierarchyPanel* sceneHierarchy = mPanelManager.PushPanel<SceneHierarchyPanel>();
@@ -125,6 +125,7 @@ namespace Surge
         mPanelManager.PushPanel<RendererPanel>();
         mPanelManager.PushPanel<ParticleEditorPanel>();
         mPanelManager.PushPanel<PhysicsPanel>();
+        mPanelManager.PushPanel<ScriptEditorPanel>();
         Core::GetWindow()->SetFileDropEnabled(true); // Files dropped from Explorer are imported by the Content Browser
 
         auto& allPanels = mPanelManager.GetAllPanels();
@@ -135,6 +136,7 @@ namespace Surge
         allPanels[PanelCode::Console].Show = false;
         allPanels[PanelCode::UIEditor].Show = false;
         allPanels[PanelCode::ParticleEditor].Show = false;
+        allPanels[PanelCode::ScriptEditor].Show = false; // Opens with a script (restored tabs show it again)
 
         mHistory.SetScene(mActiveScene.Raw());
 
@@ -185,6 +187,7 @@ namespace Surge
 
         if(mCurrentProject.IsValid())
         {
+            mScriptChecker.Update();
             mViewports.OnUpdate();
             UpdateGameResolution();
 
@@ -279,6 +282,19 @@ namespace Surge
 
     void Editor::OnRuntimeStart()
     {
+        // Play runs the scripts as saved: a syntax error or a project check problem in any of them blocks it (the Console lists them)
+        mScriptChecker.CheckNow();
+        if(mScriptChecker.HasProblems())
+        {
+            const size_t problems = mScriptChecker.GetProblemCount();
+            const size_t scripts = mScriptChecker.GetScriptsWithProblems();
+            const String message = std::format("Can't play: {} script problem{} in {} script{}, fix them first (listed in the Console)", problems, problems == 1 ? "" : "s", scripts,
+                                               scripts == 1 ? "" : "s");
+            Log<Severity::Error>("[Script] {}", message);
+            EditorStatusBar::Get().Notify(Severity::Error, message, 5.0f);
+            return;
+        }
+
         mHistory.FlushTracked(); // Commit pending edits
         mHistory.ResetTracking();
         if(mPanelManager.GetPanel<ConsolePanel>()->IsClearOnPlay())
@@ -592,10 +608,20 @@ namespace Surge
         mCurrentProject = project;
         mProjectFilePath = projectFile;
         Core::GetPhysics()->ApplySettings(mCurrentProject.Physics);
-        mSettingsStore.Load(Filesystem::GetParentPath(projectFile), mSettings);
+
+        // The theme is per project: one opened for the first time (no EditorSettings.json yet) keeps the one showing
+        const bool currentTheme = mSettings.LightTheme;
+        const Path projectDir = Filesystem::GetParentPath(projectFile);
+        const bool hasSettings = Filesystem::Exists(projectDir / EditorSettings::FILE_NAME);
+        mSettingsStore.Load(projectDir, mSettings);
+        if(!hasSettings)
+            mSettings.LightTheme = currentTheme;
+        const bool light = mSettings.LightTheme;
+        Core::AddFrameEndCallback([light]() { EditorUI::SetTheme(light ? EditorUI::Theme::LIGHT : EditorUI::Theme::DARK); });
 
         Core::SetFrameCap(mSettings.FrameCap);
         mPanelManager.GetPanel<ContentBrowserPanel>()->OnProjectSettingsLoaded();
+        mPanelManager.GetPanel<ScriptEditorPanel>()->OnProjectSettingsLoaded();
         mViewports.Restore(mSettings.Viewports);
         mGameResolution = { 0.0f, 0.0f }; // Re-applied to the scene's cameras once the viewports have a size
     }
@@ -623,14 +649,27 @@ namespace Surge
         if(IsPlaying())
             OnRuntimeEnd();
 
-        ConfirmDiscardChanges("Leave the project", [this]() {
-            SaveSettings();
+        auto leave = [this]() {
+            SaveSettings(); // With the open script tabs, reopened next time
+            mPanelManager.GetPanel<ScriptEditorPanel>()->CloseAll();
+            mScriptChecker.Reset();
             mSettingsStore.Reset();
             mProjectFilePath.clear();
             mCurrentProject = {}; // Back to the Project Browser
             mViewports.Clear();   // Their render targets aren't needed in the browser, the next project restores its own
             mProjectBrowser.Refresh();
-        });
+        };
+
+        // One question for everything unsaved: chained confirmation boxes would replace the callback that is running
+        const size_t unsavedScripts = mPanelManager.GetPanel<ScriptEditorPanel>()->GetUnsavedCount();
+        if(unsavedScripts == 0)
+        {
+            ConfirmDiscardChanges("Leave the project", leave);
+            return;
+        }
+        const String message = std::format("{} script{}{} unsaved changes, they will be lost.\nLeave the project without saving?",
+                                           unsavedScripts, unsavedScripts == 1 ? "" : "s", mHistory.IsDirty() ? " and the scene have" : (unsavedScripts == 1 ? " has" : " have"));
+        EditorUI::ShowConfirmationBox("Unsaved Changes", message, leave);
     }
 
     void Editor::NewScene()
@@ -725,11 +764,12 @@ namespace Surge
 
     void Editor::SetLightTheme(bool light)
     {
-        if(mPreferences.LightTheme == light)
+        if(mSettings.LightTheme == light)
             return;
 
-        mPreferences.LightTheme = light;
-        mPreferences.Save();
+        mSettings.LightTheme = light;
+        if(mCurrentProject.IsValid())
+            SaveSettings();
         Core::AddFrameEndCallback([light]() { EditorUI::SetTheme(light ? EditorUI::Theme::LIGHT : EditorUI::Theme::DARK); });
     }
 
@@ -768,6 +808,7 @@ namespace Surge
         viewports.DockWindows(center);
         ImGui::DockBuilderDockWindow("Export Project", center);
         ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::ParticleEditor), center);
+        ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::ScriptEditor), center);
 
         ImGui::DockBuilderDockWindow("Content Browser", bottom);
         ImGui::DockBuilderDockWindow("Asset Registry", bottom);
@@ -841,14 +882,22 @@ namespace Surge
             return;
 
         // Before the text input check: Ctrl+S right after typing a value must still save
-        if(ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_S, false))
+        // The Script Editor saves its script instead
+        ScriptEditorPanel* scriptEditor = mPanelManager.GetPanel<ScriptEditorPanel>();
+        if(ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_S, false) && !scriptEditor->OwnsShortcuts())
             SaveScene();
+        // Visual Assist's Open File in Solution / Find Symbol in Solution, from anywhere (also while typing)
+        if(io.KeyAlt && shift && !ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false))
+            scriptEditor->OpenQuickOpen();
+        if(io.KeyAlt && shift && !ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+            scriptEditor->OpenSymbolSearch();
         // Also while typing: it closes the drawer whose search box has the focus (InputText ignores Ctrl+Space)
-        if(ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Space, false))
+        if(ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Space, false) && !scriptEditor->OwnsShortcuts()) // The Script Editor's autocomplete while it's focused
             mPanelManager.GetPanel<ContentBrowserPanel>()->ToggleDrawer();
 
         // Text fields keep their own Ctrl+Z/C/V, the UI/Particle/Material Editors run their own history while they are focused
-        if(io.WantTextInput || mPanelManager.GetPanel<UIEditorPanel>()->OwnsShortcuts() || mPanelManager.GetPanel<ParticleEditorPanel>()->OwnsShortcuts() || mPanelManager.GetPanel<MaterialEditorPanel>()->OwnsShortcuts())
+        if(io.WantTextInput || mPanelManager.GetPanel<UIEditorPanel>()->OwnsShortcuts() || mPanelManager.GetPanel<ParticleEditorPanel>()->OwnsShortcuts() || mPanelManager.GetPanel<MaterialEditorPanel>()->OwnsShortcuts() ||
+           scriptEditor->OwnsShortcuts())
             return;
 
         if(ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_S, false) && !IsPlaying())
@@ -981,6 +1030,17 @@ namespace Surge
             { "Ctrl+S", "Save layout" },
             { "Ctrl+D / Delete", "Duplicate / delete widget" },
             { "Arrows (+Shift)", "Nudge 1 (10) units" },
+            { "SCRIPT EDITOR (F2 there lists every key and snippet)", nullptr },
+            { "Alt+Shift+O / Alt+Shift+S", "Open a script / find a symbol of any script (anywhere)" },
+            { "Alt+G / F12, Alt+Left / Alt+Right", "Go to the definition / back and forward" },
+            { "Alt+M, Alt+Up / Alt+Down", "Functions in the file / previous and next function" },
+            { "Alt+Shift+F / Alt+Shift+R / Alt+Shift+Q", "Find references / rename / quick actions" },
+            { "Alt+Shift+T, Ctrl+Shift+V", "TODOs and #tags / clipboard history" },
+            { "Prefix + Tab", "Expand a snippet, Tab walks its fields" },
+            { "Ctrl+Space / Ctrl+Shift+Space", "Autocomplete (also while typing) / parameter info" },
+            { "Ctrl+Tab (hold Ctrl)", "Switch tabs: Tab / Shift+Tab move, releasing Ctrl opens" },
+            { "Ctrl+S / Ctrl+Shift+S, Ctrl+W", "Save script / save all scripts, close the tab" },
+            { "Alt+Shift+Up / Alt+Shift+Down", "Move lines" },
             { "CONTENT BROWSER", nullptr },
             { "F2", "Rename" },
             { "Ctrl+C", "Copy the asset path" },

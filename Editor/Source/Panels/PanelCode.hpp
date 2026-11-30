@@ -16,7 +16,8 @@ namespace Surge
         AssetRegistry,
         Renderer,
         ParticleEditor,
-        Physics
+        Physics,
+        ScriptEditor
     };
 
     constexpr const char* PanelCodeToString(PanelCode code)
@@ -35,6 +36,7 @@ namespace Surge
             case PanelCode::Renderer: return "Renderer"; // Renderer settings, RenderGraph visualizer and stats
             case PanelCode::ParticleEditor: return "Particle Editor";
             case PanelCode::Physics: return "Physics"; // Project physics settings (layers, collision matrix) and stats
+            case PanelCode::ScriptEditor: return "Script Editor"; // Lua scripts, tabs (imgui.ini docking keys on the name)
         }
         return nullptr;
     }

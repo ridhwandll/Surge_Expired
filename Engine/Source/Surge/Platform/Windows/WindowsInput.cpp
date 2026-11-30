@@ -10,9 +10,10 @@
 
 namespace Surge
 {
+    // The Surge window or one of the Editor's floating ImGui viewport windows (same thread, GetActiveWindow is null when another app is active)
     static bool IsSurgeWindowActive()
     {
-        return GetActiveWindow() == Surge::Core::GetWindow()->GetNativeWindowHandle();
+        return GetActiveWindow() != nullptr;
     }
 
     bool Input::IsKeyPressed(Key key)
@@ -63,6 +64,9 @@ namespace Surge
         }
         else if(cursorMode == CursorMode::Locked)
         {
+            // Inside the active window: a Scene view in a floating viewport window keeps the cursor there, not in the Surge window
+            if(HWND active = GetActiveWindow())
+                hWnd = active;
             RECT rect;
             GetClientRect(hWnd, &rect);
 

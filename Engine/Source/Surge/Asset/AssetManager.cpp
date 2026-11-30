@@ -255,6 +255,7 @@ namespace Surge
         }
 
         mAssetRegistry[metadata.ID] = metadata;
+        mRegistryVersion++;
         return true;
     }
 
@@ -270,6 +271,7 @@ namespace Surge
 
         Unload(id); // Only succeeds when nothing references it anymore
         mAssetRegistry.erase(it);
+        mRegistryVersion++;
     }
 
     bool AssetManager::SetPath(AssetID id, const String& newRelativePath)
@@ -293,6 +295,7 @@ namespace Surge
 
         it->second.RelativePath = newRelativePath;
         mPathToID[newRelativePath] = id;
+        mRegistryVersion++;
         return true;
     }
 
@@ -325,6 +328,7 @@ namespace Surge
         mLoadedAssets.clear();
         mAssetRegistry.clear();
         mPathToID.clear();
+        mRegistryVersion++;
     }
 
 } // namespace Surge

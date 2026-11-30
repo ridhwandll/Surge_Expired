@@ -19,6 +19,7 @@
 #include "Panels/MaterialEditorPanel.hpp"
 #include "Panels/UIEditorPanel.hpp"
 #include "Panels/ParticleEditorPanel.hpp"
+#include "Panels/ScriptEditorPanel.hpp"
 #include "Panels/EditorTitleBar.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 #include "Utility/EditorUI.hpp"
@@ -1715,9 +1716,8 @@ namespace Surge
         if(single && EditorUI::StyledMenuItem("Show in Explorer"))
             Platform::OpenInExplorer(single->AbsolutePath.string());
 
-        if(single && !single->IsDirectory && (single->Type == AssetType::SCRIPT || single->Type == AssetType::SCENE || single->Type == AssetType::MATERIAL || single->Type == AssetType::UI_LAYOUT || single->Type == AssetType::PARTICLE_EFFECT) &&
-           EditorUI::StyledMenuItem("Open in VS Code"))
-            Platform::OpenInVSCode(mAssetManager->GetAssetsDirectory(), single->AbsolutePath.string());
+        if(single && single->IsRegistered && single->Type == AssetType::SCRIPT && EditorUI::StyledMenuItem("Open in Script Editor"))
+            editor->GetPanelManager().GetPanel<ScriptEditorPanel>()->OpenScript(single->ID);
 
         if(single && single->IsRegistered && single->Type == AssetType::SCENE)
         {
@@ -1974,7 +1974,7 @@ namespace Surge
             case AssetType::MATERIAL: editor->GetPanelManager().GetPanel<MaterialEditorPanel>()->OpenMaterial(mAssetManager->Load<Material>(item.ID)); break;
             case AssetType::UI_LAYOUT: editor->GetPanelManager().GetPanel<UIEditorPanel>()->OpenLayout(item.ID); break;
             case AssetType::PARTICLE_EFFECT: editor->GetPanelManager().GetPanel<ParticleEditorPanel>()->OpenEffect(item.ID); break;
-            case AssetType::SCRIPT: Platform::OpenInVSCode(mAssetManager->GetAssetsDirectory(), item.AbsolutePath.string()); break;
+            case AssetType::SCRIPT: editor->GetPanelManager().GetPanel<ScriptEditorPanel>()->OpenScript(item.ID); break;
             default: Notify(std::format("{} has no editor, drag it onto a component or the Viewport", item.DisplayName)); break;
         }
     }

@@ -23,12 +23,16 @@ namespace Surge
         // Must be called while swapchain render pass is active
         void EndFrame(VkCommandBuffer cmd);
 
+        // Floating viewport windows (Windows): after the frame's submission, so they show the render views as this frame rendered them
+        void RenderPlatformWindows();
+
         bool IsInitialized() const { return mInitialized; }
     private:
         void SetDarkThemeColors();
     private:
         VkDescriptorPool mDescriptorPool = VK_NULL_HANDLE;
         bool mInitialized = false;
+        bool mRendered = false; // ImGui::Render() ran this frame: the platform windows have draw data
     };
 
 }

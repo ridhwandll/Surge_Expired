@@ -1,7 +1,11 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Panels/ConsolePanel.hpp"
+#include "Panels/ScriptEditorPanel.hpp"
 #include "Console/EditorConsole.hpp"
 #include "Utility/EditorUI.hpp"
+#include "Editor.hpp"
+#include "Surge/Asset/AssetManager.hpp"
+#include "Surge/Core/Core.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -66,6 +70,11 @@ namespace Surge
                 mClearRequested = false;
                 mSelectedID = 0;
                 mFilterDirty = true;
+            }
+            if(mOpenScript.IsValid())
+            {
+                static_cast<Editor*>(Core::GetClient())->GetPanelManager().GetPanel<ScriptEditorPanel>()->OpenScript(mOpenScript, mOpenScriptLine);
+                mOpenScript = UUID::INVALID;
             }
         }
         ImGui::End();
@@ -164,9 +173,27 @@ namespace Surge
 
                     ImGui::TableSetColumnIndex(0);
                     ImGui::PushStyleColor(ImGuiCol_Text, EditorUI::Colors::TextMuted);
-                    if(ImGui::Selectable(message.Time, message.ID == mSelectedID, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
-                        mSelectedID = (message.ID == mSelectedID) ? 0 : message.ID;
+                    if(ImGui::Selectable(message.Time, message.ID == mSelectedID, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_AllowDoubleClick))
+                    {
+                        // Double click: the message's first script location in the Script Editor
+                        const bool doubleClicked = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                        Vector<ScriptLocation> locations = doubleClicked ? FindScriptLocations(message.Text, 1) : Vector<ScriptLocation>();
+                        if(!locations.empty())
+                        {
+                            mSelectedID = message.ID;
+                            mOpenScript = locations.front().Script;
+                            mOpenScriptLine = locations.front().Line;
+                        }
+                        else
+                            mSelectedID = (message.ID == mSelectedID && !doubleClicked) ? 0 : message.ID;
+                    }
                     ImGui::PopStyleColor();
+                    if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_Stationary))
+                    {
+                        const Vector<ScriptLocation> locations = FindScriptLocations(message.Text, 1);
+                        if(!locations.empty())
+                            ImGui::SetTooltip("Double click: open %s at line %d in the Script Editor", locations.front().Path.c_str(), locations.front().Line);
+                    }
 
                     ImGui::TableSetColumnIndex(1);
                     {
@@ -228,11 +255,73 @@ namespace Surge
             if(ImGui::SmallButton("Copy"))
                 ImGui::SetClipboardText(message.Text.c_str());
 
+            // Every script location of the message (the error, then its traceback frames): click opens it in the Script Editor
+            const Vector<ScriptLocation> locations = FindScriptLocations(message.Text, 8);
+            for(size_t i = 0; i < locations.size(); i++)
+            {
+                if(i > 0)
+                    ImGui::SameLine();
+                const String link = locations[i].Path + ":" + std::to_string(locations[i].Line) + "##ScriptLink" + std::to_string(i);
+                if(ImGui::TextLink(link.c_str()))
+                {
+                    mOpenScript = locations[i].Script;
+                    mOpenScriptLine = locations[i].Line;
+                }
+                if(ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Open in the Script Editor");
+            }
+
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(message.Text.c_str(), message.Text.c_str() + message.Text.size());
             ImGui::PopTextWrapPos();
         }
         ImGui::EndChild();
+    }
+
+    Vector<ConsolePanel::ScriptLocation> ConsolePanel::FindScriptLocations(const String& text, size_t maxCount)
+    {
+        // "<path>.lua:<line>" as Lua writes it ('@' + the asset path is the chunk name, Lua drops the '@'), resolved against the registry
+        Vector<ScriptLocation> locations;
+        AssetManager* assetManager = Core::GetAssetManager();
+        auto isPathStop = [](char c) { return std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' || c == '(' || c == '[' || c == ']' || c == '<' || c == '>' || c == ',' || c == ':' || c == '@'; };
+
+        for(size_t position = text.find(".lua:"); position != String::npos && locations.size() < maxCount; position = text.find(".lua:", position + 5))
+        {
+            size_t end = position + 5;
+            int line = 0;
+            while(end < text.size() && std::isdigit(static_cast<unsigned char>(text[end])) && line < 10000000)
+                line = line * 10 + (text[end++] - '0');
+            if(end == position + 5 || line <= 0)
+                continue;
+
+            size_t start = position;
+            while(start > 0 && !isPathStop(text[start - 1]))
+                start--;
+            String path = text.substr(start, position + 4 - start);
+            std::replace(path.begin(), path.end(), '\\', '/');
+            if(const size_t assets = path.rfind("Assets/"); assets != String::npos) // An absolute path: the part inside the Assets folder
+                path = path.substr(assets + 7);
+
+            // Not GetIDFromPath: its case-only miss warning would Log, and this runs under the console lock
+            AssetID id = UUID::INVALID;
+            if(assetManager)
+            {
+                for(const auto& [scriptID, metadata] : assetManager->GetRegistryMap())
+                {
+                    if(metadata.Type == AssetType::SCRIPT && metadata.RelativePath == path)
+                    {
+                        id = scriptID;
+                        break;
+                    }
+                }
+            }
+            if(!id.IsValid())
+                continue;
+            const bool duplicate = std::any_of(locations.begin(), locations.end(), [&](const ScriptLocation& other) { return other.Script == id && other.Line == line; });
+            if(!duplicate)
+                locations.push_back({ id, path, line });
+        }
+        return locations;
     }
 
     void ConsolePanel::RebuildFilter()

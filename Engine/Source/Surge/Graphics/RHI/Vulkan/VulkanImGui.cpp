@@ -12,7 +12,9 @@
 #include <game-activity/native_app_glue/android_native_app_glue.h>
 #include <android/asset_manager.h>
 #elif defined(SURGE_PLATFORM_WINDOWS)
+#include "Surge/Platform/Windows/WindowsMessages.hpp"
 #include <Backends/imgui_impl_win32.h>
+#include <windowsx.h>
 #endif
 
 #include <Backends/imgui_impl_vulkan.h>
@@ -38,6 +40,65 @@ namespace Surge
         }
         return nullptr;
     }
+#endif
+
+#ifdef SURGE_PLATFORM_WINDOWS
+    namespace
+    {
+        constexpr const wchar_t* IMGUI_PROC_PROPERTY = L"SurgeImGuiWindowProc";
+        HWND sSurgeWindow = nullptr;
+        void (*sImGuiCreateWindow)(ImGuiViewport*) = nullptr;
+
+        void ForwardToSurgeWindow(UINT msg, WPARAM wParam, LPARAM lParam)
+        {
+            ForwardedInput input;
+            input.Message = msg;
+            input.WParam = wParam;
+            input.LParam = lParam;
+            SendMessageW(sSurgeWindow, SURGE_WM_FORWARDED_INPUT, 0, reinterpret_cast<LPARAM>(&input));
+        }
+
+        // Floating viewport windows: ImGui's own window procedure handles them, then the input goes to the Surge window for the engine
+        // (the Scene view camera, the Game view's UI, F5 & co in a floating window)
+        LRESULT CALLBACK ViewportWindowProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+        {
+            const WNDPROC imguiProc = reinterpret_cast<WNDPROC>(GetPropW(hWnd, IMGUI_PROC_PROPERTY));
+            if(msg == WM_SYSCHAR && wParam != VK_SPACE)
+                return 0; // Alt+letter shortcuts (Script Editor) would look for a menu mnemonic and ding, like in the Surge window
+            if(msg == WM_NCDESTROY)
+                RemovePropW(hWnd, IMGUI_PROC_PROPERTY);
+
+            const LRESULT result = imguiProc ? CallWindowProcW(imguiProc, hWnd, msg, wParam, lParam) : DefWindowProcW(hWnd, msg, wParam, lParam);
+            switch(msg)
+            {
+                case WM_MOUSEMOVE:
+                case WM_LBUTTONDOWN:
+                case WM_LBUTTONUP:
+                case WM_MBUTTONDOWN:
+                case WM_MBUTTONUP:
+                case WM_RBUTTONDOWN:
+                case WM_RBUTTONUP:
+                {
+                    // This window's client space -> the Surge window's
+                    POINT point = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+                    ClientToScreen(hWnd, &point);
+                    ScreenToClient(sSurgeWindow, &point);
+                    ForwardToSurgeWindow(msg, wParam, MAKELPARAM(static_cast<WORD>(static_cast<SHORT>(point.x)), static_cast<WORD>(static_cast<SHORT>(point.y))));
+                    break;
+                }
+                case WM_MOUSEWHEEL:
+                case WM_KEYDOWN:
+                case WM_KEYUP:
+                case WM_SYSKEYDOWN:
+                case WM_CHAR:
+                    ForwardToSurgeWindow(msg, wParam, lParam);
+                    break;
+                default:
+                    break;
+            }
+            return result;
+        }
+    } // namespace
 #endif
 
     [[maybe_unused]] static void ImGuiCheckVkResult([[maybe_unused]] VkResult err)
@@ -111,7 +172,8 @@ namespace Surge
 #elif defined(SURGE_PLATFORM_WINDOWS)
         SG_ASSERT(window, "ImGuiLayer: HWND is null");
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-        //io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable; // Windows dragged out of the Surge window become OS windows (other monitors)
+        io.ConfigViewportsNoTaskBarIcon = true;             // Tool windows, like Unity's floating panels
 
         ImGui::GetPlatformIO().Platform_CreateVkSurface = // Stolen from ImGui Vulkan example's main.cpp(we respect their naming convention):
             [](ImGuiViewport* viewport, ImU64 vk_instance, const void* vk_allocator, ImU64* out_vk_surface) {
@@ -128,6 +190,22 @@ namespace Surge
             };
 
         ImGui_ImplWin32_Init(static_cast<HWND>(window));
+
+        // Every floating viewport window gets ViewportWindowProc in front of ImGui's own
+        sSurgeWindow = static_cast<HWND>(window);
+        ImGuiPlatformIO& platformIO = ImGui::GetPlatformIO();
+        sImGuiCreateWindow = platformIO.Platform_CreateWindow;
+        if(sImGuiCreateWindow)
+        {
+            platformIO.Platform_CreateWindow = [](ImGuiViewport* viewport) {
+                sImGuiCreateWindow(viewport);
+                HWND hwnd = static_cast<HWND>(viewport->PlatformHandleRaw);
+                if(!hwnd)
+                    return;
+                SetPropW(hwnd, IMGUI_PROC_PROPERTY, reinterpret_cast<HANDLE>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)));
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&ViewportWindowProc));
+            };
+        }
 #endif
 
         // Vulkan backend
@@ -256,14 +334,22 @@ namespace Surge
 
         ImDrawData* drawData = ImGui::GetDrawData();
         ImGui_ImplVulkan_RenderDrawData(drawData, cmd);
+        mRendered = true;
+    }
 
-#ifdef SURGE_PLATFORM_WINDOWS
-        if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+    void VulkanImGuiContext::RenderPlatformWindows()
+    {
+        // Each floating window submits and presents its own swapchain (MAILBOX/IMMEDIATE: no extra vsync wait). After the main submission
+        // in queue order: the render views they show are already rendered and back in SHADER_READ_ONLY
+        if(!mRendered)
+            return;
+        mRendered = false;
+        if(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
         {
+            SURGE_PROFILE_FUNC("VulkanImGuiContext::RenderPlatformWindows()");
             ImGui::UpdatePlatformWindows();
             ImGui::RenderPlatformWindowsDefault();
         }
-#endif
     }
 
     void VulkanImGuiContext::SetDarkThemeColors()

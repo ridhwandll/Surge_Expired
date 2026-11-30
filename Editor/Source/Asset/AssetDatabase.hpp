@@ -69,6 +69,9 @@ namespace Surge
         // Material write their source + the cooked file from memory, Mesh writes its material overrides to its .import and re-cooks
         // @return  false if the asset is not loaded, can't be saved (Texture, Audio, Font, Script) or a write failed
         bool Save(AssetID id);
+        // Script Editor: writes a script's source text as is (line endings included), then re-cooks it. A script that doesn't compile keeps
+        // its old cooked file (the ScriptCooker logs the error). @return false if id is not a registered script or the write failed
+        bool SaveScriptSource(AssetID id, const String& source);
 
         // SetPath
         // Its source was renamed/moved. Scripts are re-cooked (their chunk name is their path)

@@ -2,7 +2,6 @@
 #include "Settings/EditorSettings.hpp"
 #include "Export/ExportSettingsIO.hpp"
 #include "Surge/Core/Logger/Logger.hpp"
-#include "Surge/Utility/Platform.hpp"
 #include <json/json.hpp>
 #include <algorithm>
 #include <array>
@@ -31,6 +30,7 @@ namespace Surge
     String EditorSettings::ToString() const
     {
         nlohmann::json j;
+        j["Theme"] = LightTheme ? "Light" : "Dark";
         j["ShowAxes"] = ShowAxes;
 
         nlohmann::json& viewports = j["Viewports"] = nlohmann::json::array();
@@ -72,6 +72,31 @@ namespace Surge
         browser["LastDirectory"] = ContentBrowser.LastDirectory;
         browser["Favorites"] = ContentBrowser.Favorites;
 
+        nlohmann::json& scripts = j["ScriptEditor"];
+        nlohmann::json& openScripts = scripts["OpenScripts"] = nlohmann::json::array();
+        for(const UUID& id : ScriptEditor.OpenScripts)
+            openScripts.push_back(id.Get());
+        scripts["ActiveScript"] = ScriptEditor.ActiveScript.Get();
+        scripts["FontSize"] = ScriptEditor.FontSize;
+        scripts["LineSpacing"] = ScriptEditor.LineSpacing;
+        scripts["TabSize"] = ScriptEditor.TabSize;
+        scripts["InsertSpaces"] = ScriptEditor.InsertSpaces;
+        scripts["AutoIndent"] = ScriptEditor.AutoIndent;
+        scripts["AutoClosePairs"] = ScriptEditor.AutoClosePairs;
+        scripts["MatchBrackets"] = ScriptEditor.MatchBrackets;
+        scripts["LineNumbers"] = ScriptEditor.LineNumbers;
+        scripts["HighlightCurrentLine"] = ScriptEditor.HighlightCurrentLine;
+        scripts["IndentGuides"] = ScriptEditor.IndentGuides;
+        scripts["HighlightReferences"] = ScriptEditor.HighlightReferences;
+        scripts["EngineCallbackHints"] = ScriptEditor.EngineCallbackHints;
+        scripts["AutoCompletion"] = ScriptEditor.AutoCompletion;
+        scripts["InsertParentheses"] = ScriptEditor.InsertParentheses;
+        scripts["ParameterInfo"] = ScriptEditor.ParameterInfo;
+        scripts["QuickInfo"] = ScriptEditor.QuickInfo;
+        scripts["WordWrap"] = ScriptEditor.WordWrap;
+        scripts["MiniMap"] = ScriptEditor.MiniMap;
+        scripts["ShowWhitespace"] = ScriptEditor.ShowWhitespace;
+
         j["LastScene"] = LastScene.Get();
         j["FrameCap"] = FrameCap;
         return j.dump(4);
@@ -84,6 +109,9 @@ namespace Surge
             return;
 
         using ExportSettingsIO::Read;
+        String theme = LightTheme ? "Light" : "Dark";
+        Read(j, "Theme", theme);
+        LightTheme = theme == "Light";
         Read(j, "ShowAxes", ShowAxes);
 
         Viewports.clear();
@@ -147,6 +175,38 @@ namespace Surge
             Read(browser, "Favorites", ContentBrowser.Favorites);
         }
 
+        if(const auto it = j.find("ScriptEditor"); it != j.end())
+        {
+            const nlohmann::json& scripts = *it;
+            Vector<uint64_t> openScripts;
+            Read(scripts, "OpenScripts", openScripts);
+            ScriptEditor.OpenScripts.clear();
+            for(uint64_t id : openScripts)
+                ScriptEditor.OpenScripts.push_back(UUID(id));
+            uint64_t activeScript = ScriptEditor.ActiveScript.Get();
+            Read(scripts, "ActiveScript", activeScript);
+            ScriptEditor.ActiveScript = UUID(activeScript);
+            Read(scripts, "FontSize", ScriptEditor.FontSize);
+            Read(scripts, "LineSpacing", ScriptEditor.LineSpacing);
+            Read(scripts, "TabSize", ScriptEditor.TabSize);
+            Read(scripts, "InsertSpaces", ScriptEditor.InsertSpaces);
+            Read(scripts, "AutoIndent", ScriptEditor.AutoIndent);
+            Read(scripts, "AutoClosePairs", ScriptEditor.AutoClosePairs);
+            Read(scripts, "MatchBrackets", ScriptEditor.MatchBrackets);
+            Read(scripts, "LineNumbers", ScriptEditor.LineNumbers);
+            Read(scripts, "HighlightCurrentLine", ScriptEditor.HighlightCurrentLine);
+            Read(scripts, "IndentGuides", ScriptEditor.IndentGuides);
+            Read(scripts, "HighlightReferences", ScriptEditor.HighlightReferences);
+            Read(scripts, "EngineCallbackHints", ScriptEditor.EngineCallbackHints);
+            Read(scripts, "AutoCompletion", ScriptEditor.AutoCompletion);
+            Read(scripts, "InsertParentheses", ScriptEditor.InsertParentheses);
+            Read(scripts, "ParameterInfo", ScriptEditor.ParameterInfo);
+            Read(scripts, "QuickInfo", ScriptEditor.QuickInfo);
+            Read(scripts, "WordWrap", ScriptEditor.WordWrap);
+            Read(scripts, "MiniMap", ScriptEditor.MiniMap);
+            Read(scripts, "ShowWhitespace", ScriptEditor.ShowWhitespace);
+        }
+
         uint64_t lastScene = LastScene.Get();
         Read(j, "LastScene", lastScene);
         LastScene = UUID(lastScene);
@@ -161,30 +221,9 @@ namespace Surge
         ContentBrowser.SortField = glm::clamp(ContentBrowser.SortField, 0, 3);
         ContentBrowser.FolderTreeWidth = glm::clamp(ContentBrowser.FolderTreeWidth, 120.0f, 800.0f);
         ContentBrowser.DrawerHeight = glm::clamp(ContentBrowser.DrawerHeight, 0.2f, 0.9f);
-    }
-
-    EditorPreferences EditorPreferences::Load()
-    {
-        EditorPreferences preferences;
-        const Path path = Path(Platform::GetPersistantStoragePath()) / FILE_NAME;
-        String text;
-        if(!Filesystem::Exists(path) || !Filesystem::ReadTextFile(path, text))
-            return preferences;
-
-        const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
-        String theme;
-        ExportSettingsIO::Read(j, "Theme", theme);
-        preferences.LightTheme = theme == "Light";
-        return preferences;
-    }
-
-    void EditorPreferences::Save() const
-    {
-        nlohmann::json j;
-        j["Theme"] = LightTheme ? "Light" : "Dark";
-        const Path path = Path(Platform::GetPersistantStoragePath()) / FILE_NAME;
-        if(!Filesystem::WriteTextFile(path, j.dump(4)))
-            Log<Severity::Warn>("[Editor] Could not write {}", path.string());
+        ScriptEditor.FontSize = glm::clamp(ScriptEditor.FontSize, 8.0f, 40.0f);
+        ScriptEditor.LineSpacing = glm::clamp(ScriptEditor.LineSpacing, 1.0f, 2.0f);
+        ScriptEditor.TabSize = glm::clamp(ScriptEditor.TabSize, 1, 8);
     }
 
     void EditorSettingsStore::Load(const Path& projectDir, EditorSettings& outSettings)

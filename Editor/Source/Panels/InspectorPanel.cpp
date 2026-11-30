@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 
 namespace Surge
 {
@@ -103,6 +104,33 @@ namespace Surge
             else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return { GizmoIcon::PARTICLES, ToU32(Colors::Component::Particles) };
             else if constexpr(std::is_same_v<T, AnimatorComponent>)          return { GizmoIcon::PLAY, ToU32(Colors::Component::Animator) };
             else                                                             return { GizmoIcon::COLLIDER, ToU32(Colors::Component::Collider) }; // Colliders
+        }
+
+        // entity.<X> in Lua (ECSBindings.cpp, BindComponentToEntity), nullptr when scripts can't reach it. Dragging a header into the Script Editor writes it
+        template <typename T>
+        constexpr const char* LuaAccessorOf()
+        {
+            if constexpr(std::is_same_v<T, TransformComponent>)              return "TransformC";
+            else if constexpr(std::is_same_v<T, CameraComponent>)            return "CameraC";
+            else if constexpr(std::is_same_v<T, SpriteRendererComponent>)    return "SpriteRendererC";
+            else if constexpr(std::is_same_v<T, MeshComponent>)              return "MeshC";
+            else if constexpr(std::is_same_v<T, LightComponent>)             return "LightC";
+            else if constexpr(std::is_same_v<T, EnvironmentComponent>)       return "EnvironmentC";
+            else if constexpr(std::is_same_v<T, RendererSettingsComponent>)  return "RendererSettingsC";
+            else if constexpr(std::is_same_v<T, RigidbodyComponent>)         return "RigidbodyC";
+            else if constexpr(std::is_same_v<T, BoxColliderComponent>)       return "BoxColliderC";
+            else if constexpr(std::is_same_v<T, SphereColliderComponent>)    return "SphereColliderC";
+            else if constexpr(std::is_same_v<T, CapsuleColliderComponent>)   return "CapsuleColliderC";
+            else if constexpr(std::is_same_v<T, CylinderColliderComponent>)  return "CylinderColliderC";
+            else if constexpr(std::is_same_v<T, ConvexColliderComponent>)    return "ConvexColliderC";
+            else if constexpr(std::is_same_v<T, MeshColliderComponent>)      return "MeshColliderC";
+            else if constexpr(std::is_same_v<T, ScriptComponent>)            return "ScriptC";
+            else if constexpr(std::is_same_v<T, TextComponent>)              return "TextC";
+            else if constexpr(std::is_same_v<T, UICanvasComponent>)          return "UICanvasC";
+            else if constexpr(std::is_same_v<T, AudioSourceComponent>)       return "AudioSourceC";
+            else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return "ParticleSystemC";
+            else if constexpr(std::is_same_v<T, AnimatorComponent>)          return "AnimatorC";
+            else                                                             return nullptr; // AudioListener
         }
 
         template <typename T>
@@ -357,6 +385,21 @@ namespace Surge
             const bool openMenuFromHeader = ImGui::IsItemClicked(ImGuiMouseButton_Right);
             const ImVec2 headerMin = ImGui::GetItemRectMin();
             const ImVec2 headerMax = ImGui::GetItemRectMax();
+
+            // Into the Script Editor: entity.RigidbodyC (or Scene.FindEntity("Name").RigidbodyC)
+            if constexpr(LuaAccessorOf<XComponent>() != nullptr)
+            {
+                if(ImGui::BeginDragDropSource())
+                {
+                    EditorUI::ComponentPayload payload = {};
+                    payload.Entity = static_cast<uint32_t>(entity.Raw());
+                    std::snprintf(payload.LuaAccessor, sizeof(payload.LuaAccessor), "%s", LuaAccessorOf<XComponent>());
+                    ImGui::SetDragDropPayload(IMGUI_COMPONENT_PAYLOAD, &payload, sizeof(payload));
+                    ImGui::TextUnformatted(name);
+                    ImGui::TextColored(Colors::TextMuted, "entity.%s, drop it into a script", payload.LuaAccessor);
+                    ImGui::EndDragDropSource();
+                }
+            }
 
             ImDrawList* drawList = ImGui::GetWindowDrawList();
             const float fontSize = ImGui::GetFontSize();

@@ -140,6 +140,7 @@ namespace Surge
         const AssetMetadata& GetMetadata(AssetID id) const;
         const String& GetAssetsDirectory() const { return mAssetsDirectory; }
         const std::unordered_map<AssetID, AssetMetadata>& GetRegistryMap() const { return mAssetRegistry; }
+        uint64_t GetRegistryVersion() const { return mRegistryVersion; } // Bumped by Register/Unregister/SetPath/Clear: tools rebuild what they derive from the registry only then
         const AssetFormat* GetFormat(AssetType type) const;
 
         // GetAssetRefCount
@@ -194,6 +195,7 @@ namespace Surge
         String mAssetsDirectory;
         std::unordered_map<AssetID, AssetMetadata> mAssetRegistry;
         std::unordered_map<String, AssetID> mPathToID; // Mirrors mAssetRegistry's RelativePaths, only the methods below may change either
+        uint64_t mRegistryVersion = 0;
         std::unordered_map<AssetID, Ref<Asset>> mLoadedAssets;
         std::unordered_map<AssetType, Scope<AssetFormat>> mFormats;
         Scope<AssetCookHook> mCookHook = nullptr;

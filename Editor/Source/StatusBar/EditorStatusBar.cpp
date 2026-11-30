@@ -185,7 +185,7 @@ namespace Surge
         float cursorX = min.x + 4.0f;
         if(notifying || mHasLog)
         {
-            drawList->AddCircleFilled(ImVec2(cursorX, min.y + height * 0.5f), 3.5f, ImGui::GetColorU32(color));
+            drawList->AddRectFilled({ min.x, min.y }, { min.x + 10.0f, max.y }, ImGui::GetColorU32(color));
             cursorX += 12.0f;
         }
 

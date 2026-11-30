@@ -121,28 +121,6 @@ namespace Surge
             CoUninitialize();
     }
 
-    void Platform::OpenInVSCode(const String& workspacePath, const String& path)
-    {
-        SG_ASSERT_NOMSG(!path.empty());
-
-        String combinedArgs;
-        if (!workspacePath.empty())
-            combinedArgs = "\"" + workspacePath + "\" \"" + path + "\"";
-        else
-            combinedArgs = "\"" + path + "\"";
-
-        int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, combinedArgs.c_str(), (int)combinedArgs.size(), NULL, 0);
-        if(sizeNeeded <= 0)
-            return;
-
-        std::wstring wArgs(sizeNeeded, 0);
-        MultiByteToWideChar(CP_UTF8, 0, combinedArgs.c_str(), (int)combinedArgs.size(), &wArgs[0], sizeNeeded);
-
-        ShellExecuteW( NULL, L"open", L"code.cmd",
-            wArgs.c_str(), // Contains: "Folder" "File"
-            NULL, SW_HIDE);
-    }
-
     void Platform::RequestExit()
     {
         SendMessage(static_cast<HWND>(Core::GetWindow()->GetNativeWindowHandle()), WM_QUIT, 0, 0);

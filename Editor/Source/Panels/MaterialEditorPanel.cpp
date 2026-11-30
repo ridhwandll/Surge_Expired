@@ -1145,7 +1145,8 @@ namespace Surge
             ImGui::SetMouseCursor(ImGuiMouseCursor_None);
             if(io.MousePos.x != mDragAnchor.x || io.MousePos.y != mDragAnchor.y)
             {
-                Input::SetMousePosition(mDragAnchor.x, mDragAnchor.y);
+                const ImVec2 mainPos = ImGui::GetMainViewport()->Pos; // ImGui's space is the screen with viewports, Input takes the main window's client space
+                Input::SetMousePosition(mDragAnchor.x - mainPos.x, mDragAnchor.y - mainPos.y);
                 io.MousePos = mDragAnchor;
             }
         }

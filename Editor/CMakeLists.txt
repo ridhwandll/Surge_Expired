@@ -23,7 +23,7 @@ target_sources(Editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Resources/Edito
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Assets/Resources/Editor.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Assets/Resources/Editor.ico)
 
 # The shader compiler
-target_link_libraries(Editor PRIVATE Surge meshoptimizer SPIRV-Cross ${CMAKE_SOURCE_DIR}/Engine/Vendor/shaderc/Lib/shaderc_shared.lib)
+target_link_libraries(Editor PRIVATE Surge meshoptimizer ImGuiColorTextEdit SPIRV-Cross ${CMAKE_SOURCE_DIR}/Engine/Vendor/shaderc/Lib/shaderc_shared.lib)
 target_include_directories(Editor PRIVATE ${INCLUDE_DIRS})
 target_include_directories(Editor SYSTEM PRIVATE
     ${CMAKE_SOURCE_DIR}/Engine/Vendor/shaderc/Include
@@ -42,3 +42,4 @@ add_custom_command(TARGET Editor POST_BUILD
 )
 
 add_subdirectory(Vendor/meshoptimizer)
+add_subdirectory(Vendor/ImGuiColorTextEdit)

@@ -1,5 +1,6 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Surge/Platform/Windows/WindowsWindow.hpp"
+#include "Surge/Platform/Windows/WindowsMessages.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/Time/Clock.hpp"
 #include <imgui.h>
@@ -285,7 +286,15 @@ namespace Surge
 
     LRESULT WindowsWindow::WindowProcWithoutImGui(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
-        if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
+        // Input of a floating ImGui viewport window (VulkanImGui): ImGui handled it there, only the engine's events are made here
+        if (msg == SURGE_WM_FORWARDED_INPUT)
+        {
+            const ForwardedInput* input = reinterpret_cast<const ForwardedInput*>(lParam);
+            msg = input->Message;
+            wParam = input->WParam;
+            lParam = input->LParam;
+        }
+        else if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
             return true;
 
         auto triggerResizeCallback = [hWnd](UINT width, UINT height) {
@@ -370,6 +379,14 @@ namespace Surge
                 WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
                 KeyTypedEvent event(static_cast<KeyCode>(wParam));
                 data->mEventCallback(event);
+                break;
+            }
+            case WM_SYSCHAR:
+            {
+                // Alt+letter shortcuts (Script Editor: Alt+G, Alt+M, Alt+Shift+O): DefWindowProc would look for a menu mnemonic and ding.
+                // Alt+Space still opens the system menu
+                if(wParam == VK_SPACE)
+                    return DefWindowProc(hWnd, msg, wParam, lParam);
                 break;
             }
             case WM_KEYDOWN:

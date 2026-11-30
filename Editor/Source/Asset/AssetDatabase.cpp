@@ -277,6 +277,25 @@ namespace Surge
         }
     }
 
+    bool AssetDatabase::SaveScriptSource(AssetID id, const String& source)
+    {
+        const AssetMetadata metadata = mAssetManager->GetMetadata(id);
+        if(!metadata.IsValid() || metadata.Type != AssetType::SCRIPT)
+        {
+            Log<Severity::Error>("[AssetDatabase] SaveScriptSource: AssetID {} is not a registered script", id.Get());
+            return false;
+        }
+
+        const Path sourcePath = GetAbsolutePath(metadata.RelativePath);
+        if(!Filesystem::WriteTextFile(sourcePath, source))
+        {
+            Log<Severity::Error>("[AssetDatabase] Failed to write {}", sourcePath.string());
+            return false;
+        }
+        Cook(id); // Running instances keep their code, the next Load (Play) reads the new one
+        return true;
+    }
+
     bool AssetDatabase::WriteCookedFromMemory(AssetID id, const AssetMetadata& metadata, const Asset& asset)
     {
         const AssetFormat* format = mAssetManager->GetFormat(metadata.Type);

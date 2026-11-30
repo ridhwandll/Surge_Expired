@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Utility/EditorUI.hpp"
 #include "Gizmos/GizmoIcons.hpp"
+#include "Surge/Utility/Filesystem.hpp"
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
 #include <algorithm>
@@ -21,6 +22,7 @@ namespace Surge
         ConfirmationState sConfirmState;
         int sBoldValues = 0;
         EditorUI::Theme sTheme = EditorUI::Theme::DARK;
+        ImFont* sCodeFont = nullptr;
 
         // Light theme gray for a dark theme one: dark backgrounds become light ones and light text dark, a little short of pure black/white
         constexpr float MirrorTone(float dark) { return 0.97f - dark * 0.94f; }
@@ -223,6 +225,28 @@ namespace Surge
     EditorUI::Theme EditorUI::GetTheme()
     {
         return sTheme;
+    }
+
+    void EditorUI::LoadCodeFont()
+    {
+        if(sCodeFont)
+            return;
+
+        // ImGui 1.92 fonts are dynamic: no glyph ranges, any size is baked on demand
+        constexpr const char* codeFontPath = "Editor/Assets/Fonts/JetBrainsMono-Medium.ttf";
+        ImGuiIO& io = ImGui::GetIO();
+        if(Filesystem::Exists(codeFontPath))
+            sCodeFont = io.Fonts->AddFontFromFileTTF(codeFontPath, ImGui::GetStyle().FontSizeBase);
+        if(!sCodeFont)
+        {
+            Log<Severity::Warn>("[Editor] {} not found, the Script Editor uses ImGui's built-in font", codeFontPath);
+            sCodeFont = io.Fonts->AddFontDefault();
+        }
+    }
+
+    ImFont* EditorUI::CodeFont()
+    {
+        return sCodeFont ? sCodeFont : RegularFont();
     }
 
     EditorUI::ScopedBoldValues::ScopedBoldValues() { sBoldValues++; }

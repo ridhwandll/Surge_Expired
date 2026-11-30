@@ -321,6 +321,10 @@ namespace Surge
             mPresentSuboptimal = mSwapchain.Present(*this, releaseSemaphore, ctx.SwapchainIndex) == VK_SUBOPTIMAL_KHR;
         }
 
+        // The Editor's floating ImGui windows, after the frame they show was submitted
+        if (mImGuiContext.IsInitialized())
+            mImGuiContext.RenderPlatformWindows();
+
         // Advance SLOT index (completely independent of swapchain image index)
         mFrame.AdvanceFrame();
         mIsRecording = false;
