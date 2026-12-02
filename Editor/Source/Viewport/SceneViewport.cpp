@@ -110,6 +110,24 @@ namespace Surge
         });
     }
 
+    bool SceneViewport::GetDropPosition(const ImVec2& imageMin, const ImVec2& imageSize, glm::vec3& outPosition)
+    {
+        // The ground (y = 0) under the cursor, in front of the camera when the cursor looks at the sky
+        const ImVec2 mouse = ImGui::GetMousePos();
+        const PickRay ray = ScenePicker::ScreenToRay({ mouse.x, mouse.y }, { imageMin.x, imageMin.y }, { imageSize.x, imageSize.y }, mCamera.GetViewMatrix(), mCamera.GetProjectionMatrix());
+        if(ray.Direction.y < -1e-4f)
+        {
+            const float distance = -ray.Origin.y / ray.Direction.y;
+            if(distance > 0.0f && distance < 500.0f)
+            {
+                outPosition = ray.Origin + ray.Direction * distance;
+                return true;
+            }
+        }
+        outPosition = ray.Origin + ray.Direction * 10.0f;
+        return true;
+    }
+
     void SceneViewport::OnViewportGUI(const ImVec2& imageMin, const ImVec2& imageSize)
     {
         if(mCamera.GetViewportSize() != glm::vec2(imageSize.x, imageSize.y))

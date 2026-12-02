@@ -9,6 +9,7 @@
 #include "Panels/ContentBrowserPanel.hpp"
 #include "Panels/UIEditorPanel.hpp"
 #include "Panels/ParticleEditorPanel.hpp"
+#include "Prefab/PrefabEditing.hpp"
 #include "Utility/EditorUI.hpp"
 
 #include <format>
@@ -19,7 +20,7 @@ namespace Surge
         : mType(type), mIndex(index), mWindowName(MakeWindowName(type, index))
     {
         RenderViewDesc desc;
-        desc.DebugName = type == ViewportType::SCENE ? std::format("Scene View {}", index) : String("Game View"); // Also names it in the Renderer panel
+        desc.DebugName = type == ViewportType::SCENE ? std::format("Scene View {}", index) : String("Game View"); // Also names it in the Diagnostics panel
         desc.EditorOverlay = type == ViewportType::SCENE; // Colliders, axes
         desc.ShowUI = type == ViewportType::GAME;
         mView = Core::GetRenderer()->CreateView(desc);
@@ -115,7 +116,7 @@ namespace Surge
                 else
                     ImGui::Dummy(size); // Not drawn yet (or no camera): the dark background shows
 
-                HandleAssetDrop();
+                HandleAssetDrop(imageMin, size);
                 OnViewportGUI(imageMin, size);
             }
             else
@@ -173,7 +174,7 @@ namespace Surge
         ImGui::PopFont();
     }
 
-    void EditorViewport::HandleAssetDrop()
+    void EditorViewport::HandleAssetDrop(const ImVec2& imageMin, const ImVec2& imageSize)
     {
         if(!ImGui::BeginDragDropTarget())
             return;
@@ -203,6 +204,22 @@ namespace Surge
                         newEntity.AddComponent<MeshComponent>().MeshAsset = droppedMesh;
                         editor->OnEntityCreated(newEntity);
                     }
+                    break;
+                }
+                case AssetType::PREFAB:
+                {
+                    if(editor->IsPlaying())
+                        break;
+                    Entity instance = PrefabEditing::Place(*editor->GetCurrentScene(), droppedAssetID, Entity {});
+                    glm::vec3 position(0.0f);
+                    if(instance && GetDropPosition(imageMin, imageSize, position))
+                    {
+                        TransformComponent& transform = instance.GetComponent<TransformComponent>();
+                        transform.Position = position;
+                        transform.MarkDirty();
+                    }
+                    if(instance)
+                        editor->OnEntityCreated(instance);
                     break;
                 }
                 case AssetType::PARTICLE_EFFECT:

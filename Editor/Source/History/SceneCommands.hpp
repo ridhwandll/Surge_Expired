@@ -86,6 +86,24 @@ namespace Surge
         EntityTreeSnapshot mSnapshot;
     };
 
+    // An entity tree changed as a whole (prefab link/revert/unpack, entities created or removed inside it): undo/redo swap the two snapshots
+    class EntityTreeChangeCommand final : public EditorCommand
+    {
+    public:
+        EntityTreeChangeCommand(String name, EntityTreeSnapshot before, EntityTreeSnapshot after)
+            : EditorCommand(std::move(name)), mBefore(std::move(before)), mAfter(std::move(after)) {}
+
+        virtual UUID Undo(Scene& scene) override { return Apply(scene, mBefore); }
+        virtual UUID Redo(Scene& scene) override { return Apply(scene, mAfter); }
+
+    private:
+        UUID Apply(Scene& scene, const EntityTreeSnapshot& state) const;
+
+    private:
+        EntityTreeSnapshot mBefore;
+        EntityTreeSnapshot mAfter;
+    };
+
     class ReparentCommand final : public EditorCommand
     {
     public:

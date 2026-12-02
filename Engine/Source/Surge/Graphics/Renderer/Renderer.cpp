@@ -17,6 +17,7 @@
 #include "Surge/Graphics/UISystem/UIManager.hpp"
 #include "Surge/Asset/Format/Font/FontFormat.hpp"
 #include "Surge/Core/Input/Input.hpp"
+#include <chrono>
 
 #define ENGINE_SHADER_PATH "Engine/Assets/Shaders"
 
@@ -252,6 +253,9 @@ namespace Surge
     void Renderer::EndFrame()
     {
         SURGE_PROFILE_FUNC("Renderer::EndFrame()");
+        const bool timed = mCPUTiming;
+        const std::chrono::steady_clock::time_point start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+        const float waitBefore = timed ? mRHI->GetStats().CPUWaitMilliseconds : 0.0f;
 
         mUIManager.ExtractRenderData(mMainRenderGraph.GetBlackboard());
 
@@ -270,6 +274,11 @@ namespace Surge
         mRHI->CmdEndGPUScope(mCurrentFrameCtx);
 
         mRHI->EndFrame(mCurrentFrameCtx); // Stops command buffer recording & presents image to swapchain
+        if(timed)
+        {
+            const double waited = static_cast<double>(mRHI->GetStats().CPUWaitMilliseconds - waitBefore) * 0.001;
+            mEndFrameCPUSeconds += std::max(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() - waited, 0.0);
+        }
 
         const FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
         mLastFrameCounts = { .Meshes = static_cast<Uint>(blackBoard.MeshList.size()), .Lights = static_cast<Uint>(blackBoard.LightList.size()),
@@ -735,7 +744,7 @@ namespace Surge
             frameData.CameraPos = blackBoard.CameraPosition;
             mRHI->UploadBuffer(blackBoard.FrameUBOs[mCurrentFrameCtx.FrameIndex], &frameData, sizeof(FrameUBO));
 
-            // Settings edited on the main graph (Renderer panel), passes rebuild their targets themselves when these change
+            // Settings edited on the main graph (Diagnostics panel), passes rebuild their targets themselves when these change
             blackBoard.ShadowSettings_ = mainBlackBoard.ShadowSettings_;
             blackBoard.Lighting = mainBlackBoard.Lighting;
             blackBoard.Particles = mainBlackBoard.Particles;

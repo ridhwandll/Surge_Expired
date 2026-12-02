@@ -7,6 +7,8 @@
 #include "Surge/Asset/Format/AssetFormat.hpp"
 #include "Surge/Core/Path.hpp"
 #include "SurgeReflect/Enum.hpp"
+#include <algorithm>
+#include <span>
 #include <unordered_map>
 
 namespace Surge
@@ -151,6 +153,19 @@ namespace Surge
             return it != mLoadedAssets.end() ? it->second->GetRefCount() : 0;
         }
 
+        // Loaded assets per type, outPerType indexed by the AssetType value (Diagnostics, about once a second). Returns the total
+        Uint CountLoaded(std::span<Uint> outPerType) const
+        {
+            std::fill(outPerType.begin(), outPerType.end(), 0u);
+            for(const auto& [id, asset] : mLoadedAssets)
+            {
+                const size_t type = static_cast<size_t>(asset->GetAssetType());
+                if(type < outPerType.size())
+                    outPerType[type]++;
+            }
+            return static_cast<Uint>(mLoadedAssets.size());
+        }
+
         // GetSidecarPath
         // Path of the cooked file of an asset: <assets directory>/Internal/<TYPE>/<id>.r<TYPE>
         // @param id          AssetID of the asset
@@ -185,6 +200,11 @@ namespace Surge
 
         void SetCookHook(Scope<AssetCookHook>&& hook) { mCookHook = std::move(hook); }
 
+        // Editor-only data of cooked files (a scene's prefab links and overrides) is read only when enabled: the Editor turns it on,
+        // the Player leaves it off and never creates any of it
+        void SetEditorDataEnabled(bool enabled) { mEditorDataEnabled = enabled; }
+        bool IsEditorDataEnabled() const { return mEditorDataEnabled; }
+
     private:
         Ref<Asset> LoadAssetInternal(AssetID id, AssetMetadata* meta);
         AssetMetadata* GetMetadataForEdit(AssetID id);
@@ -199,6 +219,7 @@ namespace Surge
         std::unordered_map<AssetID, Ref<Asset>> mLoadedAssets;
         std::unordered_map<AssetType, Scope<AssetFormat>> mFormats;
         Scope<AssetCookHook> mCookHook = nullptr;
+        bool mEditorDataEnabled = false;
         AssetContext mContext;
 
         bool mInitialized = false;

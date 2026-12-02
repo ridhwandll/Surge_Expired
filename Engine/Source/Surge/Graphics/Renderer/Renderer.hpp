@@ -132,6 +132,11 @@ namespace Surge
         ShaderManager& GetShaderManager() { return mShaderManager; }
         const RendererFrameCounts& GetLastFrameCounts() const { return mLastFrameCounts; }
 
+        // CPU time of EndFrame (views + main graph prepare/record, submit, present) without the RHI's fence/acquire/present waits.
+        // Running total, measured only while SetCPUTiming(true) (Diagnostics, while it measures)
+        void SetCPUTiming(bool enabled) { mCPUTiming = enabled; }
+        double GetEndFrameCPUSeconds() const { return mEndFrameCPUSeconds; }
+
         // Engine UI font (EngineFont::COOKED_PATH), loaded on first use. nullptr when the cooked file is missing (warned once)
         const Ref<Font>& GetEngineFont();
 
@@ -161,7 +166,7 @@ namespace Surge
         // Submissions after this call (until EndFrame) are editor-only debug geometry, only views with EditorOverlay draw them
         void BeginEditorOverlay();
 
-        // Debug tools (Editor Render Graph / Renderer panels). Settings live on the main graph's blackboard, views copy them every frame
+        // Debug tools (Editor Diagnostics panel). Settings live on the main graph's blackboard, views copy them every frame
         RenderGraph& GetMainRenderGraph() { return mMainRenderGraph; }
         RenderGraph* GetViewGraph(RenderViewID id) const; // nullptr once the view is destroyed
         template<typename Fn>
@@ -231,6 +236,8 @@ namespace Surge
         UI::Manager mUIManager;
         ShaderManager mShaderManager;
         RendererFrameCounts mLastFrameCounts;
+        double mEndFrameCPUSeconds = 0.0;
+        bool mCPUTiming = false;
         Ref<Font> mEngineFont;
         bool mEngineFontLoaded = false;
 

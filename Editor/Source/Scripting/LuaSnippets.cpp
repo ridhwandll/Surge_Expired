@@ -52,7 +52,7 @@ namespace Surge
             { "prop-color", "Property.Color", "${1:Tint} = Property.Color(${2:1}, ${3:1}, ${4:1}, ${5:1}, \"${6:Tooltip}\")," },
             { "prop-entity", "Property.Entity (nil when nothing is assigned)", "${1:Target} = Property.Entity(\"${2:Tooltip}\")," },
             { "prop-asset", "Property.Asset (the script gets the asset's path)",
-              "${1:Asset} = Property.Asset(\"${2|MESH,TEXTURE2D,AUDIO,MATERIAL,SCRIPT,FONT,SCENE,UI_LAYOUT,PARTICLE_EFFECT|}\", nil, \"${3:Tooltip}\")," },
+              "${1:Asset} = Property.Asset(\"${2|MESH,TEXTURE2D,AUDIO,MATERIAL,SCRIPT,FONT,SCENE,UI_LAYOUT,PARTICLE_EFFECT,PREFAB|}\", nil, \"${3:Tooltip}\")," },
             { "prop-enum", "Property.Enum", "${1:Mode} = Property.Enum(\"${2:A}\", { \"${2:A}\", \"${3:B}\" }, \"${4:Tooltip}\")," },
             { "prop-array", "Property.Array", "${1:Items} = Property.Array(\"${2|Float,Int,Bool,String,Vec2,Vec3,Vec4,Color,Entity,Asset|}\", nil, \"${3:Tooltip}\")," },
             { "require", "Module from the Assets folder (Scripts.Game.State = Assets/Scripts/Game/State.lua)", "local ${1:Module} = require(\"${2:Scripts.${1}}\")" },

@@ -65,7 +65,7 @@ namespace Surge
         }
 
         // Save
-        // Writes a loaded asset's source (or its import settings) and its cooked file with a fresh header. Scene, ParticleEffect, UILayout and
+        // Writes a loaded asset's source (or its import settings) and its cooked file with a fresh header. Scene, Prefab, ParticleEffect, UILayout and
         // Material write their source + the cooked file from memory, Mesh writes its material overrides to its .import and re-cooks
         // @return  false if the asset is not loaded, can't be saved (Texture, Audio, Font, Script) or a write failed
         bool Save(AssetID id);

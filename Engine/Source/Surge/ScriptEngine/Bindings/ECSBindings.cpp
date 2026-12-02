@@ -53,6 +53,14 @@ namespace Surge::ScriptBinding
         entityType["Destroy"] = [](Entity& e) { if(e) e.GetScene()->DestroyEntity(e); };
         entityType["DestroyImmediate"] = [](Entity& e) { if(e) e.GetScene()->DestroyEntityImmediate(e); };
         entityType["FindEntityByName"] = [](Entity& e, const String& targetName) -> Entity { return e.GetScene()->GetEntityByName(targetName); };
+        // Asset path of the prefab this entity is an instance root of (placed in the Editor or Scene.Instantiate), nil otherwise
+        entityType["GetPrefab"] = [](Entity& e, sol::this_state s) -> sol::object {
+            const PrefabInstanceComponent* link = e ? e.TryGetComponent<PrefabInstanceComponent>() : nullptr;
+            AssetManager* am = Core::GetAssetManager();
+            if(!link || !link->Prefab.IsValid() || !am->IsRegistered(link->Prefab))
+                return sol::make_object(s, sol::lua_nil);
+            return sol::make_object(s, am->GetMetadata(link->Prefab).RelativePath);
+        };
         entityType["CreateEntity"] = [](Entity& e, const String& name) -> Entity {
 
             Entity outEntity = {};
@@ -129,6 +137,9 @@ namespace Surge::ScriptBinding
         BindComponentToEntity<AudioSourceComponent>(entityType, "AudioSourceC");
         BindComponentToEntity<ParticleSystemComponent>(entityType, "ParticleSystemC");
         BindComponentToEntity<AnimatorComponent>(entityType, "AnimatorC");
+
+        // Collision callbacks, FindEntity, GetParent... push a new Entity each time: a handle, nothing to destroy
+        RemoveTrivialFinalizer<Entity>(lua.lua_state());
     }
 
     void BindComponents(void* luaState)
@@ -218,7 +229,22 @@ namespace Surge::ScriptBinding
                                                  [](TransformComponent& t, const glm::vec3& val) { t.Scale = val; t.MarkDirty(); }
                                              ),
 
+                                             // The properties return a new Vec3 per read: Get*(out) copies into the caller's vector and returns it (no allocation)
+                                             "GetPosition", sol::overload(
+                                                 [](TransformComponent& t, glm::vec3& out, sol::this_state s) { out = t.Position; return sol::stack_object(s.lua_state(), 2); },
+                                                 [](TransformComponent& t) -> glm::vec3 { return t.Position; }
+                                             ),
+                                             "GetRotation", sol::overload(
+                                                 [](TransformComponent& t, glm::vec3& out, sol::this_state s) { out = t.Rotation; return sol::stack_object(s.lua_state(), 2); },
+                                                 [](TransformComponent& t) -> glm::vec3 { return t.Rotation; }
+                                             ),
+                                             "GetScale", sol::overload(
+                                                 [](TransformComponent& t, glm::vec3& out, sol::this_state s) { out = t.Scale; return sol::stack_object(s.lua_state(), 2); },
+                                                 [](TransformComponent& t) -> glm::vec3 { return t.Scale; }
+                                             ),
+
                                              "Translate", [](TransformComponent& t, const glm::vec3& offset) { t.Position += offset; t.MarkDirty(); },
+                                             "TranslateScaled", [](TransformComponent& t, const glm::vec3& direction, float amount) { t.Position += direction * amount; t.MarkDirty(); },
                                              "Rotate", [](TransformComponent& t, const glm::vec3& offset) { t.Rotation += offset; t.MarkDirty(); },
                                              "ScaleBy", [](TransformComponent& t, const glm::vec3& multi) { t.Scale *= multi; t.MarkDirty(); },
                                              "MarkDirty", &TransformComponent::MarkDirty,

@@ -1,5 +1,6 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Export/ExportManager.hpp"
+#include "Prefab/PrefabEditing.hpp"
 #include "Export/ExportSettingsIO.hpp"
 #include "Export/ExportUtils.hpp"
 #include "Export/Platforms/Android/AndroidExporter.hpp"
@@ -195,6 +196,7 @@ namespace Surge
         // Cooking touches editor-side state, so it stays on the main thread
         mSession.Log(Severity::Info, "> Cooking assets");
         Editor* editor = static_cast<Editor*>(Core::GetClient());
+        PrefabEditing::SyncScenesOnDisk(); // Scenes whose prefab instances are older than the prefab (changed outside the Editor) are saved first
         AssetDatabase::Get().CookAllOutdated();
 
         Vector<String> failedShaders;

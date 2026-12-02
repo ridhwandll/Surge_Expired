@@ -26,9 +26,9 @@
 #include "Panels/UIEditorPanel.hpp"
 #include "Panels/ConsolePanel.hpp"
 #include "Panels/HistoryPanel.hpp"
-#include "Panels/PhysicsPanel.hpp"
+#include "Panels/ProjectSettingsPanel.hpp"
 #include "Panels/AssetRegistryPanel.hpp"
-#include "Panels/RendererPanel.hpp"
+#include "Panels/DiagnosticsPanel.hpp"
 #include "Panels/ParticleEditorPanel.hpp"
 #include "Panels/ScriptEditorPanel.hpp"
 #include "Console/EditorConsole.hpp"
@@ -38,6 +38,7 @@
 
 #include "Asset/AssetExtensions.hpp"
 #include "Asset/SourceIO/ProjectSourceIO.hpp"
+#include "Prefab/PrefabEditing.hpp"
 #include "Asset/Cookers/Texture2DCooker.hpp"
 #include "Asset/Cookers/MeshCooker.hpp"
 #include "Asset/Cookers/MaterialCooker.hpp"
@@ -122,21 +123,14 @@ namespace Surge
         mPanelManager.PushPanel<ConsolePanel>();
         mPanelManager.PushPanel<HistoryPanel>();
         mPanelManager.PushPanel<AssetRegistryPanel>();
-        mPanelManager.PushPanel<RendererPanel>();
+        mPanelManager.PushPanel<DiagnosticsPanel>();
         mPanelManager.PushPanel<ParticleEditorPanel>();
-        mPanelManager.PushPanel<PhysicsPanel>();
+        mPanelManager.PushPanel<ProjectSettingsPanel>();
         mPanelManager.PushPanel<ScriptEditorPanel>();
         Core::GetWindow()->SetFileDropEnabled(true); // Files dropped from Explorer are imported by the Content Browser
 
-        auto& allPanels = mPanelManager.GetAllPanels();
-        allPanels[PanelCode::Export].Show = false;
-        allPanels[PanelCode::History].Show = false;
-        allPanels[PanelCode::ContentBrowser].Show = false;
-        allPanels[PanelCode::AssetRegistry].Show = false;
-        allPanels[PanelCode::Console].Show = false;
-        allPanels[PanelCode::UIEditor].Show = false;
-        allPanels[PanelCode::ParticleEditor].Show = false;
-        allPanels[PanelCode::ScriptEditor].Show = false; // Opens with a script (restored tabs show it again)
+        ApplyDefaultPanelVisibility(); // A project's EditorSettings.json replaces these when it opens
+        mPanelManager.GetAllPanels()[PanelCode::ScriptEditor].Show = false; // Opens with a script (restored tabs show it again)
 
         mHistory.SetScene(mActiveScene.Raw());
 
@@ -216,6 +210,17 @@ namespace Surge
             EditorUI::DockSpace(EditorTitleBar::HEIGHT, [this](ImGuiID dockspaceID, ImVec2 size) { BuildDefaultLayout(dockspaceID, size, mViewports); }, mResetLayoutRequested, EditorStatusBar::HEIGHT);
             mResetLayoutRequested = false;
             mPanelManager.RenderPanels();
+
+            // A panel opened or closed (X, VIEW menu, a shortcut): saved right away, not only on exit
+            if(mCurrentProject.IsValid())
+            {
+                const Uint panelMask = GetPanelShowMask();
+                if(panelMask != mPanelShowMask)
+                {
+                    mPanelShowMask = panelMask;
+                    SaveSettings();
+                }
+            }
             mViewports.Render();
             RenderEditorSettings();
             RenderShortcutsWindow();
@@ -282,15 +287,20 @@ namespace Surge
 
     void Editor::OnRuntimeStart()
     {
+        if(IsEditingPrefab())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "Go BACK to Scene editing to play the scene DUMBASS", 4.0f);
+            return;
+        }
+
         // Play runs the scripts as saved: a syntax error or a project check problem in any of them blocks it (the Console lists them)
         mScriptChecker.CheckNow();
         if(mScriptChecker.HasProblems())
         {
             const size_t problems = mScriptChecker.GetProblemCount();
             const size_t scripts = mScriptChecker.GetScriptsWithProblems();
-            const String message = std::format("Can't play: {} script problem{} in {} script{}, fix them first (listed in the Console)", problems, problems == 1 ? "" : "s", scripts,
-                                               scripts == 1 ? "" : "s");
-            Log<Severity::Error>("[Script] {}", message);
+            const String message = std::format("Can't play: {} script problem{} in {} script{}, FIX THEM (See Console)", problems, problems == 1 ? "" : "s", scripts, scripts == 1 ? "" : "s");
+            Log<Severity::Error>("[Scripts] {}", message);
             EditorStatusBar::Get().Notify(Severity::Error, message, 5.0f);
             return;
         }
@@ -353,6 +363,7 @@ namespace Surge
         source->CopyTo(next.Raw());
         mRuntimeScene = next;
         mRenderer->GetUIManager().ClearCanvases();
+        Core::GetScriptEngine()->CollectGarbage(); // Like the Player: the old scene's garbage goes now, not during the next one
 
         mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(mRuntimeScene.Raw());
         mViewports.OnSceneContextChanged();
@@ -408,6 +419,10 @@ namespace Surge
 
         if(mActiveScene->GetID() && mAssetManager->IsRegistered(mActiveScene->GetID()))
             mSettings.LastScene = mActiveScene->GetID();
+
+        // Instances older than their prefab (changed outside the Editor, or the scene missed a save) catch up, overrides kept
+        if(!IsEditingPrefab())
+            PrefabEditing::SyncScene(*mActiveScene, AssetID(AssetID::INVALID), nullptr, true);
     }
 
     void Editor::UpdateGameResolution()
@@ -461,6 +476,15 @@ namespace Surge
         if(!entity)
             return;
 
+        // Prefab Mode: only the root's tree is saved, an entity created at the root level goes under it (before the snapshot records its place)
+        Entity rootLevel = GetRootLevelParent();
+        if(rootLevel && entity != rootLevel && !SceneEditUtils::GetParent(entity))
+        {
+            entity.GetScene()->SetParent(entity, rootLevel);
+            if(entity.HasComponent<TransformComponent>())
+                entity.GetComponent<TransformComponent>().MarkDirty();
+        }
+
         if(!IsPlaying())
             mHistory.Push(CreateScope<EntityLifetimeCommand>(std::format("Create '{}'", SceneEditUtils::GetName(entity)), EntityLifetimeCommand::Kind::CREATED, EntityTreeSnapshot::Capture(entity)));
         SelectEntity(entity);
@@ -470,6 +494,26 @@ namespace Surge
     {
         if(!entity)
             return;
+
+        if(entity == GetRootLevelParent())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "The prefab's root can't be deleted in Prefab Mode", 3.0f);
+            return;
+        }
+
+        // A prefab entity of an instance: deleted at the frame end with a "-" override (so the prefab doesn't bring it back), one undo step
+        const PrefabEditing::InstanceInfo prefab = IsPlaying() ? PrefabEditing::InstanceInfo {} : PrefabEditing::Describe(entity);
+        if(prefab.Root && prefab.Asset && !prefab.IsRoot && prefab.Source.IsValid())
+        {
+            Entity selected = GetSelectedEntity();
+            if(selected && (selected == entity || SceneEditUtils::IsDescendantOf(selected, entity)))
+                SelectEntity({});
+            Core::AddFrameEndCallback([entity]() {
+                if(entity)
+                    PrefabEditing::DeleteFromInstance(entity);
+            });
+            return;
+        }
 
         if(!IsPlaying())
             mHistory.Push(CreateScope<EntityLifetimeCommand>(std::format("Delete '{}'", SceneEditUtils::GetName(entity)), EntityLifetimeCommand::Kind::DELETED, EntityTreeSnapshot::Capture(entity)));
@@ -493,6 +537,12 @@ namespace Surge
             if(clone)
                 SelectEntity(clone);
             return clone;
+        }
+
+        if(entity == GetRootLevelParent())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "The prefab's root can't be duplicated: a prefab has one root", 3.0f);
+            return {};
         }
 
         Entity clone = EntityTreeSnapshot::Capture(entity).Instantiate(*mActiveScene.Raw(), SceneEditUtils::GetParent(entity), entity);
@@ -525,7 +575,19 @@ namespace Surge
         if(selected && selected.GetScene() != &scene)
             selected = {};
 
-        Entity clone = mClipboard.Instantiate(scene, selected ? SceneEditUtils::GetParent(selected) : Entity {}, selected);
+        // Next to the selection. Prefab Mode has nothing next to the root: there it goes under the root
+        Entity parent = selected ? SceneEditUtils::GetParent(selected) : Entity {};
+        Entity insertAfter = selected;
+        if(!parent)
+        {
+            if(Entity rootLevel = GetRootLevelParent())
+            {
+                parent = rootLevel;
+                insertAfter = {};
+            }
+        }
+
+        Entity clone = mClipboard.Instantiate(scene, parent, insertAfter);
         mHistory.Push(CreateScope<EntityLifetimeCommand>(std::format("Paste '{}'", SceneEditUtils::GetName(clone)), EntityLifetimeCommand::Kind::CREATED, EntityTreeSnapshot::Capture(clone)));
         SelectEntity(clone);
         RefreshCameraViewports();
@@ -535,6 +597,11 @@ namespace Surge
     {
         if(!entity)
             return;
+
+        // Prefab Mode: unparenting stops at the root
+        Entity rootLevel = GetRootLevelParent();
+        if(!newParent && entity != rootLevel)
+            newParent = rootLevel;
 
         Entity oldParent = SceneEditUtils::GetParent(entity);
         if(oldParent == newParent)
@@ -565,6 +632,14 @@ namespace Surge
         if(!entity || entity == insertAfter)
             return;
 
+        // Prefab Mode: nothing moves next to the root, it goes under it (first child)
+        Entity rootLevel = GetRootLevelParent();
+        if(!newParent && rootLevel && entity != rootLevel)
+        {
+            newParent = rootLevel;
+            insertAfter = {};
+        }
+
         Entity oldParent = SceneEditUtils::GetParent(entity);
         if(oldParent == newParent && SceneEditUtils::GetPreviousSibling(entity) == insertAfter)
             return;
@@ -585,6 +660,12 @@ namespace Surge
 
     void Editor::SaveScene()
     {
+        if(IsEditingPrefab())
+        {
+            SavePrefab();
+            return;
+        }
+
         const AssetID sceneID = mActiveScene->GetID();
         if(!sceneID || !mAssetManager->GetMetadata(sceneID).IsValid())
         {
@@ -622,6 +703,7 @@ namespace Surge
         Core::SetFrameCap(mSettings.FrameCap);
         mPanelManager.GetPanel<ContentBrowserPanel>()->OnProjectSettingsLoaded();
         mPanelManager.GetPanel<ScriptEditorPanel>()->OnProjectSettingsLoaded();
+        RestorePanels(); // After the Script Editor's tabs: a saved panel list wins over "open when it has tabs"
         mViewports.Restore(mSettings.Viewports);
         mGameResolution = { 0.0f, 0.0f }; // Re-applied to the scene's cameras once the viewports have a size
     }
@@ -650,6 +732,7 @@ namespace Surge
             OnRuntimeEnd();
 
         auto leave = [this]() {
+            mPrefabStage = {}; // The scene behind Prefab Mode goes with the project
             SaveSettings(); // With the open script tabs, reopened next time
             mPanelManager.GetPanel<ScriptEditorPanel>()->CloseAll();
             mScriptChecker.Reset();
@@ -676,6 +759,14 @@ namespace Surge
     {
         if(IsPlaying())
             return;
+        if(IsEditingPrefab())
+        {
+            ConfirmDiscardChanges("Leave the prefab", [this]() {
+                LeavePrefabMode();
+                NewScene();
+            });
+            return;
+        }
 
         ConfirmDiscardChanges("Create a new scene", [this]() {
             const char* extension = GetExtensionFromAssetType(AssetType::SCENE);
@@ -697,6 +788,14 @@ namespace Surge
 
     void Editor::OpenScene(AssetID sceneID)
     {
+        if(IsEditingPrefab() && !IsPlaying())
+        {
+            ConfirmDiscardChanges("Leave the prefab", [this, sceneID]() {
+                LeavePrefabMode(); // The scene behind it was saved before: OpenScene asks nothing more
+                OpenScene(sceneID);
+            });
+            return;
+        }
         if(IsPlaying() || !sceneID || sceneID == mActiveScene->GetID())
             return;
 
@@ -717,6 +816,11 @@ namespace Surge
     {
         if(IsPlaying())
             return;
+        if(IsEditingPrefab())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "Close Prefab Mode first: Save As works on scenes");
+            return;
+        }
 
         String path = Path(relativePath).generic_string();
         const char* extension = GetExtensionFromAssetType(AssetType::SCENE);
@@ -744,6 +848,145 @@ namespace Surge
         RefreshCameraViewports();
         mPanelManager.GetPanel<ContentBrowserPanel>()->RequestRefresh();
         Log<Severity::Info>("[Editor] Saved scene as: {}", path);
+    }
+
+    //////////////////////////////////////////////////////////////////////////
+    // Prefab Mode
+    //////////////////////////////////////////////////////////////////////////
+
+    void Editor::OpenPrefab(AssetID prefabID)
+    {
+        if(IsPlaying())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "BRO STOP PLAYING to Open a Prefab!", 4.0f);
+            return;
+        }
+        if(!PrefabEditing::GetPrefab(prefabID))
+        {
+            EditorStatusBar::Get().Notify(Severity::Error, "The prefab could not be loaded, see the Console");
+            return;
+        }
+
+        if(IsEditingPrefab())
+        {
+            if(prefabID != mPrefabStage.Prefab)
+            {
+                ConfirmDiscardChanges("Open another prefab", [this, prefabID]() {
+                    LeavePrefabMode();
+                    EnterPrefabMode(prefabID);
+                });
+            }
+            return;
+        }
+
+        // The scene stays in memory behind Prefab Mode, but its undo history doesn't: it is saved first
+        if(mHistory.IsDirty())
+        {
+            EditorUI::ShowConfirmationBox("Unsaved Changes", "The scene has unsaved changes.\nSave it and open the prefab?", [this, prefabID]() {
+                SaveScene();
+                EnterPrefabMode(prefabID);
+            });
+            return;
+        }
+        EnterPrefabMode(prefabID);
+    }
+
+    void Editor::EnterPrefabMode(AssetID prefabID)
+    {
+        Ref<Prefab> prefab = PrefabEditing::GetPrefab(prefabID);
+        if(!prefab || IsPlaying())
+            return;
+
+        mHistory.FlushTracked();
+        SelectEntity({});
+
+        Ref<Scene> working = Scene::Create(prefab->GetTemplate().GetName(), Core::GetSceneContext(), false);
+        prefab->GetTemplate().CopyTo(working.Raw());
+
+        // Something to see it with
+        Vector<UUID> preview;
+        {
+            Entity light;
+            working->CreateEntity(light, "_Prefab_Preview_Light_69");
+            LightComponent& lightComponent = light.AddComponent<LightComponent>();
+            lightComponent.Type = LightType::DIRECTIONAL;
+            lightComponent.Intensity = 4.0f;
+            TransformComponent& transform = light.GetComponent<TransformComponent>();
+            transform.Rotation = glm::vec3(50.0f, -30.0f, 0.0f);
+            transform.MarkDirty();
+            preview.push_back(SceneEditUtils::GetUUID(light));
+
+            Entity environment;
+            working->CreateEntity(environment, "_Prefab_Preview_Environment_67");
+            environment.AddComponent<EnvironmentComponent>();
+            preview.push_back(SceneEditUtils::GetUUID(environment));
+        }
+
+        mPrefabStage.Prefab = prefabID;
+        mPrefabStage.ReturnScene = mActiveScene;
+        mPrefabStage.Root = prefab->GetRootID();
+        mPrefabStage.PreviewEntities = std::move(preview);
+        LoadScene(std::move(working));
+        RefreshCameraViewports();
+
+        Entity root = mActiveScene->FindEntityByUUID(prefab->GetRootID());
+        SelectEntity(root);
+        if(root)
+            FocusEntity(root);
+
+        EditorStatusBar::Get().Notify(Severity::Info, std::format("Editing prefab {}", Filesystem::GetFilenameWithExt(mAssetManager->GetMetadata(prefabID).RelativePath)), 6.0f);
+    }
+
+    void Editor::ClosePrefab()
+    {
+        if(!IsEditingPrefab())
+            return;
+        ConfirmDiscardChanges("Leave the prefab", [this]() { LeavePrefabMode(); });
+    }
+
+    void Editor::LeavePrefabMode()
+    {
+        if(!IsEditingPrefab())
+            return;
+
+        Ref<Scene> back = std::move(mPrefabStage.ReturnScene);
+        mPrefabStage = {};
+        SelectEntity({});
+        if(!back)
+        {
+            LoadStartupScene();
+            return;
+        }
+
+        LoadScene(std::move(back)); // Catches up with the prefab's changes (already saved into it when the prefab was saved)
+        RefreshCameraViewports();
+    }
+
+    void Editor::SavePrefab()
+    {
+        if(!IsEditingPrefab())
+            return;
+
+        mHistory.FlushTracked();
+        if(PrefabEditing::SaveFromWorkingScene(mPrefabStage.Prefab, *mActiveScene, mPrefabStage.PreviewEntities))
+        {
+            mHistory.MarkSaved();
+            const String name = Filesystem::GetFilenameWithExt(mAssetManager->GetMetadata(mPrefabStage.Prefab).RelativePath);
+            Log<Severity::Info>("[Editor] Saved prefab: {}", name);
+            EditorStatusBar::Get().Notify(Severity::Info, std::format("Saved {}", name), 3.0f);
+        }
+    }
+
+    bool Editor::IsPrefabPreviewEntity(UUID id) const
+    {
+        return std::find(mPrefabStage.PreviewEntities.begin(), mPrefabStage.PreviewEntities.end(), id) != mPrefabStage.PreviewEntities.end();
+    }
+
+    Entity Editor::GetRootLevelParent()
+    {
+        if(!IsEditingPrefab() || IsPlaying())
+            return {};
+        return mActiveScene->FindEntityByUUID(mPrefabStage.Root);
     }
 
     void Editor::SaveProject()
@@ -781,13 +1024,68 @@ namespace Surge
             sceneView->GetCamera().Focus(entity.GetComponent<TransformComponent>().GetTransform()[3]);
     }
 
+    void Editor::ApplyDefaultPanelVisibility()
+    {
+        for(auto& [code, panel] : mPanelManager.GetAllPanels())
+        {
+            switch(code)
+            {
+                case PanelCode::ScriptEditor:
+                    break;
+                case PanelCode::Export:
+                case PanelCode::History:
+                case PanelCode::ContentBrowser:
+                case PanelCode::ProjectSettings: // FILE > Project Settings...
+                case PanelCode::AssetRegistry:
+                case PanelCode::Console:
+                case PanelCode::UIEditor:
+                case PanelCode::ParticleEditor:
+                    panel.Show = false;
+                    break;
+                default:
+                    panel.Show = true;
+                    break;
+            }
+        }
+    }
+
+    void Editor::RestorePanels()
+    {
+        if(!mSettings.HasOpenPanels)
+            ApplyDefaultPanelVisibility();
+        else
+        {
+            const Vector<String>& open = mSettings.OpenPanels;
+            for(auto& [code, panel] : mPanelManager.GetAllPanels())
+                panel.Show = std::find(open.begin(), open.end(), PanelCodeToString(code)) != open.end();
+        }
+        mPanelShowMask = GetPanelShowMask();
+    }
+
+    Uint Editor::GetPanelShowMask()
+    {
+        Uint mask = 0;
+        for(const auto& [code, panel] : mPanelManager.GetAllPanels())
+            if(panel.Show)
+                mask |= 1u << static_cast<Uint>(code);
+        return mask;
+    }
+
     void Editor::SaveSettings()
     {
         mViewports.Capture(mSettings.Viewports);
+
+        // Sorted: the panel map has no stable order, an unchanged set must give the same file (written only when it differs)
+        mSettings.OpenPanels.clear();
+        for(const auto& [code, panel] : mPanelManager.GetAllPanels())
+            if(panel.Show)
+                mSettings.OpenPanels.emplace_back(PanelCodeToString(code));
+        std::sort(mSettings.OpenPanels.begin(), mSettings.OpenPanels.end());
+        mSettings.HasOpenPanels = true;
         mSettingsStore.Save(mSettings);
     }
 
-    // Hierarchy/Physics left, Scene/Game views center, Inspector right, Content Browser/Console bottom
+    // Hierarchy/Project Settings left, Scene/Game views center, Inspector/Diagnostics right, Content Browser/Console bottom
     static void BuildDefaultLayout(ImGuiID dockspaceID, ImVec2 size, ViewportManager& viewports)
     {
         ImGui::DockBuilderRemoveNode(dockspaceID);
@@ -803,7 +1101,7 @@ namespace Surge
         ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::SceneHierarchy), left);
         ImGui::DockBuilderDockWindow("Editor Settings", leftBottom);
         ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::History), leftBottom);
-        ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::Physics), leftBottom);
+        ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::ProjectSettings), leftBottom);
 
         viewports.DockWindows(center);
         ImGui::DockBuilderDockWindow("Export Project", center);
@@ -817,7 +1115,7 @@ namespace Surge
         ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::Inspector), right);
         ImGui::DockBuilderDockWindow("Material Editor", right);
         ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::UIEditor), right);
-        ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::Renderer), right);
+        ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::Diagnostics), right);
 
         ImGui::DockBuilderFinish(dockspaceID);
     }
@@ -867,7 +1165,7 @@ namespace Surge
         }
 
         // History is dirty, show a confirmation dialog before discarding changes
-        const String message = std::format("The scene has unsaved changes, they will be lost.\n{} without saving?", action);
+        const String message = std::format("The {} has unsaved changes, they will be lost.\n{} without saving?", IsEditingPrefab() ? "prefab" : "scene", action);
         EditorUI::ShowConfirmationBox("Unsaved Changes", message, std::move(onConfirm));
     }
 

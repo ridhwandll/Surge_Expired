@@ -8,7 +8,7 @@
 namespace Surge
 {
     // Draws a RenderGraph (execution groups, passes, barriers and the images between them) with a pass inspector (reads/writes + previews)
-    // Hosted by the Renderer panel's "Graph" tab
+    // Hosted by the Diagnostics panel's Rendering > Graph tab
     class RenderGraphVisualizer
     {
     public:

@@ -1,8 +1,8 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
-#include "Panels/RendererPanel.hpp"
+// DiagnosticsPanel's Rendering tab: GPU scope timings, the render graph visualizer, per pass stats and the RHI metrics
+#include "Panels/DiagnosticsPanel.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/Time/Clock.hpp"
-#include "Surge/Core/Diagnostics/Diagnostics.hpp"
 #include "Surge/Graphics/RHI/RHI.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Utility/EditorUI.hpp"
@@ -18,108 +18,92 @@ namespace Surge
 {
     namespace
     {
-        constexpr std::array<float, 4> BUDGET_RATES = { 30.0f, 60.0f, 90.0f, 120.0f };
-        constexpr std::array<const char*, 4> BUDGET_NAMES = { "30 Hz", "60 Hz", "90 Hz", "120 Hz" };
-
         namespace Colors = EditorUI::Colors;
         using EditorUI::ToU32;
         using EditorUI::WithAlpha;
         constexpr ImU32 GPU_PLOT_COLOR = ToU32(Colors::Blue);
 
-        // Fixed per group, so a group keeps its color in every view and every session
-        ImU32 GroupColor(const String& name)
-        {
-            struct GroupColorEntry
-            {
-                const char* Name;
-                ImU32 Color;
-            };
-            static constexpr std::array<GroupColorEntry, 7> GROUP_COLORS = { {
-                { "Shadow", ToU32(Colors::PassGroup::Shadow) },
-                { "MainScene", ToU32(Colors::PassGroup::MainScene) },
-                { "AmbientOcclusion", ToU32(Colors::PassGroup::AmbientOcclusion) },
-                { "Bloom", ToU32(Colors::PassGroup::Bloom) },
-                { "PostProcess", ToU32(Colors::PassGroup::PostProcess) },
-                { "UIOverlay", ToU32(Colors::PassGroup::UIOverlay) },
-                { "Swapchain", ToU32(Colors::PassGroup::Swapchain) },
-            } };
-            for(const GroupColorEntry& entry : GROUP_COLORS)
-                if(name == entry.Name)
-                    return entry.Color;
-
-            // Unknown group: FNV-1a hashed hue
-            uint32_t hash = 2166136261u;
-            for(char c : name)
-                hash = (hash ^ static_cast<uint8_t>(c)) * 16777619u;
-            return ImColor::HSV(static_cast<float>(hash % 360u) / 360.0f, 0.5f, 0.9f);
-        }
-
         // Called for every scope in pre-order: groups get their color, passes inherit their group's, graphs (depth 0) have none
         ImU32 ScopeColor(const DiagnosticsScope& scope, ImU32& groupColor)
         {
             if(scope.Depth == 1)
-                groupColor = GroupColor(scope.Name);
+                groupColor = DiagnosticsPanel::GroupColor(scope.Name);
             return scope.Depth == 0 ? 0 : groupColor;
         }
 
-        // Green under 80% of the budget, amber up to it, red past it
-        ImU32 BudgetColor(float milliseconds, float budget)
+        String FormatCount(uint64_t value)
         {
-            if(milliseconds <= budget * 0.8f)
-                return ImGui::GetColorU32(Colors::Success);
-            return ImGui::GetColorU32(milliseconds <= budget ? Colors::Warning : Colors::Error);
+            if(value >= 1000000)
+                return std::format("{:.2f} M", static_cast<double>(value) / 1000000.0);
+            if(value >= 10000)
+                return std::format("{:.1f} k", static_cast<double>(value) / 1000.0);
+            return std::format("{}", value);
         }
     } // namespace
 
-    void RendererPanel::Init(void*)
+    ImU32 DiagnosticsPanel::GroupColor(const String& name)
     {
-        mCode = GetStaticCode();
+        struct GroupColorEntry
+        {
+            const char* Name;
+            ImU32 Color;
+        };
+        static constexpr std::array<GroupColorEntry, 7> GROUP_COLORS = { {
+            { "Shadow", ToU32(Colors::PassGroup::Shadow) },
+            { "MainScene", ToU32(Colors::PassGroup::MainScene) },
+            { "AmbientOcclusion", ToU32(Colors::PassGroup::AmbientOcclusion) },
+            { "Bloom", ToU32(Colors::PassGroup::Bloom) },
+            { "PostProcess", ToU32(Colors::PassGroup::PostProcess) },
+            { "UIOverlay", ToU32(Colors::PassGroup::UIOverlay) },
+            { "Swapchain", ToU32(Colors::PassGroup::Swapchain) },
+        } };
+        for(const GroupColorEntry& entry : GROUP_COLORS)
+            if(name == entry.Name)
+                return entry.Color;
+
+        // Unknown group: FNV-1a hashed hue
+        uint32_t hash = 2166136261u;
+        for(char c : name)
+            hash = (hash ^ static_cast<uint8_t>(c)) * 16777619u;
+        return ImColor::HSV(static_cast<float>(hash % 360u) / 360.0f, 0.5f, 0.9f);
     }
 
-    void RendererPanel::Render(bool* show)
+    void DiagnosticsPanel::DrawRendering()
     {
-        if(!*show)
+        if(!ImGui::BeginTabBar("##RenderingTabs"))
             return;
 
-        ImGui::SetNextWindowSize(ImVec2(420.0f, 640.0f), ImGuiCond_FirstUseEver);
-        if(ImGui::Begin(PanelCodeToString(mCode), show))
+        if(ImGui::BeginTabItem("Performance"))
         {
-            if(ImGui::BeginTabBar("##RendererTabs", ImGuiTabBarFlags_DrawSelectedOverline))
-            {
-                if(ImGui::BeginTabItem("RHI"))
-                {
-                    if(ImGui::BeginChild("##RHI"))
-                        Core::GetRenderer()->GetRHI()->ShowMetricsWindow(Core::GetClock().GetMilliseconds());
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-
-                if(ImGui::BeginTabItem("Graph"))
-                {
-                    mTarget.DrawSelector(std::min(ImGui::GetContentRegionAvail().x, 240.0f)); // Before Resolve(): a new pick applies this frame
-                    mVisualizer.Draw(*mTarget.Resolve(), mTarget);
-                    ImGui::EndTabItem();
-                }
-
-                if(ImGui::BeginTabItem("Stats"))
-                {
-                    mTarget.DrawSelector(std::min(ImGui::GetContentRegionAvail().x, 240.0f));
-                    DrawStats(*mTarget.Resolve());
-                    ImGui::EndTabItem();
-                }
-
-                if(ImGui::BeginTabItem("Performance"))
-                {
-                    DrawPerformance();
-                    ImGui::EndTabItem();
-                }
-                ImGui::EndTabBar();
-            }
+            DrawRenderingPerformance();
+            ImGui::EndTabItem();
         }
-        ImGui::End();
+
+        if(ImGui::BeginTabItem("Graph"))
+        {
+            mTarget.DrawSelector(std::min(ImGui::GetContentRegionAvail().x, 240.0f)); // Before Resolve(): a new pick applies this frame
+            mVisualizer.Draw(*mTarget.Resolve(), mTarget);
+            ImGui::EndTabItem();
+        }
+
+        if(ImGui::BeginTabItem("Stats"))
+        {
+            mTarget.DrawSelector(std::min(ImGui::GetContentRegionAvail().x, 240.0f));
+            DrawRenderingStats(*mTarget.Resolve());
+            ImGui::EndTabItem();
+        }
+
+        if(ImGui::BeginTabItem("RHI"))
+        {
+            if(ImGui::BeginChild("##RHI"))
+                Core::GetRenderer()->GetRHI()->ShowMetricsWindow(Core::GetClock().GetMilliseconds());
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
 
-    void RendererPanel::DrawStats(RenderGraph& graph)
+    void DiagnosticsPanel::DrawRenderingStats(RenderGraph& graph)
     {
         if(mTarget.IsMainGraph() && !graph.IsSceneEnabled())
             ImGui::TextColored(Colors::Warning, "The main graph only presents ImGui in the Editor, pick a viewport.");
@@ -139,45 +123,38 @@ namespace Surge
         ImGui::EndChild();
     }
 
-    void RendererPanel::DrawPerformance()
+    void DiagnosticsPanel::DrawRenderingPerformance()
     {
+        const FrameTimings& timings = Timings();
+        const FrameCounters& counters = Counters();
+
+        // What the frame drew: valid with or without GPU timing
+        EditorUI::SeparatorTitle("FRAME");
+        const std::array<EditorUI::StatRow, 10> rows = { {
+            { "Draw calls", std::format("{}", counters.DrawCalls) },
+            { "Triangles", FormatCount(counters.Triangles) },
+            { "Meshes", std::format("{}", counters.Meshes) },
+            { "Lights", std::format("{} / {}", counters.Lights, counters.MaxLights) },
+            { "Sprites", std::format("{}", counters.Sprites) },
+            { "Texts", std::format("{}", counters.Texts) },
+            { "UI items", std::format("{}", counters.UIItems) },
+            { "Particles", std::format("{} / {}", FormatCount(counters.Particles), FormatCount(counters.MaxParticles)) },
+            { "Animators", std::format("{}", counters.Animators) },
+            { "Render CPU", std::format("{:.2f} ms  peak {:.2f}", timings.RenderMs, timings.RenderMaxMs) },
+        } };
+        EditorUI::StatGrid("##RenderCounters", rows);
+
+        EditorUI::SeparatorTitle("GPU", 4.0f);
         Diagnostics* diagnostics = Core::GetDiagnostics();
         if(!diagnostics->SupportsGPUTiming())
         {
             ImGui::TextDisabled(RHISettings::GPU_TIMING ? "This GPU's queue has no timestamp support." : "GPU timing is compiled out (RHISettings::GPU_TIMING).");
             return;
         }
-
-        const ImGuiStyle& style = ImGui::GetStyle();
-        bool enabled = diagnostics->IsGPUTimingEnabled();
-        if(ImGui::Checkbox("GPU Timing", &enabled))
-            diagnostics->SetGPUTimingEnabled(enabled);
-        EditorUI::ItemTooltip("Timestamp queries around every render graph group and pass, results arrive 2 frames late");
-
-        // Frame budget everything is colored against, right aligned next to the switch
-        const float comboWidth = ImGui::CalcTextSize("120 Hz").x + ImGui::GetFrameHeight() + style.FramePadding.x * 2.0f;
-        const float labelWidth = ImGui::CalcTextSize("Target").x + style.ItemInnerSpacing.x;
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(ImGui::GetContentRegionAvail().x - comboWidth - labelWidth, 0.0f));
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("Target");
-        ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
-        ImGui::SetNextItemWidth(comboWidth);
-        if(ImGui::BeginCombo("##Budget", BUDGET_NAMES[mBudgetIndex]))
-        {
-            for(Uint i = 0; i < BUDGET_RATES.size(); i++)
-                if(ImGui::Selectable(BUDGET_NAMES[i], i == mBudgetIndex))
-                    mBudgetIndex = i;
-            ImGui::EndCombo();
-        }
-        EditorUI::ItemTooltip("Frame budget the timings are judged against: green under 80%, amber up to it, red past it");
-        const float budget = 1000.0f / BUDGET_RATES[mBudgetIndex];
-
-        const FrameTimings& timings = diagnostics->GetTimings();
-        if(!enabled || !timings.GPUTiming)
+        if(!diagnostics->IsGPUTimingEnabled() || !timings.GPUTiming)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("%s", enabled ? "Waiting for the first results..." : "Off: no queries are written or read back.");
+            ImGui::TextWrapped("%s", diagnostics->IsGPUTimingEnabled() ? "Waiting for the first results..." : "GPU Timing is off: no queries are written or read back.");
             ImGui::PopStyleColor();
             return;
         }
@@ -187,18 +164,27 @@ namespace Surge
         if(timings.GPUOverflowed)
             ImGui::TextColored(Colors::Warning, "More scopes than the query pool holds, the last ones were dropped.");
 
+        DrawTimingSummary();
         ImGui::Spacing();
-        DrawTimingSummary(timings, budget);
+
+        const FrameHistory& history = History();
+        const std::array<EditorUI::GraphSeries, 3> series = { {
+            { "GPU", history.GPUWorkMs.data(), GPU_PLOT_COLOR, 1.5f, true },
+            { "CPU", history.CPUWorkMs.data(), ToU32(WithAlpha(Colors::Tone80, 0.78f)), 1.0f, false },
+            { "Frame", history.FrameMs.data(), ToU32(WithAlpha(Colors::Tone80, 0.31f)), 1.0f, false },
+        } };
+        EditorUI::HistoryGraph("##TimingHistory", series, { FrameHistory::SIZE, history.Offset, history.Count }, GetBudget(), 96.0f, "ms");
         ImGui::Spacing();
-        DrawTimingHistory(diagnostics->GetHistory(), budget);
+        DrawTimingBreakdown();
         ImGui::Spacing();
-        DrawTimingBreakdown(timings);
-        ImGui::Spacing();
-        DrawTimingTable(timings);
+        DrawTimingTable();
     }
 
-    void RendererPanel::DrawTimingSummary(const FrameTimings& timings, float budget)
+    void DiagnosticsPanel::DrawTimingSummary()
     {
+        const FrameTimings& timings = Timings();
+        const float budget = GetBudget();
+
         // The most expensive scope without children (a pass, or a group when its passes aren't timed)
         const Vector<DiagnosticsScope>& scopes = timings.Scopes;
         const DiagnosticsScope* hottest = nullptr;
@@ -221,18 +207,9 @@ namespace Surge
             }
         }
 
-        struct Card
-        {
-            const char* Label;
-            String Value;
-            String Detail;
-            String Tooltip;
-            ImU32 Accent;
-            float Fill; // Bottom bar, negative for none
-        };
         const float totalWork = std::max(timings.GPUWorkMs, 0.0001f);
         const float budgetUse = timings.GPUWorkMs / budget;
-        const std::array<Card, 3> cards = { {
+        const std::array<EditorUI::StatCard, 3> cards = { {
             { "GPU", std::format("{:.2f} ms", timings.GPUWorkMs), std::format("{:.0f}% of {:.1f} ms  peak {:.2f}", budgetUse * 100.0f, budget, timings.GPUWorkMaxMs),
               std::format("Every timed scope (views + main graph), averaged over {:.1f} s\nWaiting for the display (vsync, not work): {:.2f} ms\nWhole command buffer: {:.2f} ms", Diagnostics::WINDOW, timings.GPUDisplayWaitMs, timings.GPUCommandBufferMs),
               BudgetColor(timings.GPUWorkMs, budget), budgetUse },
@@ -243,142 +220,12 @@ namespace Surge
               hottest ? std::format("{:.2f} ms  {:.0f}%  {}", hottest->AverageMs, hottest->AverageMs / totalWork * 100.0f, hottestGraph ? hottestGraph->Name : String()) : String(),
               String("The most expensive scope without children, share of the GPU work"), hottestColor != 0 ? hottestColor : GPU_PLOT_COLOR, -1.0f },
         } };
-
-        const ImGuiStyle& style = ImGui::GetStyle();
-        ImFont* boldFont = EditorUI::BoldFont();
-        const float valueSize = ImGui::GetFontSize() * 1.6f;
-        const float lineHeight = ImGui::GetTextLineHeight();
-        const ImVec2 padding = ImVec2(10.0f, 6.0f);
-        constexpr float barHeight = 3.0f;
-        const float barY = padding.y + lineHeight * 2.0f + valueSize + 4.0f;
-        const float height = barY + barHeight + padding.y;
-        const float width = std::max((ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 2.0f) / 3.0f, 1.0f);
-        const ImVec2 origin = ImGui::GetCursorScreenPos();
-
-        ImDrawList* drawList = ImGui::GetWindowDrawList();
-        const ImU32 background = ImGui::GetColorU32(ImGuiCol_FrameBg);
-        const ImU32 labelColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-        const ImU32 valueColor = ImGui::GetColorU32(ImGuiCol_Text);
-
-        for(size_t i = 0; i < cards.size(); i++)
-        {
-            const Card& card = cards[i];
-            const ImVec2 min = ImVec2(origin.x + (width + style.ItemSpacing.x) * static_cast<float>(i), origin.y);
-            const ImVec2 max = ImVec2(min.x + width, min.y + height);
-            drawList->AddRectFilled(min, max, background, style.FrameRounding);
-            drawList->AddRectFilled(min, ImVec2(min.x + 3.0f, max.y), card.Accent, style.FrameRounding, ImDrawFlags_RoundCornersLeft);
-
-            drawList->PushClipRect(min, max, true);
-            const float x = min.x + padding.x;
-            drawList->AddText(ImVec2(x, min.y + padding.y), labelColor, card.Label);
-            drawList->AddText(boldFont, valueSize, ImVec2(x, min.y + padding.y + lineHeight), valueColor, card.Value.c_str());
-            drawList->AddText(ImVec2(x, min.y + padding.y + lineHeight + valueSize), labelColor, card.Detail.c_str());
-            if(card.Fill >= 0.0f)
-            {
-                const float barWidth = max.x - padding.x - x;
-                drawList->AddRectFilled(ImVec2(x, min.y + barY), ImVec2(x + barWidth, min.y + barY + barHeight), WithAlpha(labelColor, 0.3f), barHeight);
-                drawList->AddRectFilled(ImVec2(x, min.y + barY), ImVec2(x + barWidth * std::min(card.Fill, 1.0f), min.y + barY + barHeight), card.Accent, barHeight);
-            }
-            drawList->PopClipRect();
-
-            ImGui::SetCursorScreenPos(min);
-            ImGui::PushID(static_cast<int>(i));
-            ImGui::InvisibleButton("##Card", ImVec2(width, height));
-            ImGui::PopID();
-            ImGui::SetItemTooltip("%s", card.Tooltip.c_str());
-        }
-        ImGui::SetCursorScreenPos(origin);
-        ImGui::Dummy(ImVec2(width * 3.0f + style.ItemSpacing.x * 2.0f, height));
+        EditorUI::StatCards("##TimingCards", cards, 130.0f);
     }
 
-    void RendererPanel::DrawTimingHistory(const FrameHistory& history, float budget)
+    void DiagnosticsPanel::DrawTimingBreakdown()
     {
-        const ImVec2 size = ImVec2(std::max(ImGui::GetContentRegionAvail().x, 1.0f), 96.0f);
-        const ImVec2 min = ImGui::GetCursorScreenPos();
-        const ImVec2 max = ImVec2(min.x + size.x, min.y + size.y);
-        ImGui::InvisibleButton("##TimingHistory", size);
-        const bool hovered = ImGui::IsItemHovered();
-
-        ImDrawList* drawList = ImGui::GetWindowDrawList();
-        drawList->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), ImGui::GetStyle().FrameRounding);
-        drawList->PushClipRect(min, max, true);
-
-        // Newest sample on the right, the scale always keeps the budget line in view
-        const Uint count = history.Count;
-        const auto sample = [&history](const std::array<float, FrameHistory::SIZE>& values, Uint i) { return history.Sample(values, i); };
-        float peak = 0.0f;
-        for(Uint i = 0; i < count; i++)
-            peak = std::max({ peak, history.GPUWorkMs[i], history.CPUWorkMs[i], history.FrameMs[i] });
-        const float scaleMax = std::max(budget * 1.25f, peak * 1.1f);
-        const float step = size.x / static_cast<float>(FrameHistory::SIZE - 1);
-        const auto toX = [&](Uint i) { return max.x - static_cast<float>(count - 1 - i) * step; };
-        const auto toY = [&](float milliseconds) { return max.y - std::min(milliseconds / scaleMax, 1.0f) * (size.y - 2.0f); };
-
-        const float budgetY = toY(budget);
-        const ImU32 budgetColor = WithAlpha(ImGui::GetColorU32(Colors::Error), 0.7f);
-        drawList->AddLine(ImVec2(min.x, budgetY), ImVec2(max.x, budgetY), budgetColor, 1.0f);
-
-        if(count > 1)
-        {
-            // GPU work as a filled area (no AA, adjacent quads would show seams) + outline, frame time and CPU work as lines on top
-            const ImDrawListFlags drawListFlags = drawList->Flags;
-            drawList->Flags &= ~ImDrawListFlags_AntiAliasedFill;
-            const ImU32 gpuFill = WithAlpha(GPU_PLOT_COLOR, 0.25f);
-            for(Uint i = 1; i < count; i++)
-            {
-                const float x0 = toX(i - 1);
-                const float x1 = toX(i);
-                drawList->AddQuadFilled(ImVec2(x0, max.y), ImVec2(x0, toY(sample(history.GPUWorkMs, i - 1))), ImVec2(x1, toY(sample(history.GPUWorkMs, i))), ImVec2(x1, max.y), gpuFill);
-            }
-            drawList->Flags = drawListFlags;
-
-            std::array<ImVec2, FrameHistory::SIZE> points;
-            const auto plot = [&](const std::array<float, FrameHistory::SIZE>& values, ImU32 color, float thickness) {
-                for(Uint i = 0; i < count; i++)
-                    points[i] = ImVec2(toX(i), toY(sample(values, i)));
-                drawList->AddPolyline(points.data(), static_cast<int>(count), color, ImDrawFlags_None, thickness);
-            };
-            plot(history.GPUWorkMs, GPU_PLOT_COLOR, 1.5f);
-            plot(history.FrameMs, ToU32(WithAlpha(Colors::Tone80, 0.31f)), 1.0f);
-            plot(history.CPUWorkMs, ToU32(WithAlpha(Colors::Tone80, 0.78f)), 1.0f);
-        }
-
-        // Legend (top left) and budget label (right, under its line)
-        const float lineHeight = ImGui::GetTextLineHeight();
-        const float swatch = std::floor(lineHeight * 0.5f);
-        const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
-        float legendX = min.x + 6.0f;
-        const float legendY = min.y + 4.0f;
-        for(const auto& [color, label] : { std::pair { GPU_PLOT_COLOR, "GPU" }, std::pair { ToU32(WithAlpha(Colors::Tone80, 0.78f)), "CPU" }, std::pair { ToU32(WithAlpha(Colors::Tone80, 0.31f)), "Frame" } })
-        {
-            const float swatchY = legendY + (lineHeight - swatch) * 0.5f;
-            drawList->AddRectFilled(ImVec2(legendX, swatchY), ImVec2(legendX + swatch, swatchY + swatch), color, 2.0f);
-            legendX += swatch + 4.0f;
-            drawList->AddText(ImVec2(legendX, legendY), textColor, label);
-            legendX += ImGui::CalcTextSize(label).x + 10.0f;
-        }
-        char budgetLabel[32];
-        std::snprintf(budgetLabel, sizeof(budgetLabel), "%.1f ms", budget);
-        drawList->AddText(ImVec2(max.x - ImGui::CalcTextSize(budgetLabel).x - 6.0f, budgetY + 2.0f), budgetColor, budgetLabel);
-
-        if(hovered && count > 0)
-        {
-            const int fromRight = static_cast<int>(std::round((max.x - ImGui::GetIO().MousePos.x) / step));
-            if(fromRight >= 0 && fromRight < static_cast<int>(count))
-            {
-                const Uint i = count - 1 - static_cast<Uint>(fromRight);
-                const float x = toX(i);
-                drawList->AddLine(ImVec2(x, min.y), ImVec2(x, max.y), WithAlpha(textColor, 0.4f), 1.0f);
-                drawList->AddCircleFilled(ImVec2(x, toY(sample(history.GPUWorkMs, i))), 3.0f, GPU_PLOT_COLOR);
-                ImGui::SetTooltip("%d frames ago\nGPU %.2f ms\nCPU %.2f ms\nFrame %.2f ms", fromRight, sample(history.GPUWorkMs, i),
-                                  sample(history.CPUWorkMs, i), sample(history.FrameMs, i));
-            }
-        }
-        drawList->PopClipRect();
-    }
-
-    void RendererPanel::DrawTimingBreakdown(const FrameTimings& timings)
-    {
+        const FrameTimings& timings = Timings();
         const ImVec2 size = ImVec2(std::max(ImGui::GetContentRegionAvail().x, 1.0f), ImGui::GetFrameHeight());
         const ImVec2 min = ImGui::GetCursorScreenPos();
         const ImVec2 max = ImVec2(min.x + size.x, min.y + size.y);
@@ -444,12 +291,13 @@ namespace Surge
         }
     }
 
-    void RendererPanel::DrawTimingTable(const FrameTimings& timings)
+    void DiagnosticsPanel::DrawTimingTable()
     {
         constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit;
         if(!ImGui::BeginTable("##GPUTimings", 4, tableFlags))
             return;
 
+        const FrameTimings& timings = Timings();
         const float numberWidth = ImGui::CalcTextSize("Avg msex").x;
         const float percentWidth = ImGui::CalcTextSize("100.0%").x;
         ImGui::TableSetupScrollFreeze(0, 1);

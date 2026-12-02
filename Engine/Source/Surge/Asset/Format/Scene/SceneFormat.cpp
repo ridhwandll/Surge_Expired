@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "SceneFormat.hpp"
 #include "Surge/Asset/AssetContext.hpp"
+#include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Scene/SerializableComponents.hpp"
 #include "Surge/ECS/Scene.hpp"
@@ -16,6 +17,20 @@ namespace Surge::SceneBinary
         static constexpr size_t VALUE = sizeof...(Components);
     };
     static_assert(ComponentCount<SERIALIZABLE_COMPONENTS>::VALUE <= 32, "SceneBinary stores one bit per serializable component in a Uint mask");
+
+    // Components stored in the editor section instead of the entities: never in a mask, so the Player never creates them
+    template <typename T>
+    inline constexpr bool IS_EDITOR_ONLY = std::is_same_v<T, PrefabLinkComponent>;
+
+    template <typename... Components>
+    static consteval Uint ComputeEditorOnlyBits()
+    {
+        Uint bits = 0;
+        Uint bit = 0;
+        ((bits |= (IS_EDITOR_ONLY<Components> ? 1u : 0u) << bit++), ...);
+        return bits;
+    }
+    static constexpr Uint EDITOR_ONLY_BITS = ComputeEditorOnlyBits<SERIALIZABLE_COMPONENTS>(); // Their mask bits, always 0 in a file
 
     // Relationship links are entt handles, only resolvable once every entity of the file exists
     struct PendingLinks
@@ -274,6 +289,8 @@ namespace Surge
         }
         SceneBinary::ReadFieldValue(reader, field.Type, field.ElementType, field.Value);
     }
+
+    SURGE_RAPTOR_FIELDS(PrefabOverride, v.Source, v.Path)
 }
 
 namespace Surge::SceneBinary
@@ -285,8 +302,8 @@ namespace Surge::SceneBinary
     template <typename T>
     static void WriteComponent(Rapt0R::Writer& writer, Entity& entity)
     {
-        if(!entity.HasComponent<T>())
-            return;
+        if(IS_EDITOR_ONLY<T> || !entity.HasComponent<T>())
+            return; // Editor-only components go to WriteEditorSection
 
         const T& comp = entity.GetComponent<T>();
         if constexpr(std::is_same_v<T, RelationshipComponent>)
@@ -315,7 +332,7 @@ namespace Surge::SceneBinary
                     writer.Write(entry.Active, entry.ScriptAsset ? entry.ScriptAsset->GetID().Get() : static_cast<uint64_t>(AssetID::INVALID), entry.Fields);
             }
             else if constexpr(std::is_same_v<T, UICanvasComponent>)
-                writer.Write(comp.Fields);
+                writer.Write(comp.Fields); // PrefabInstanceComponent: only its reflected Prefab ID, the rest is in the editor section
         }
     }
 
@@ -365,7 +382,7 @@ namespace Surge::SceneBinary
         Uint mask = 0;
         Uint bit = 0;
         ((mask |= (entity.HasComponent<Components>() ? 1u : 0u) << bit++), ...);
-        return mask;
+        return mask & ~EDITOR_ONLY_BITS;
     }
 
     template <typename... Components>
@@ -382,6 +399,70 @@ namespace Surge::SceneBinary
     }
 
     //////////////////////////////////////////////////////////////////////////
+    // Editor section
+    //////////////////////////////////////////////////////////////////////////
+
+    // Prefab links, then the Editor's part of every instance root (content hash + overrides). Entities are referenced by UUID
+    static void WriteEditorSection(Rapt0R::Writer& writer, Scene* scene)
+    {
+        entt::registry& registry = scene->GetRegistry();
+
+        const auto links = registry.view<PrefabLinkComponent>();
+        writer.Write(static_cast<Uint>(links.size()));
+        for(const auto [entity, link] : links.each())
+            writer.Write(registry.get<IDComponent>(entity).ID, link.Instance, link.Source);
+
+        const auto instances = registry.view<PrefabInstanceComponent>();
+        writer.Write(static_cast<Uint>(instances.size()));
+        for(const auto [entity, instance] : instances.each())
+            writer.Write(registry.get<IDComponent>(entity).ID, instance.ContentHash, instance.Overrides);
+    }
+
+    static void ReadEditorSection(Rapt0R::Reader& reader, entt::registry& registry, const std::unordered_map<uint64_t, entt::entity>& entitiesByID)
+    {
+        auto find = [&entitiesByID](uint64_t id) -> entt::entity {
+            const auto it = entitiesByID.find(id);
+            return it != entitiesByID.end() ? it->second : entt::null;
+        };
+
+        Uint linkCount = 0;
+        if(!reader.Read(linkCount) || !reader.EnsureElements(linkCount, 3 * sizeof(uint64_t)))
+            return;
+        for(Uint i = 0; i < linkCount && !reader.HasError(); i++)
+        {
+            uint64_t id = 0;
+            PrefabLinkComponent link;
+            if(reader.Read(id, link.Instance, link.Source))
+            {
+                if(const entt::entity entity = find(id); entity != entt::null)
+                    registry.emplace_or_replace<PrefabLinkComponent>(entity, link);
+            }
+        }
+
+        Uint instanceCount = 0;
+        if(!reader.Read(instanceCount) || !reader.EnsureElements(instanceCount, 2 * sizeof(uint64_t) + sizeof(Uint)))
+            return;
+        Vector<PrefabOverride> unused; // Data of an entity the file doesn't have (corrupt file): read past it
+        for(Uint i = 0; i < instanceCount && !reader.HasError(); i++)
+        {
+            uint64_t id = 0;
+            uint64_t contentHash = 0;
+            if(!reader.Read(id, contentHash))
+                break;
+
+            const entt::entity entity = find(id);
+            PrefabInstanceComponent* instance = entity != entt::null ? registry.try_get<PrefabInstanceComponent>(entity) : nullptr;
+            if(instance)
+            {
+                instance->ContentHash = contentHash;
+                reader.Read(instance->Overrides);
+            }
+            else
+                reader.Read(unused);
+        }
+    }
+
+    //////////////////////////////////////////////////////////////////////////
     // SceneBinary
     //////////////////////////////////////////////////////////////////////////
 
@@ -393,13 +474,36 @@ namespace Surge::SceneBinary
         Vector<entt::entity> entities;
         scene->GetRegistry().each([&entities](entt::entity e) { entities.push_back(e); });
 
+        // RuntimeSize is only known once the entities are written: a placeholder, patched below (raw little-endian Uint, see Rapt0R)
+        const size_t start = writer.Size();
         writer.Write(GetSchemaHash(), static_cast<Uint>(entities.size()));
+        const size_t runtimeSizeOffset = writer.Size();
+        writer.Write(Uint(0));
+
         for(entt::entity e : entities)
+            WriteEntity(writer, Entity(e, scene));
+
+        if(!writer.HasError())
         {
-            Entity entity(e, scene);
-            writer.Write(BuildMask<SERIALIZABLE_COMPONENTS>(entity));
-            WriteComponents<SERIALIZABLE_COMPONENTS>(writer, entity);
+            const Uint runtimeSize = static_cast<Uint>(writer.Size() - start);
+            std::memcpy(writer.Data() + runtimeSizeOffset, &runtimeSize, sizeof(runtimeSize));
         }
+        WriteEditorSection(writer, scene);
+    }
+
+    bool ReadRuntimeSize(Rapt0R::Reader reader, Uint& outSize)
+    {
+        Uint schemaHash = 0;
+        Uint entityCount = 0;
+        constexpr size_t HEADER_SIZE = 3 * sizeof(Uint); // SchemaHash, EntityCount, RuntimeSize
+        return reader.Read(schemaHash, entityCount, outSize) && schemaHash == GetSchemaHash() && outSize >= HEADER_SIZE &&
+               outSize <= reader.RemainingBytes() + HEADER_SIZE;
+    }
+
+    void WriteEntity(Rapt0R::Writer& writer, Entity entity)
+    {
+        writer.Write(BuildMask<SERIALIZABLE_COMPONENTS>(entity));
+        WriteComponents<SERIALIZABLE_COMPONENTS>(writer, entity);
     }
 
     bool Read(Rapt0R::Reader& reader, Scene* outScene)
@@ -408,7 +512,8 @@ namespace Surge::SceneBinary
 
         Uint schemaHash = 0;
         Uint entityCount = 0;
-        if(!reader.Read(schemaHash, entityCount))
+        Uint runtimeSize = 0; // Only an export reads it (ReadRuntimeSize)
+        if(!reader.Read(schemaHash, entityCount, runtimeSize))
             return false;
         if(schemaHash != GetSchemaHash())
         {
@@ -430,6 +535,11 @@ namespace Surge::SceneBinary
         {
             Uint mask = 0;
             reader.Read(mask);
+            if((mask & EDITOR_ONLY_BITS) != 0)
+            {
+                reader.SetError(Rapt0R::ErrorCode::CORRUPT_DATA); // Never in a mask, WriteEditorSection stores them
+                break;
+            }
 
             Entity entity;
             outScene->CreateEntity(entity, "");
@@ -460,7 +570,15 @@ namespace Surge::SceneBinary
             rel.NextSibling = static_cast<Uint>(GetHandle(pending.NextSibling));
             rel.ChildrenCount = pending.ChildrenCount;
         }
-        return true;
+
+        // The Player stops here and never reads the editor section; an exported file doesn't even have one
+        if(!outScene->GetContext().AssetManager_->IsEditorDataEnabled() || reader.RemainingBytes() == 0)
+            return true;
+
+        ReadEditorSection(reader, registry, entitiesByID);
+        if(reader.HasError())
+            Log<Severity::Warn>("[SceneBinary] '{}': its editor data (prefab links and overrides) is corrupt, re-save the scene", outScene->GetName());
+        return true; // The scene itself is complete
     }
 }
 

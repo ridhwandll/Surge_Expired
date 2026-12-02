@@ -8,6 +8,8 @@
 #include "Shader/ShaderCompiler.hpp"
 #include "Asset/AssetDatabase.hpp"
 #include "Surge/Asset/Format/Registry/RegistryFormat.hpp"
+#include "Surge/Asset/Format/CookedFile.hpp"
+#include "Surge/Asset/Format/Scene/SceneFormat.hpp"
 #include "Surge/Core/Project.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Utility/Filesystem.hpp"
@@ -169,7 +171,7 @@ namespace Surge::ExportUtils
                 outMissing.push_back(meta.RelativePath);
                 continue;
             }
-            job.CookedFiles.push_back({ sidecar, fs::relative(sidecar, assetsDir, ec) });
+            job.CookedFiles.emplace_back(sidecar, fs::relative(sidecar, assetsDir, ec), meta.Type == AssetType::SCENE);
         }
 
         // The cooked registry and project: the Player reads them instead of AssetRegistry.surge and the .surgeproj (main thread, the registry can change)
@@ -213,6 +215,20 @@ namespace Surge::ExportUtils
         return outMissing.empty();
     }
 
+    // A cooked scene cut to its runtime part: the payload's editor section (prefab links and overrides) is Editor only, the build doesn't ship it.
+    // Worker thread: file IO only
+    static bool CopySceneWithoutEditorData(const Path& source, const Path& destination)
+    {
+        CookedFile file;
+        if(CookedFileIO::Read(source, AssetType::SCENE, SceneBinary::VERSION, file) != CookedFileError::NONE)
+            return false;
+
+        Uint runtimeSize = 0;
+        if(!SceneBinary::ReadRuntimeSize(file.GetPayload(), runtimeSize))
+            return false;
+        return CookedFileIO::Write(destination, file.Header, SceneBinary::VERSION, std::span<const Byte>(file.Bytes.data() + sizeof(CookedHeader), runtimeSize));
+    }
+
     bool StageRuntimeContent(ExportSession& session, const Path& root, const ExportJobInfo& job)
     {
         // Cooked project content only: Internal/ (assets, Registry.rREG, Project.rPROJ), nothing else of the project's Assets folder
@@ -226,7 +242,8 @@ namespace Surge::ExportUtils
 
             const Path destination = assetsPath / file.Destination;
             Filesystem::CreateOrEnsureDirectories(destination.parent_path());
-            if(!Filesystem::CopyFile(file.Source, destination))
+            const bool copied = file.StripEditorData ? CopySceneWithoutEditorData(file.Source, destination) : Filesystem::CopyFile(file.Source, destination);
+            if(!copied)
             {
                 session.Error("Could not copy " + file.Source.string() + " to " + destination.string());
                 return false;

@@ -59,7 +59,8 @@ namespace Surge
         void SetCurrentProject(const Project& project, const Path& projectFile); // Also loads the project's editor settings
         const Project& GetCurrentProject() const { return mCurrentProject; }
         const Path& GetProjectFilePath() const { return mProjectFilePath; }
-        PhysicsSettings& GetPhysicsSettings() { return mCurrentProject.Physics; } // Physics panel, applied with Physics::ApplySettings
+        PhysicsSettings& GetPhysicsSettings() { return mCurrentProject.Physics; } // Project Settings panel, applied with Physics::ApplySettings
+        Project& GetCurrentProjectForEdit() { return mCurrentProject; }           // Project Settings panel, SaveProject() after a change
         void SaveProject(); // Writes the .surgeproj
         void LoadStartupScene(); // The scene that was open last time, the project's start scene otherwise
         void CloseProject();     // Back to the Project Browser (asks first when there are unsaved changes)
@@ -70,6 +71,17 @@ namespace Surge
         void SaveSceneAs(const String& relativePath); // Relative to the Assets folder, the editor switches to the new file
         void SetStartScene(AssetID sceneID);          // Writes the project file
         void OpenSaveSceneAsPopup() { mOpenSaveSceneAsPopup = true; }
+
+        // Prefab Mode: the Hierarchy and the Scene views edit one prefab on its own (Ctrl+S saves it and updates its instances), the scene
+        // comes back when it closes. Opening it asks to save the scene first
+        void OpenPrefab(AssetID prefabID);
+        void ClosePrefab(); // Asks first when the prefab has unsaved changes
+        void SavePrefab();
+        bool IsEditingPrefab() const { return mPrefabStage.Prefab.IsValid(); }
+        AssetID GetEditedPrefab() const { return mPrefabStage.Prefab; }
+        bool IsPrefabPreviewEntity(UUID id) const; // The light/environment Prefab Mode shows the prefab with: hidden, never saved
+        size_t GetPrefabPreviewEntityCount() const { return mPrefabStage.PreviewEntities.size(); }
+        Entity GetRootLevelParent();               // Where entities headed for the root level go: the prefab's root in Prefab Mode (it stays the only root), none otherwise
         void OpenShortcutsWindow() { mShowShortcutsWindow = true; }
 
         EditorSettings& GetSettings() { return mSettings; }
@@ -120,8 +132,14 @@ namespace Surge
         void SelectEntityByUUID(UUID id);
         void QueueHistoryStep(std::function<bool(EditorHistory&, UUID&)> step); // Runs at the frame end, then restores the selection
         void RefreshCameraViewports();
+        void ApplyDefaultPanelVisibility(); // Every panel open except the ones listed inside, the Script Editor untouched (it follows its tabs)
+        void RestorePanels();               // From mSettings.OpenPanels, the defaults without a saved list
+        Uint GetPanelShowMask();            // Bit per PanelCode of the open panels
+        void EnterPrefabMode(AssetID prefabID);
+        void LeavePrefabMode();
     private:
         bool mShowTitlebar = true;
+        Uint mPanelShowMask = 0; // Open panels at the last save: a panel opened or closed saves the settings
         bool mShowShortcutsWindow = false;
         bool mResetLayoutRequested = false;
         bool mOpenSaveSceneAsPopup = false;
@@ -146,6 +164,15 @@ namespace Surge
         SceneGizmos mGizmos;
         ScriptChecker mScriptChecker;
         std::function<void(Scene&)> mSceneRenderHook; // View cameras + editor-only debug geometry, runs inside the scene's rendering
+
+        struct PrefabStage
+        {
+            AssetID Prefab = AssetID(AssetID::INVALID); // Valid while Prefab Mode is open
+            Ref<Scene> ReturnScene;                     // The scene behind it (saved before entering)
+            UUID Root = UUID(UUID::INVALID);            // The prefab's root entity in the working scene
+            Vector<UUID> PreviewEntities;
+        };
+        PrefabStage mPrefabStage;
 
         Ref<Scene> mRetiredScene;          // The scene LoadScene() replaced, kept alive until the next OnUpdate()
         Vector<AssetID> mScenesToUnload;   // Scenes whose unsaved edits were discarded, dropped from the asset cache next OnUpdate()

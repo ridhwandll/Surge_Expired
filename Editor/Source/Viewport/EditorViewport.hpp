@@ -51,6 +51,8 @@ namespace Surge
         virtual void ComputeImageRect(const ImVec2& available, ImVec2& outOffset, ImVec2& outSize);
         virtual bool WantsRender() const { return true; }
         virtual void OnViewportGUI(const ImVec2& imageMin, const ImVec2& imageSize) = 0; // Overlays and interaction on top of the image
+        // Where a dropped prefab lands, false: at its own position
+        virtual bool GetDropPosition([[maybe_unused]] const ImVec2& imageMin, [[maybe_unused]] const ImVec2& imageSize, [[maybe_unused]] glm::vec3& outPosition) { return false; }
 
         void DrawCornerLabel(const char* text, const ImVec2& imageMin, const ImVec2& imageSize) const;
 
@@ -61,7 +63,7 @@ namespace Surge
         ImVec2 mContentSize = { 0.0f, 0.0f };
 
     private:
-        void HandleAssetDrop();
+        void HandleAssetDrop(const ImVec2& imageMin, const ImVec2& imageSize);
 
     private:
         ViewportType mType;

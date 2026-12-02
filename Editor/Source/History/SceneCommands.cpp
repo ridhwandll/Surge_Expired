@@ -2,9 +2,11 @@
 #include "History/SceneCommands.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 #include "Asset/SourceIO/SceneSourceIO.hpp"
+#include "Surge/ECS/Prefab.hpp"
 
 #include <json/json.hpp>
 #include <unordered_map>
+#include <utility>
 
 namespace Surge
 {
@@ -161,12 +163,17 @@ namespace Surge
     {
         std::unordered_map<UUID, Entity> created; // Old UUID -> new entity
         created.reserve(Nodes.size());
+        Vector<PrefabUtils::IDRemap> idMap;       // Old UUID -> new UUID, for the references inside the tree
+        idMap.reserve(Nodes.size());
 
         Entity root;
         for(const Node& node : Nodes)
         {
+            const UUID newID = UUID();
+            idMap.emplace_back(node.ID.Get(), newID.Get());
+
             Entity entity;
-            scene.CreateEntity(entity, ""); // Fresh UUID, DeserializeEntity keeps it
+            scene.CreateEntityWithID(entity, newID, ""); // EntityFromJson keeps the entity's UUID
             SceneSourceIO::EntityFromJson(node.Data, entity);
 
             if(!root)
@@ -178,6 +185,15 @@ namespace Surge
                 scene.SetParent(entity, created.at(node.Parent));
 
             created[node.ID] = entity;
+        }
+
+        // A pasted turret's Target still pointed at the original's child, and its prefab links at the original instance root (like Scene::CopyTree:
+        // links of a copied instance follow its root, a copy of part of an instance is plain entities)
+        PrefabUtils::SortRemaps(idMap);
+        for(const auto& entry : created)
+        {
+            PrefabUtils::RemapEntityReferences(entry.second, idMap);
+            PrefabUtils::RemapPrefabLink(entry.second, idMap);
         }
 
         return root;
@@ -259,6 +275,15 @@ namespace Surge
             scene.DestroyEntityImmediate(root); // Removes children too
 
         return UUID::INVALID;
+    }
+
+    UUID EntityTreeChangeCommand::Apply(Scene& scene, const EntityTreeSnapshot& state) const
+    {
+        Entity current = SceneEditUtils::FindEntity(scene, state.GetRootID());
+        if(current)
+            scene.DestroyEntityImmediate(current); // Children too
+        Entity root = state.Restore(scene);
+        return SceneEditUtils::GetUUID(root);
     }
 
     UUID ReparentCommand::Apply(Scene& scene, const Placement& placement) const

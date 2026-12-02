@@ -39,6 +39,16 @@ namespace Surge
         bool GPUOverflowed = false;      // More scopes than the query pool holds, the last ones were dropped
         int ThermalStatus = -1;          // Platform::GetThermalStatus, polled once a second
         float CPUUsage = -1.0f;          // Percent of every CPU thread this process used over the last second, -1 until known
+        float ScriptMs = 0.0f;           // Lua On* callbacks per frame, with the GC steps their allocations trigger
+        float ScriptMaxMs = 0.0f;
+        float LuaAllocKBPerFrame = 0.0f; // What the GC has to collect again: its work grows with this, not with the heap
+        float LuaAllocsPerFrame = 0.0f;
+        float PhysicsMs = 0.0f;          // Fixed steps per frame (snapshots + Jolt), without the scripts' OnFixedUpdate (in ScriptMs)
+        float PhysicsMaxMs = 0.0f;
+        float PhysicsStepsPerFrame = 0.0f;
+        float RenderMs = 0.0f;           // Renderer::EndFrame on the CPU (prepare, record, submit, present) without the RHI waits
+        float RenderMaxMs = 0.0f;
+        float NetworkMs = 0.0f;          // Network::Poll + Flush (ENet, discovery, finished HTTP callbacks, Lua message handlers)
         Vector<DiagnosticsScope> Scopes; // Same pre-order as GPUTimings::Scopes
         Vector<DiagnosticsGroup> Groups; // Depth 1 scopes summed by name, slowest first
     };
@@ -60,6 +70,8 @@ namespace Surge
         Uint Entities = 0; // In the running scene
         uint64_t GPUMemoryMB = 0;
         uint64_t GPUMemoryBudgetMB = 0;
+        float LuaMemoryMB = 0.0f; // Lua heap in use (live data + garbage not collected yet)
+        float ProcessMemoryMB = 0.0f; // Physical memory of the process (working set / resident set), 0 when unknown. Once a second
         String GPUName; // Set once
         String CPUName; // Set once, without the vendor marks and clock ("Intel Core i7-10750H"), "" when unknown
         Uint CPUThreads = 1;
@@ -73,6 +85,27 @@ namespace Surge
         float NetPingMs = 0.0f;
         float NetKBInPerSec = 0.0f;
         float NetKBOutPerSec = 0.0f;
+        Uint NetHttpPending = 0;
+
+        Uint PhysicsBodies = 0;
+        Uint PhysicsActiveBodies = 0;
+        Uint PhysicsShapeCache = 0; // Convex/mesh collider shapes shared per mesh
+
+        Uint AudioSounds = 0;
+        Uint AudioStreamingSounds = 0;
+        Uint AudioDecodedClips = 0;
+        float AudioDecodedMB = 0.0f;
+        const char* AudioBackend = "";
+        Uint AudioSampleRate = 0;
+        Uint AudioChannels = 0;
+        bool AudioRunning = false;
+
+        // Once a second
+        Uint ScriptInstances = 0; // Instantiated entity scripts in the running scene
+        Uint ScriptModules = 0;   // Modules require() loaded this session
+        static constexpr Uint MAX_ASSET_TYPES = 16;
+        std::array<Uint, MAX_ASSET_TYPES> LoadedAssets = {}; // Indexed by the AssetType value
+        Uint LoadedAssetCount = 0;
     };
 
     // The last SIZE measured frames, Sample(values, 0) is the oldest
@@ -82,6 +115,9 @@ namespace Surge
         std::array<float, SIZE> FrameMs = {};
         std::array<float, SIZE> CPUWorkMs = {};
         std::array<float, SIZE> GPUWorkMs = {};
+        std::array<float, SIZE> ScriptMs = {};
+        std::array<float, SIZE> PhysicsMs = {};
+        std::array<float, SIZE> LuaAllocKB = {};
         Uint Offset = 0; // Next write
         Uint Count = 0;
 
@@ -103,16 +139,20 @@ namespace Surge
         void EndFrame(float frameMilliseconds); // Core::Run, at the end of a frame: milliseconds since it began, before the cap
 
         void Request();
+        bool IsMeasuring() const { return mActive; }
         const FrameTimings& GetTimings(); // Request() + the last finished window
         const FrameCounters& GetCounters() const { return mCounters; }
         const FrameHistory& GetHistory() const { return mHistory; }
 
-        // GPU timestamps: an explicit switch (the Editor's Renderer panel), wins over the automatic one of Request()
+        // GPU timestamps: an explicit switch (the Editor's Diagnostics panel), wins over the automatic one of Request()
         void SetGPUTimingEnabled(bool enabled);
         bool IsGPUTimingEnabled() const;
         bool SupportsGPUTiming() const; // Compiled in (RHISettings::GPU_TIMING) and the queue has timestamps
 
         static const char* ThermalStatusToString(int status); // "" when unknown
+
+        // Core::Run, around Network::Poll and Flush while IsMeasuring()
+        void AddNetworkTime(float milliseconds) { mNetworkFrameMs += milliseconds; }
 
     private:
         void Activate();
@@ -122,6 +162,9 @@ namespace Surge
         void CaptureCounters();
         void Publish();
         void SampleCPUUsage(); // Once a second, with the thermal state
+        void SampleStatus();   // Once a second: process memory, loaded assets, script instances
+        void AccumulateSubsystems(); // Scripts, physics, renderer, network: totals since the last frame
+        void SetSubsystemTiming(bool enabled);
 
     private:
         struct ScopeSum
@@ -143,6 +186,26 @@ namespace Surge
         float mGPUWorkPeak = 0.0f;
         float mGPUCommandBufferSum = 0.0f;
         float mGPUDisplayWaitSum = 0.0f;
+        float mScriptSum = 0.0f;
+        float mScriptPeak = 0.0f;
+        float mPhysicsSum = 0.0f;
+        float mPhysicsPeak = 0.0f;
+        float mRenderSum = 0.0f;
+        float mRenderPeak = 0.0f;
+        float mNetworkSum = 0.0f;
+        float mNetworkFrameMs = 0.0f;   // AddNetworkTime of the current frame
+        double mPhysicsStepsSum = 0.0;
+        float mFrameScriptMs = 0.0f;    // This frame's, for the history
+        float mFramePhysicsMs = 0.0f;
+        float mFrameLuaAllocKB = 0.0f;
+        double mLuaAllocKBSum = 0.0;
+        double mLuaAllocsSum = 0.0;
+        double mLastScriptSeconds = 0.0; // ScriptStats totals at the previous frame
+        double mLastPhysicsSeconds = 0.0; // PhysicsStats/Renderer totals at the previous frame
+        uint64_t mLastPhysicsSteps = 0;
+        double mLastRenderSeconds = 0.0;
+        uint64_t mLastLuaBytes = 0;
+        uint64_t mLastLuaAllocations = 0;
         Uint mFrameSamples = 0;
         Uint mGPUSamples = 0;
         uint64_t mLastResolvedFrame = 0;

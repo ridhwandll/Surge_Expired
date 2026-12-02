@@ -36,6 +36,7 @@
 #include <Jolt/Renderer/DebugRenderer.h>
 #include <cstdarg>
 #include <algorithm>
+#include <chrono>
 
 namespace Surge
 {
@@ -298,6 +299,10 @@ namespace Surge
         if(mFixedStepCallback)
             mFixedStepCallback(mFixedTimestep); // Scripts first: forces they add apply to this step
 
+        // Timed after the callback: the scripts' time is ScriptEngine's
+        const bool timed = mStepTiming;
+        const std::chrono::steady_clock::time_point start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+
         for(auto& [id, data] : mBodies)
         {
             if(!data.Active)
@@ -308,6 +313,10 @@ namespace Surge
         }
 
         mPhysicsSystem->Update(mFixedTimestep, mSettings.CollisionSubsteps, mTempAllocator, mJobSystem);
+
+        mStats.Steps++;
+        if(timed)
+            mStats.StepSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     }
 
     void Physics::Shutdown()

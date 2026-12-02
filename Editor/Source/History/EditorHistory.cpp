@@ -3,6 +3,7 @@
 #include "History/SceneCommands.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 #include "Asset/SourceIO/SceneSourceIO.hpp"
+#include "Prefab/PrefabEditing.hpp"
 
 namespace Surge
 {
@@ -26,6 +27,12 @@ namespace Surge
     {
         FlushTracked();
         PushInternal(std::move(command));
+    }
+
+    void EditorHistory::PushApplied(Scope<EditorCommand> command)
+    {
+        PushInternal(std::move(command));
+        ResyncTracked();
     }
 
     void EditorHistory::PushInternal(Scope<EditorCommand> command)
@@ -160,6 +167,11 @@ namespace Surge
         String current = SceneSourceIO::EntityToJson(entity);
         if(current == mTrackedState)
             return;
+
+        // Inside a prefab instance the changed fields become overrides (kept when the prefab changes). The instance root holds them:
+        // read again when that is this entity, so undo/redo restore the overrides with the values
+        if(PrefabEditing::RecordEdit(entity, mTrackedState, current))
+            current = SceneSourceIO::EntityToJson(entity);
 
         String before = std::move(mTrackedState);
         mTrackedState = current;

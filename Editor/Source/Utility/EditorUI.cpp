@@ -6,6 +6,7 @@
 #include <imgui_stdlib.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace Surge
 {
@@ -995,6 +996,278 @@ namespace Surge
     {
         ValueScope scope(label);
         return ImGui::Combo("##v", index, items, count);
+    }
+
+    void EditorUI::StatCards(const char* id, std::span<const StatCard> cards, float minCardWidth)
+    {
+        if(cards.empty())
+            return;
+
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float available = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+        const int count = static_cast<int>(cards.size());
+        const int columns = std::clamp(static_cast<int>((available + style.ItemSpacing.x) / (minCardWidth + style.ItemSpacing.x)), 1, count);
+        const int rows = (count + columns - 1) / columns;
+        const float width = std::max((available - style.ItemSpacing.x * static_cast<float>(columns - 1)) / static_cast<float>(columns), 1.0f);
+
+        ImFont* boldFont = BoldFont();
+        const float valueSize = ImGui::GetFontSize() * 1.6f;
+        const float lineHeight = ImGui::GetTextLineHeight();
+        const ImVec2 padding = ImVec2(10.0f, 6.0f);
+        constexpr float barHeight = 3.0f;
+        const float barY = padding.y + lineHeight * 2.0f + valueSize + 4.0f;
+        const float height = barY + barHeight + padding.y;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImU32 background = ImGui::GetColorU32(ImGuiCol_FrameBg);
+        const ImU32 labelColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        const ImU32 valueColor = ImGui::GetColorU32(ImGuiCol_Text);
+
+        ImGui::PushID(id);
+        for(int i = 0; i < count; i++)
+        {
+            const StatCard& card = cards[static_cast<size_t>(i)];
+            const int column = i % columns;
+            const int row = i / columns;
+            const ImVec2 min = ImVec2(origin.x + (width + style.ItemSpacing.x) * static_cast<float>(column), origin.y + (height + style.ItemSpacing.y) * static_cast<float>(row));
+            const ImVec2 max = ImVec2(min.x + width, min.y + height);
+            drawList->AddRectFilled(min, max, background, style.FrameRounding);
+
+            drawList->PushClipRect(min, max, true);
+            const float x = min.x + padding.x;
+            float labelX = x;
+            if(card.Accent != 0 && card.Fill < 0.0f)
+            {
+                const float swatch = std::floor(lineHeight * 0.55f);
+                const float swatchY = min.y + padding.y + (lineHeight - swatch) * 0.5f;
+                drawList->AddRectFilled(ImVec2(x, swatchY), ImVec2(x + swatch, swatchY + swatch), card.Accent, 2.0f);
+                labelX += swatch + style.ItemInnerSpacing.x;
+            }
+            drawList->AddText(ImVec2(labelX, min.y + padding.y), labelColor, card.Label);
+            drawList->AddText(boldFont, valueSize, ImVec2(x, min.y + padding.y + lineHeight), valueColor, card.Value.c_str());
+            drawList->AddText(ImVec2(x, min.y + padding.y + lineHeight + valueSize), labelColor, card.Detail.c_str());
+            if(card.Fill >= 0.0f)
+            {
+                const float barWidth = max.x - padding.x - x;
+                const ImU32 fillColor = card.Accent != 0 ? card.Accent : valueColor;
+                drawList->AddRectFilled(ImVec2(x, min.y + barY), ImVec2(x + barWidth, min.y + barY + barHeight), WithAlpha(labelColor, 0.3f), barHeight);
+                drawList->AddRectFilled(ImVec2(x, min.y + barY), ImVec2(x + barWidth * std::clamp(card.Fill, 0.0f, 1.0f), min.y + barY + barHeight), fillColor, barHeight);
+            }
+            drawList->PopClipRect();
+
+            if(!card.Tooltip.empty())
+            {
+                ImGui::SetCursorScreenPos(min);
+                ImGui::PushID(i);
+                ImGui::InvisibleButton("##Card", ImVec2(width, height));
+                ImGui::PopID();
+                ImGui::SetItemTooltip("%s", card.Tooltip.c_str());
+            }
+        }
+        ImGui::PopID();
+
+        ImGui::SetCursorScreenPos(origin);
+        ImGui::Dummy(ImVec2(available, height * static_cast<float>(rows) + style.ItemSpacing.y * static_cast<float>(rows - 1)));
+    }
+
+    void EditorUI::HistoryGraph(const char* id, std::span<const GraphSeries> series, const GraphRing& ring, float budget, float height, const char* unit, float minScale)
+    {
+        const ImVec2 size = ImVec2(std::max(ImGui::GetContentRegionAvail().x, 1.0f), height);
+        const ImVec2 min = ImGui::GetCursorScreenPos();
+        const ImVec2 max = ImVec2(min.x + size.x, min.y + size.y);
+        ImGui::InvisibleButton(id, size);
+        const bool hovered = ImGui::IsItemHovered();
+
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), ImGui::GetStyle().FrameRounding);
+        drawList->PushClipRect(min, max, true);
+
+        const Uint count = std::min(ring.Count, ring.Capacity);
+        const Uint first = count < ring.Capacity ? 0 : ring.Offset;
+        const auto sample = [&](const float* values, Uint i) { return values[(first + i) % ring.Capacity]; };
+
+        float peak = 0.0f;
+        for(const GraphSeries& entry : series)
+            for(Uint i = 0; i < count; i++)
+                peak = std::max(peak, entry.Values[i]);
+        const float scaleMax = budget > 0.0f ? std::max(budget * 1.25f, peak * 1.1f) : std::max(peak * 1.15f, minScale);
+        const float step = size.x / static_cast<float>(std::max(ring.Capacity, 2u) - 1);
+        const auto toX = [&](Uint i) { return max.x - static_cast<float>(count - 1 - i) * step; };
+        const auto toY = [&](float value) { return max.y - std::min(value / scaleMax, 1.0f) * (size.y - 2.0f); };
+
+        const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
+        const ImU32 budgetColor = WithAlpha(ImGui::GetColorU32(Colors::Error), 0.7f);
+        float budgetY = 0.0f;
+        if(budget > 0.0f)
+        {
+            budgetY = toY(budget);
+            drawList->AddLine(ImVec2(min.x, budgetY), ImVec2(max.x, budgetY), budgetColor, 1.0f);
+        }
+
+        if(count > 1)
+        {
+            // Areas first (no AA: adjacent quads would show seams), then the lines on top
+            const ImDrawListFlags drawListFlags = drawList->Flags;
+            drawList->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+            for(const GraphSeries& entry : series)
+            {
+                if(!entry.Filled)
+                    continue;
+                const ImU32 fill = WithAlpha(entry.Color, 0.25f);
+                for(Uint i = 1; i < count; i++)
+                {
+                    const float x0 = toX(i - 1);
+                    const float x1 = toX(i);
+                    drawList->AddQuadFilled(ImVec2(x0, max.y), ImVec2(x0, toY(sample(entry.Values, i - 1))), ImVec2(x1, toY(sample(entry.Values, i))), ImVec2(x1, max.y), fill);
+                }
+            }
+            drawList->Flags = drawListFlags;
+
+            ImVec2* points = static_cast<ImVec2*>(IM_ALLOC(sizeof(ImVec2) * count));
+            for(const GraphSeries& entry : series)
+            {
+                for(Uint i = 0; i < count; i++)
+                    points[i] = ImVec2(toX(i), toY(sample(entry.Values, i)));
+                drawList->AddPolyline(points, static_cast<int>(count), entry.Color, ImDrawFlags_None, entry.Thickness);
+            }
+            IM_FREE(points);
+        }
+
+        // Legend (top left) and budget label (right, under its line); a single series names itself with its scale top right
+        const float lineHeight = ImGui::GetTextLineHeight();
+        const float swatch = std::floor(lineHeight * 0.5f);
+        float legendX = min.x + 6.0f;
+        const float legendY = min.y + 4.0f;
+        for(const GraphSeries& entry : series)
+        {
+            const float swatchY = legendY + (lineHeight - swatch) * 0.5f;
+            drawList->AddRectFilled(ImVec2(legendX, swatchY), ImVec2(legendX + swatch, swatchY + swatch), entry.Color, 2.0f);
+            legendX += swatch + 4.0f;
+            drawList->AddText(ImVec2(legendX, legendY), textColor, entry.Label);
+            legendX += ImGui::CalcTextSize(entry.Label).x + 10.0f;
+        }
+        char label[48];
+        if(budget > 0.0f)
+        {
+            std::snprintf(label, sizeof(label), "%.1f %s", budget, unit);
+            drawList->AddText(ImVec2(max.x - ImGui::CalcTextSize(label).x - 6.0f, budgetY + 2.0f), budgetColor, label);
+        }
+        else
+        {
+            std::snprintf(label, sizeof(label), "%.2f %s", scaleMax, unit);
+            drawList->AddText(ImVec2(max.x - ImGui::CalcTextSize(label).x - 6.0f, legendY), ImGui::GetColorU32(ImGuiCol_TextDisabled), label);
+        }
+
+        if(hovered && count > 0)
+        {
+            const int fromRight = static_cast<int>(std::round((max.x - ImGui::GetIO().MousePos.x) / step));
+            if(fromRight >= 0 && fromRight < static_cast<int>(count))
+            {
+                const Uint i = count - 1 - static_cast<Uint>(fromRight);
+                const float x = toX(i);
+                drawList->AddLine(ImVec2(x, min.y), ImVec2(x, max.y), WithAlpha(textColor, 0.4f), 1.0f);
+                if(BeginStyledTooltip(ImGuiHoveredFlags_None))
+                {
+                    ImGui::TextDisabled("%d frames ago", fromRight);
+                    for(const GraphSeries& entry : series)
+                    {
+                        drawList->AddCircleFilled(ImVec2(x, toY(sample(entry.Values, i))), 3.0f, entry.Color);
+                        ImGui::Text("%s  %.2f %s", entry.Label, sample(entry.Values, i), unit);
+                    }
+                    EndStyledTooltip();
+                }
+            }
+        }
+        drawList->PopClipRect();
+    }
+
+    void EditorUI::StackedBar(const char* id, std::span<const BarSegment> segments, float total, const char* unit, const char* totalLabel)
+    {
+        const ImVec2 size = ImVec2(std::max(ImGui::GetContentRegionAvail().x, 1.0f), ImGui::GetFrameHeight());
+        const ImVec2 min = ImGui::GetCursorScreenPos();
+        const ImVec2 max = ImVec2(min.x + size.x, min.y + size.y);
+        ImGui::InvisibleButton(id, size);
+        const bool hovered = ImGui::IsItemHovered();
+        const float mouseX = ImGui::GetIO().MousePos.x;
+
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const float rounding = ImGui::GetStyle().FrameRounding;
+        drawList->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_FrameBg), rounding);
+        drawList->PushClipRect(min, max, true);
+
+        const float safeTotal = std::max(total, 0.0001f);
+        const ImU32 labelColor = ToU32(Colors::OnAccent);
+        const BarSegment* hoveredSegment = nullptr;
+        float x = min.x;
+        for(const BarSegment& segment : segments)
+        {
+            const float width = size.x * std::clamp(segment.Value / safeTotal, 0.0f, 1.0f);
+            if(width <= 0.0f)
+                continue;
+
+            const bool isHovered = hovered && mouseX >= x && mouseX < x + width;
+            drawList->AddRectFilled(ImVec2(x, min.y), ImVec2(x + width, max.y), isHovered ? segment.Color : WithAlpha(segment.Color, 0.8f), rounding,
+                                    x == min.x ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersNone);
+            const ImVec2 textSize = ImGui::CalcTextSize(segment.Label);
+            if(textSize.x + 8.0f <= width)
+                drawList->AddText(ImVec2(x + 4.0f, min.y + (size.y - textSize.y) * 0.5f), labelColor, segment.Label);
+            if(isHovered)
+                hoveredSegment = &segment;
+            x += width;
+        }
+        drawList->PopClipRect();
+
+        if(hoveredSegment)
+            ImGui::SetTooltip("%s\n%.2f %s, %.1f%% of the %s", hoveredSegment->Label, hoveredSegment->Value, unit, hoveredSegment->Value / safeTotal * 100.0f, totalLabel);
+    }
+
+    void EditorUI::StatGrid(const char* id, std::span<const StatRow> rows, float minPairWidth)
+    {
+        if(rows.empty())
+            return;
+
+        // As many pairs per row as the widest label + widest value fit, so no value is cut while there is room
+        const ImGuiStyle& style = ImGui::GetStyle();
+        float labelWidth = 0.0f;
+        float valueWidth = 0.0f;
+        for(const StatRow& row : rows)
+        {
+            labelWidth = std::max(labelWidth, ImGui::CalcTextSize(row.Label).x);
+            valueWidth = std::max(valueWidth, ImGui::CalcTextSize(row.Value.c_str()).x);
+        }
+        const float gap = style.ItemSpacing.x * 3.0f; // Between a label and its value, and between pairs
+        const float pairWidth = std::max(labelWidth + valueWidth + gap * 2.0f, minPairWidth);
+        const int pairs = std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x / pairWidth), 1, std::min(3, static_cast<int>(rows.size())));
+        if(!ImGui::BeginTable(id, pairs * 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_PadOuterX))
+            return;
+
+        for(int pair = 0; pair < pairs; pair++)
+        {
+            ImGui::TableSetupColumn("##Label", ImGuiTableColumnFlags_WidthFixed, labelWidth + gap);
+            ImGui::TableSetupColumn("##Value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        }
+
+        for(size_t i = 0; i < rows.size(); i++)
+        {
+            const StatRow& row = rows[i];
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", row.Label);
+            ImGui::TableNextColumn();
+
+            // Right aligned value, a pair after it gets a gap. Still too long (narrow panel, one pair a row): clipped, full text on hover
+            const float textWidth = ImGui::CalcTextSize(row.Value.c_str()).x;
+            const bool lastInRow = (i % static_cast<size_t>(pairs)) == static_cast<size_t>(pairs - 1);
+            const float cellWidth = ImGui::GetContentRegionAvail().x - (lastInRow ? 0.0f : gap);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(cellWidth - textWidth, 0.0f));
+            if(row.ValueColor.w > 0.0f)
+                ImGui::TextColored(row.ValueColor, "%s", row.Value.c_str());
+            else
+                ImGui::TextUnformatted(row.Value.c_str());
+            if(textWidth > cellWidth)
+                ImGui::SetItemTooltip("%s", row.Value.c_str());
+        }
+        ImGui::EndTable();
     }
 
     void EditorUI::DockSpace(float titleBarHeight, const std::function<void(ImGuiID, ImVec2)>& buildLayout, bool rebuildLayout, float bottomBarHeight)

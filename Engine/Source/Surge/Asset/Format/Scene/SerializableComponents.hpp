@@ -15,7 +15,8 @@
                                 ::Surge::CapsuleColliderComponent, ::Surge::CylinderColliderComponent, ::Surge::ConvexColliderComponent, ::Surge::MeshColliderComponent, \
                                 ::Surge::ScriptComponent, ::Surge::TextComponent, ::Surge::UICanvasComponent, \
                                 ::Surge::AudioListenerComponent, ::Surge::AudioSourceComponent, ::Surge::ParticleSystemComponent, \
-                                ::Surge::AnimatorComponent, ::Surge::RendererSettingsComponent
+                                ::Surge::AnimatorComponent, ::Surge::RendererSettingsComponent, ::Surge::PrefabInstanceComponent, \
+                                ::Surge::PrefabLinkComponent
 
 namespace Surge
 {

@@ -97,6 +97,9 @@ namespace Surge
         scripts["MiniMap"] = ScriptEditor.MiniMap;
         scripts["ShowWhitespace"] = ScriptEditor.ShowWhitespace;
 
+        if(HasOpenPanels)
+            j["OpenPanels"] = OpenPanels;
+
         j["LastScene"] = LastScene.Get();
         j["FrameCap"] = FrameCap;
         return j.dump(4);
@@ -205,6 +208,15 @@ namespace Surge
             Read(scripts, "WordWrap", ScriptEditor.WordWrap);
             Read(scripts, "MiniMap", ScriptEditor.MiniMap);
             Read(scripts, "ShowWhitespace", ScriptEditor.ShowWhitespace);
+        }
+
+        if(const auto it = j.find("OpenPanels"); it != j.end() && it->is_array())
+        {
+            OpenPanels.clear();
+            for(const nlohmann::json& name : *it)
+                if(name.is_string())
+                    OpenPanels.push_back(name.get<String>());
+            HasOpenPanels = true;
         }
 
         uint64_t lastScene = LastScene.Get();

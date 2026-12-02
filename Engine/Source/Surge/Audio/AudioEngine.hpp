@@ -1,5 +1,6 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
+#include "Surge/Core/Defines.hpp"
 #include "Surge/Core/Memory.hpp"
 #include "Surge/Core/String.hpp"
 #include "AudioID.hpp"
@@ -7,6 +8,19 @@
 namespace Surge
 {
     class Audio;
+
+    // Counted on create/destroy, the device fields read when asked (Diagnostics)
+    struct AudioStats
+    {
+        Uint Sounds = 0;          // Live sound instances (AudioSourceComponents, one-shots)
+        Uint StreamingSounds = 0; // Of those, decoding their clip while playing
+        Uint DecodedClips = 0;    // Clips decoded to s16 PCM once and shared by their non-streaming sounds
+        uint64_t DecodedBytes = 0;
+        const char* Backend = ""; // miniaudio backend ("WASAPI", "AAudio", ...), "" without a device
+        Uint SampleRate = 0;
+        Uint Channels = 0;
+        bool Running = false;     // The device is started (stopped while the app is suspended)
+    };
 
     class AudioEngine
     {
@@ -53,6 +67,8 @@ namespace Surge
 
         // Called by ~Audio once no sound plays the clip: drops its decoded data registration
         void UnregisterClip(Audio& clip);
+
+        AudioStats GetStats() const;
 
     private:
         bool EnsureDecoded(Audio& clip);

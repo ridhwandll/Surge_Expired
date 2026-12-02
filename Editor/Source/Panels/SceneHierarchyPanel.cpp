@@ -13,6 +13,8 @@
 #include "Gizmos/GizmoIcons.hpp"
 #include "Panels/ContentBrowserPanel.hpp"
 #include "Editor.hpp"
+#include "Prefab/PrefabEditing.hpp"
+#include "Surge/Utility/Filesystem.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Audio/Audio.hpp"
 #include "Surge/Graphics/HighLevel/DefaultMeshes.hpp"
@@ -81,7 +83,8 @@ namespace Surge
                 case AssetType::AUDIO:
                 case AssetType::FONT:
                 case AssetType::UI_LAYOUT:
-                case AssetType::PARTICLE_EFFECT: return true;
+                case AssetType::PARTICLE_EFFECT:
+                case AssetType::PREFAB: return true;
                 default: return false;
             }
         }
@@ -141,10 +144,14 @@ namespace Surge
             const bool searching = IsSearching();
 
             mRoots.clear();
+            const bool prefabMode = editor->IsEditingPrefab() && !editor->IsPlaying();
             mSceneContext->GetRegistry().each([&](entt::entity entity) {
                 const RelationshipComponent* rel = mSceneContext->GetRegistry().try_get<RelationshipComponent>(entity);
-                if(rel && rel->Parent == entt::null && (!searching || mSearchVisible.contains(entity)))
-                    mRoots.push_back(entity);
+                if(!rel || rel->Parent != entt::null || (searching && !mSearchVisible.contains(entity)))
+                    return;
+                if(prefabMode && editor->IsPrefabPreviewEntity(mSceneContext->GetRegistry().get<IDComponent>(entity).ID))
+                    return; // Prefab Mode's light/environment
+                mRoots.push_back(entity);
             });
 
             // The tree scrolls on its own, the toolbar stays. Arrow keys drive the selection, not ImGui's nav cursor
@@ -252,17 +259,40 @@ namespace Surge
     {
         Editor* editor = static_cast<Editor*>(Core::GetClient());
 
+        // Prefab Mode: what is edited, and the way back to the scene
+        const bool prefabMode = editor->IsEditingPrefab() && !editor->IsPlaying();
+        if(prefabMode)
+        {
+            const float backWidth = ImGui::CalcTextSize("BACK").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
+            ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(Colors::Asset::Prefab, 0.25f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, WithAlpha(Colors::Asset::Prefab, 0.4f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, WithAlpha(Colors::Asset::Prefab, 0.55f));
+            if(ImGui::Button("BACK", ImVec2(backWidth, 0.0f)))
+                Core::AddFrameEndCallback([editor]() { editor->ClosePrefab(); });
+            ImGui::PopStyleColor(3);
+            ImGui::SameLine();
+            if(ImGui::Button("SAVE"))
+                Core::AddFrameEndCallback([editor]() { editor->SavePrefab(); });
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+        }
+
         // Scene name, play state and entity count
         {
-            const String title = std::format("{}{}", mSceneContext->GetName(), GetExtensionFromAssetType(AssetType::SCENE));
+            const String title = std::format("{}{}", mSceneContext->GetName(), GetExtensionFromAssetType(prefabMode ? AssetType::PREFAB : AssetType::SCENE));
             const float lineStart = ImGui::GetCursorPosX();
             const float right = lineStart + ImGui::GetContentRegionAvail().x;
             {
                 EditorUI::ScopedBoldFont font;
-                ImGui::TextUnformatted(title.c_str());
+                if(prefabMode)
+                    ImGui::TextColored(Colors::Asset::Prefab, "%s", title.c_str());
+                else
+                    ImGui::TextUnformatted(title.c_str());
             }
 
-            const String count = std::format("{} {}", mSceneContext->GetRegistry().alive(), mSceneContext->GetRegistry().alive() == 1 ? "entity" : "entities");
+            // Prefab Mode's hidden preview light/environment aren't counted, like they aren't listed
+            const size_t entityCount = mSceneContext->GetRegistry().alive() - (prefabMode ? editor->GetPrefabPreviewEntityCount() : 0);
+            const String count = std::format("{} {}", entityCount, entityCount == 1 ? "entity" : "entities");
             const char* playState = editor->IsPlaying() ? "PLAYING" : nullptr;
             const float countWidth = ImGui::CalcTextSize(count.c_str()).x;
             const float playWidth = playState ? ImGui::CalcTextSize(playState).x + ImGui::GetStyle().ItemSpacing.x : 0.0f;
@@ -364,6 +394,10 @@ namespace Surge
         if(isRenaming)
             flags |= ImGuiTreeNodeFlags_AllowOverlap; // The rename field sits on top of the row
 
+        // Row first: SetNextItemOpen() is ignored while SkipItems is set, which BeginTable()/TableNextRow() do until TableNextColumn() (the first row lost it)
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+
         // Last call wins: search default < reveal < explicit requests < expand/collapse all
         if(hasChildren)
         {
@@ -380,9 +414,6 @@ namespace Surge
             if(forceOpen || mSetAllOpen >= 0)
                 ImGui::SetNextItemOpen(forceOpen || mSetAllOpen == 1);
         }
-
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
 
         const float labelX = ImGui::GetCursorScreenPos().x + ImGui::GetTreeNodeToLabelSpacing();
         ImGui::PushStyleColor(ImGuiCol_Header, Colors::Selection);
@@ -493,6 +524,16 @@ namespace Surge
         ImFont* font = isSelected ? EditorUI::BoldFont() : ImGui::GetFont();
         ImU32 textColor = isSelected ? EditorUI::ToU32(Colors::Tone96) : ImGui::GetColorU32(ImGuiCol_Text);
 
+        // Prefab instances: the root in the prefab color, its prefab entities a bit dimmer (entities added on the instance stay plain)
+        if(!isSelected && !static_cast<Editor*>(Core::GetClient())->IsPlaying())
+        {
+            const PrefabEditing::InstanceInfo prefab = PrefabEditing::Describe(e);
+            if(prefab.Root && !prefab.Asset)
+                textColor = EditorUI::ToU32(Colors::Error); // The prefab is missing
+            else if(prefab.Root && (prefab.IsRoot || prefab.Source.IsValid()))
+                textColor = EditorUI::ToU32(Colors::Asset::Prefab);
+        }
+
         if(IsSearching())
         {
             const auto it = mSearchVisible.find(e.Raw());
@@ -548,10 +589,43 @@ namespace Surge
             mNextExpandSubtree = e.Raw();
         EditorUI::StyledSeparator();
 
-        if(rel.Parent != entt::null)
+        if(rel.Parent != entt::null && SceneEditUtils::GetParent(e) != editor->GetRootLevelParent()) // Prefab Mode: unparenting stops at the root
         {
             if(EditorUI::StyledMenuItem("Unparent"))
                 mPendingMove = { .Target = e, .Parent = {}, .InsertAfter = {}, .KeepOrder = true };
+            EditorUI::StyledSeparator();
+        }
+
+        // Prefabs (edit mode). The separator only follows items: in Prefab Mode the prefab's own entities show none
+        const PrefabEditing::InstanceInfo prefab = editor->IsPlaying() ? PrefabEditing::InstanceInfo {} : PrefabEditing::Describe(e);
+        const bool hasPrefabItems = !editor->IsPlaying() && ((prefab.Root && prefab.Asset) || prefab.IsRoot || !editor->IsEditingPrefab());
+        if(hasPrefabItems)
+        {
+            if(prefab.Root && prefab.Asset)
+            {
+                const AssetID prefabID = prefab.Asset->GetID();
+                if(EditorUI::StyledMenuItem("Open Prefab"))
+                    Core::AddFrameEndCallback([editor, prefabID]() { editor->OpenPrefab(prefabID); });
+                if(EditorUI::StyledMenuItem("Select Prefab Asset"))
+                    editor->GetPanelManager().GetPanel<ContentBrowserPanel>()->SetSelectedAsset(prefabID);
+            }
+            if(prefab.IsRoot && EditorUI::StyledMenuItem("Unpack Prefab"))
+            {
+                Entity root = prefab.Root;
+                Core::AddFrameEndCallback([root]() { PrefabEditing::Unpack(root); });
+            }
+            if(!editor->IsEditingPrefab())
+            {
+                if(EditorUI::StyledMenuItem("Create Prefab"))
+                {
+                    Core::AddFrameEndCallback([e]() {
+                        const Path folder = Path(Core::GetAssetManager()->GetAssetsDirectory()) / "Prefabs";
+                        Filesystem::CreateOrEnsureDirectories(folder);
+                        PrefabEditing::CreateFromEntityInFolder(e, folder);
+                    });
+                }
+                EditorUI::DelayedToolTip("Saves this entity and its children as a prefab in Assets/Prefabs, this entity becomes its first instance.\nDrop the entity on a Content Browser folder to pick another folder");
+            }
             EditorUI::StyledSeparator();
         }
 
@@ -586,8 +660,9 @@ namespace Surge
             {
                 if(!target)
                 {
-                    // Root level: roots have no sibling order (registry order), so this only unparents
-                    if(SceneEditUtils::GetParent(dragged))
+                    // Root level: roots have no sibling order (registry order), so this only unparents. Prefab Mode: back under the prefab's root
+                    const Entity rootLevel = static_cast<Editor*>(Core::GetClient())->GetRootLevelParent();
+                    if(dragged != rootLevel && SceneEditUtils::GetParent(dragged) != rootLevel)
                     {
                         drawList->AddRect(rowMin, rowMax, DROP_INDICATOR, 3.0f, ImDrawFlags_None, 2.0f);
                         if(payload->IsDelivery())
@@ -699,6 +774,14 @@ namespace Surge
         mPendingCreate = {};
 
         AssetManager* assetManager = Core::GetAssetManager();
+        if(request.Kind == CreateKind::FROM_ASSET && assetManager->GetMetadata(request.Asset).Type == AssetType::PREFAB)
+        {
+            Entity instance = PrefabEditing::Place(*mSceneContext, request.Asset, request.Parent);
+            if(instance)
+                editor->OnEntityCreated(instance); // Records "Create" (the whole instance), selects and reveals it
+            return;
+        }
+
         Entity entity;
         switch(request.Kind)
         {

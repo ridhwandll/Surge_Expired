@@ -8,6 +8,7 @@
 #include "Surge/Graphics/HighLevel/Texture2D.hpp"
 #include "Surge/Graphics/UISystem/UILayout.hpp"
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
+#include "Surge/ECS/Prefab.hpp"
 
 namespace Surge
 {
@@ -55,6 +56,7 @@ namespace Surge
             case AssetType::AUDIO: return am->Load<Audio>(id);
             case AssetType::UI_LAYOUT: return am->Load<UILayout>(id);
             case AssetType::PARTICLE_EFFECT: return am->Load<ParticleEffect>(id);
+            case AssetType::PREFAB: return am->Load<Prefab>(id);
             default: return nullptr;
         }
     }

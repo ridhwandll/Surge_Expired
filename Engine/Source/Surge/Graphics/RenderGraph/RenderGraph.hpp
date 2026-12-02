@@ -71,7 +71,7 @@ namespace Surge
             return raw;
         }
 
-        // Run inside the swapchain pass (ImGui frame), the debug UI (Editor's Render Graph/Renderer panels) lives in these
+        // Run inside the swapchain pass (ImGui frame), the debug UI (Editor's Diagnostics panel) lives in these
         void AddImGuiRenderCallback(std::function<void()> callback);
 
         FrameBlackboard& GetBlackboard() { return mBlackboard; }

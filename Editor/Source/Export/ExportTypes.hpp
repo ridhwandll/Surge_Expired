@@ -67,6 +67,7 @@ namespace Surge
     {
         Path Source;
         Path Destination;
+        bool StripEditorData = false; // Scenes: staged without their editor section (SceneBinary), the Player never reads it
     };
 
     struct ExportJobInfo

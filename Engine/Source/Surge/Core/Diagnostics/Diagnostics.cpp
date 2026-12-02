@@ -5,8 +5,13 @@
 #include "Surge/Core/Profiler.hpp"
 #include "Surge/Core/Time/Clock.hpp"
 #include "Surge/ECS/Scene.hpp"
+#include "Surge/ECS/Components/ScriptComponent.hpp"
+#include "Surge/Asset/AssetManager.hpp"
+#include "Surge/Audio/AudioEngine.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Network/Network.hpp"
+#include "Surge/Physics/Physics.hpp"
+#include "Surge/ScriptEngine/ScriptEngine.hpp"
 #include "Surge/Utility/Platform.hpp"
 
 #include <algorithm>
@@ -15,10 +20,12 @@
 
 namespace Surge
 {
+    static_assert(sAssetTypeArray.size() < FrameCounters::MAX_ASSET_TYPES, "FrameCounters::LoadedAssets is indexed by the AssetType value");
     static constexpr float REQUEST_KEEPALIVE = 1.0f;
     static constexpr float STATUS_INTERVAL = 1.0f; // Thermal state (a binder call on Android) and CPU usage
 
-    // "Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz" -> "Intel Core i7-10750H", "AMD Ryzen 7 5800H with Radeon Graphics" -> "AMD Ryzen 7 5800H"
+    // "Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz" -> "Intel Core i7-10750H", "AMD Ryzen 7 5800H with Radeon Graphics" -> "AMD Ryzen 7 5800H",
+    // "AMD Ryzen 5 3600XT 6-Core Processor" -> "AMD Ryzen 5 3600XT"
     static String TidyCPUName(String name)
     {
         for(const char* mark : { "(R)", "(r)", "(TM)", "(tm)" })
@@ -31,6 +38,16 @@ namespace Surge
             if(const size_t at = name.find(tail); at != String::npos)
                 name.erase(at);
         }
+
+        // Core count words ("6-Core", "Eight-Core") and "Processor"
+        for(size_t at = name.find("-Core"); at != String::npos; at = name.find("-Core"))
+        {
+            const size_t wordStart = name.rfind(' ', at);
+            const size_t from = wordStart == String::npos ? 0 : wordStart;
+            name.erase(from, at + std::char_traits<char>::length("-Core") - from);
+        }
+        for(size_t at = name.find(" Processor"); at != String::npos; at = name.find(" Processor"))
+            name.erase(at, std::char_traits<char>::length(" Processor"));
 
         String result;
         result.reserve(name.size());
@@ -89,6 +106,8 @@ namespace Surge
         mCPUSampleTime = 0.0f;
         mLastProcessCPUSeconds = -1.0; // The first sample is only the baseline: the time while idle isn't in the window
 
+        SetSubsystemTiming(true);
+
         Scope<GraphicsRHI>& rhi = Core::GetRenderer()->GetRHI();
         mLastResolvedFrame = rhi->GetGPUTimings().ResolvedFrames;
         if(mGPUTimingAllowed && SupportsGPUTiming() && !rhi->IsGPUTimingEnabled())
@@ -110,6 +129,7 @@ namespace Surge
         {
             // Nobody read for a while: idle until the next Request()
             mActive = false;
+            SetSubsystemTiming(false);
             if(mOwnsGPUTiming)
                 Core::GetRenderer()->GetRHI()->SetGPUTimingEnabled(false);
             mOwnsGPUTiming = false;
@@ -127,11 +147,15 @@ namespace Surge
         mTimings.LastFrameMs = frameTime;
 
         AccumulateGPU();
+        AccumulateSubsystems();
         CaptureCounters();
 
         mHistory.FrameMs[mHistory.Offset] = frameTime;
         mHistory.CPUWorkMs[mHistory.Offset] = cpuWork;
         mHistory.GPUWorkMs[mHistory.Offset] = mTimings.LastGPUWorkMs;
+        mHistory.ScriptMs[mHistory.Offset] = mFrameScriptMs;
+        mHistory.PhysicsMs[mHistory.Offset] = mFramePhysicsMs;
+        mHistory.LuaAllocKB[mHistory.Offset] = mFrameLuaAllocKB;
         mHistory.Offset = (mHistory.Offset + 1) % FrameHistory::SIZE;
         mHistory.Count = std::min(mHistory.Count + 1, FrameHistory::SIZE);
 
@@ -142,6 +166,7 @@ namespace Surge
             mStatusTimer = STATUS_INTERVAL;
             mTimings.ThermalStatus = Platform::GetThermalStatus();
             SampleCPUUsage();
+            SampleStatus();
         }
 
         mWindowTime += deltaTime;
@@ -208,6 +233,93 @@ namespace Surge
         mGPUSamples++;
     }
 
+    void Diagnostics::SetSubsystemTiming(bool enabled)
+    {
+        // Totals from here on: the time and allocations while idle are not this window's
+        if(ScriptEngine* scriptEngine = Core::GetScriptEngine())
+        {
+            scriptEngine->SetCallTiming(enabled);
+            const ScriptStats stats = scriptEngine->GetStats();
+            mLastScriptSeconds = stats.CallSeconds;
+            mLastLuaBytes = stats.AllocatedBytes;
+            mLastLuaAllocations = stats.Allocations;
+        }
+        if(Physics* physics = Core::GetPhysics())
+        {
+            physics->SetStepTiming(enabled);
+            mLastPhysicsSeconds = physics->GetStats().StepSeconds;
+            mLastPhysicsSteps = physics->GetStats().Steps;
+        }
+        if(Renderer* renderer = Core::GetRenderer())
+        {
+            renderer->SetCPUTiming(enabled);
+            mLastRenderSeconds = renderer->GetEndFrameCPUSeconds();
+        }
+        mNetworkFrameMs = 0.0f;
+    }
+
+    void Diagnostics::AccumulateSubsystems()
+    {
+        mFrameScriptMs = mFramePhysicsMs = mFrameLuaAllocKB = 0.0f;
+        if(ScriptEngine* scriptEngine = Core::GetScriptEngine())
+        {
+            const ScriptStats stats = scriptEngine->GetStats();
+            mFrameScriptMs = static_cast<float>((stats.CallSeconds - mLastScriptSeconds) * 1000.0);
+            mFrameLuaAllocKB = static_cast<float>(static_cast<double>(stats.AllocatedBytes - mLastLuaBytes) / 1024.0);
+            mScriptSum += mFrameScriptMs;
+            mScriptPeak = std::max(mScriptPeak, mFrameScriptMs);
+            mLuaAllocKBSum += mFrameLuaAllocKB;
+            mLuaAllocsSum += static_cast<double>(stats.Allocations - mLastLuaAllocations);
+            mLastScriptSeconds = stats.CallSeconds;
+            mLastLuaBytes = stats.AllocatedBytes;
+            mLastLuaAllocations = stats.Allocations;
+
+            mCounters.LuaMemoryMB = static_cast<float>(static_cast<double>(scriptEngine->GetMemoryBytes()) / (1024.0 * 1024.0));
+        }
+
+        if(Physics* physics = Core::GetPhysics())
+        {
+            const PhysicsStats& stats = physics->GetStats();
+            mFramePhysicsMs = static_cast<float>((stats.StepSeconds - mLastPhysicsSeconds) * 1000.0);
+            mPhysicsSum += mFramePhysicsMs;
+            mPhysicsPeak = std::max(mPhysicsPeak, mFramePhysicsMs);
+            mPhysicsStepsSum += static_cast<double>(stats.Steps - mLastPhysicsSteps);
+            mLastPhysicsSeconds = stats.StepSeconds;
+            mLastPhysicsSteps = stats.Steps;
+        }
+
+        const double renderSeconds = Core::GetRenderer()->GetEndFrameCPUSeconds();
+        const float renderMs = static_cast<float>((renderSeconds - mLastRenderSeconds) * 1000.0);
+        mRenderSum += renderMs;
+        mRenderPeak = std::max(mRenderPeak, renderMs);
+        mLastRenderSeconds = renderSeconds;
+
+        mNetworkSum += mNetworkFrameMs;
+        mNetworkFrameMs = 0.0f;
+    }
+
+    void Diagnostics::SampleStatus()
+    {
+        mCounters.ProcessMemoryMB = static_cast<float>(static_cast<double>(Platform::GetProcessMemoryBytes()) / (1024.0 * 1024.0));
+
+        if(AssetManager* assetManager = Core::GetAssetManager())
+            mCounters.LoadedAssetCount = assetManager->CountLoaded(mCounters.LoadedAssets);
+
+        if(ScriptEngine* scriptEngine = Core::GetScriptEngine())
+            mCounters.ScriptModules = scriptEngine->GetLoadedModuleCount();
+
+        Uint instances = 0;
+        if(const Ref<Scene> scene = Core::GetClient()->GetRuntimeScene())
+        {
+            for(const auto& [entity, scripts] : scene->GetRegistry().view<ScriptComponent>().each())
+            {
+                for(const ScriptEntry& entry : scripts.Scripts)
+                    instances += entry.IsInstantiated && entry.Instance.Env.valid() ? 1 : 0;
+            }
+        }
+        mCounters.ScriptInstances = instances;
+    }
+
     void Diagnostics::CaptureCounters()
     {
         Renderer* renderer = Core::GetRenderer();
@@ -239,12 +351,32 @@ namespace Surge
         const Ref<Scene> scene = Core::GetClient()->GetRuntimeScene();
         mCounters.Entities = scene ? static_cast<Uint>(scene->GetRegistry().alive()) : 0;
 
-        const NetStats& net = Core::GetNetwork()->GetStats();
+        Network* network = Core::GetNetwork();
+        const NetStats& net = network->GetStats();
         mCounters.NetRole = net.Role == NetRole::SERVER ? "server" : net.Role == NetRole::CLIENT ? "client" : "none";
         mCounters.NetPeers = net.Peers;
         mCounters.NetPingMs = net.PingMs;
         mCounters.NetKBInPerSec = net.KBInPerSec;
         mCounters.NetKBOutPerSec = net.KBOutPerSec;
+        mCounters.NetHttpPending = network->GetHttp().GetPendingCount();
+
+        Physics* physics = Core::GetPhysics();
+        int activeBodies = 0;
+        int totalBodies = 0;
+        physics->GetDebugStats(activeBodies, totalBodies);
+        mCounters.PhysicsBodies = static_cast<Uint>(totalBodies);
+        mCounters.PhysicsActiveBodies = static_cast<Uint>(activeBodies);
+        mCounters.PhysicsShapeCache = physics->GetShapeCacheSize();
+
+        const AudioStats audio = Core::GetAudioEngine()->GetStats();
+        mCounters.AudioSounds = audio.Sounds;
+        mCounters.AudioStreamingSounds = audio.StreamingSounds;
+        mCounters.AudioDecodedClips = audio.DecodedClips;
+        mCounters.AudioDecodedMB = static_cast<float>(static_cast<double>(audio.DecodedBytes) / (1024.0 * 1024.0));
+        mCounters.AudioBackend = audio.Backend;
+        mCounters.AudioSampleRate = audio.SampleRate;
+        mCounters.AudioChannels = audio.Channels;
+        mCounters.AudioRunning = audio.Running;
     }
 
     void Diagnostics::Publish()
@@ -255,6 +387,16 @@ namespace Surge
         mTimings.CPUWorkMs = mCPUWorkSum / frameSamples;
         mTimings.CPUWorkMaxMs = mCPUWorkPeak;
         mTimings.FPS = mTimings.FrameMs > 0.0f ? 1000.0f / mTimings.FrameMs : 0.0f;
+        mTimings.ScriptMs = mScriptSum / frameSamples;
+        mTimings.ScriptMaxMs = mScriptPeak;
+        mTimings.LuaAllocKBPerFrame = static_cast<float>(mLuaAllocKBSum / frameSamples);
+        mTimings.LuaAllocsPerFrame = static_cast<float>(mLuaAllocsSum / frameSamples);
+        mTimings.PhysicsMs = mPhysicsSum / frameSamples;
+        mTimings.PhysicsMaxMs = mPhysicsPeak;
+        mTimings.PhysicsStepsPerFrame = static_cast<float>(mPhysicsStepsSum / frameSamples);
+        mTimings.RenderMs = mRenderSum / frameSamples;
+        mTimings.RenderMaxMs = mRenderPeak;
+        mTimings.NetworkMs = mNetworkSum / frameSamples;
 
         mTimings.GPUTiming = mGPUSamples > 0;
         const float gpuSamples = static_cast<float>(std::max(mGPUSamples, 1u));
@@ -304,6 +446,12 @@ namespace Surge
     {
         mFrameSum = mFramePeak = 0.0f;
         mCPUWorkSum = mCPUWorkPeak = 0.0f;
+        mScriptSum = mScriptPeak = 0.0f;
+        mPhysicsSum = mPhysicsPeak = 0.0f;
+        mRenderSum = mRenderPeak = 0.0f;
+        mNetworkSum = 0.0f;
+        mPhysicsStepsSum = 0.0;
+        mLuaAllocKBSum = mLuaAllocsSum = 0.0;
         mFrameSamples = 0;
         mWindowTime = 0.0f;
         ResetGPUWindow();

@@ -33,6 +33,13 @@ namespace Surge
         float Distance = 0.0f;
     };
 
+    // Running totals since Initialize, Diagnostics turns them into per frame numbers
+    struct PhysicsStats
+    {
+        uint64_t Steps = 0;      // Fixed steps simulated
+        double StepSeconds = 0.0; // Inside the steps (snapshots + Jolt) while step timing is on, without the scripts' OnFixedUpdate
+    };
+
     struct BodyRuntimeData
     {
         glm::vec3 PreviousPosition { 0.0f };
@@ -104,6 +111,9 @@ namespace Surge
 
         float GetInterpolationAlpha() const { return mInterpolationAlpha; }
         void GetDebugStats(int& outActiveBodies, int& outTotalBodies);
+        const PhysicsStats& GetStats() const { return mStats; }
+        void SetStepTiming(bool enabled) { mStepTiming = enabled; } // Diagnostics, only while it measures
+        Uint GetShapeCacheSize() const { return static_cast<Uint>(mMeshShapes.size()); }
 
         // Paused: Update() no longer simulates, RequestStep() runs exactly one fixed tick on the next Update() (Editor pause/step)
         void SetPaused(bool paused) { mPaused = paused; mStepRequested = false; }
@@ -153,6 +163,8 @@ namespace Surge
         float mAccumulatedTime = 0.0f;
         bool mPaused = false;
         bool mStepRequested = false;
+        bool mStepTiming = false;
+        PhysicsStats mStats;
 
         void* mBPLayerInterface;
         void* mObjVsBPLayerFilter;

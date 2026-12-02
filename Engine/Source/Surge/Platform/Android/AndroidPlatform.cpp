@@ -9,6 +9,7 @@
 #include <dlfcn.h>
 #include <sys/resource.h>
 #include <sys/system_properties.h>
+#include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
 #include <algorithm>
@@ -94,6 +95,22 @@ namespace Surge
 
         const auto seconds = [](const timeval& time) { return static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_usec) * 1e-6; };
         return seconds(usage.ru_utime) + seconds(usage.ru_stime);
+    }
+
+    uint64_t Platform::GetProcessMemoryBytes()
+    {
+        // statm: total and resident pages. procfs, not the APK: plain stdio
+        FILE* file = std::fopen("/proc/self/statm", "r");
+        if(!file)
+            return 0;
+
+        unsigned long long totalPages = 0;
+        unsigned long long residentPages = 0;
+        const int read = std::fscanf(file, "%llu %llu", &totalPages, &residentPages);
+        std::fclose(file);
+        if(read != 2)
+            return 0;
+        return static_cast<uint64_t>(residentPages) * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
     }
 
     void Platform::OpenFolderInExplorer(const String& path)

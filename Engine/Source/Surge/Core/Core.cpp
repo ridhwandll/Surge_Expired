@@ -18,6 +18,7 @@
 #include "Surge/Network/Network.hpp"
 #include "Surge/ECS/SceneContext.hpp"
 #include "SurgeReflect/SurgeReflectRegistry.hpp"
+#include <chrono>
 
 #ifdef SURGE_PLATFORM_WINDOWS
 #include "Surge/Platform/Windows/WindowsWindow.hpp"
@@ -252,7 +253,16 @@ namespace Surge::Core
             }
             SetSuspended(false);
 
-            engine.GetNetwork()->Poll(); // Before physics: OnFixedUpdate/OnUpdate see this frame's messages
+            Diagnostics* diagnostics = engine.GetDiagnostics();
+            const bool measuring = diagnostics->IsMeasuring();
+            const auto timeNetwork = [&](auto&& call) {
+                const std::chrono::steady_clock::time_point start = measuring ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+                call();
+                if(measuring)
+                    diagnostics->AddNetworkTime(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count());
+            };
+
+            timeNetwork([&]() { engine.GetNetwork()->Poll(); }); // Before physics: OnFixedUpdate/OnUpdate see this frame's messages
             engine.GetPhysics()->Update(sCoreData.SurgeClock.GetSeconds() * sCoreData.SurgeClock.GetTimeScale());
             engine.GetClient()->OnUpdate();
             PerformanceOverlay::Update(); // After the frame was rendered: its widget changes show next frame, the GPU numbers are 2 frames old anyway
@@ -270,8 +280,8 @@ namespace Surge::Core
                 sCoreData.FrameEndCallbacks.clear();
             }
 
-            engine.GetNetwork()->Flush(); // Every send of the frame (frame-end callbacks included) leaves in one datagram per peer
-            engine.GetDiagnostics()->EndFrame(frameCapper.GetElapsedMilliseconds()); // The whole frame, before the cap sleeps
+            timeNetwork([&]() { engine.GetNetwork()->Flush(); }); // Every send of the frame (frame-end callbacks included) leaves in one datagram per peer
+            diagnostics->EndFrame(frameCapper.GetElapsedMilliseconds()); // The whole frame, before the cap sleeps
             frameCapper.EndFrameAndCap();
         }
     }

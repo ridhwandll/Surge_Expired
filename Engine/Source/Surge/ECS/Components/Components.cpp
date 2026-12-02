@@ -201,3 +201,12 @@ SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::AnimatorComponent)
     .AddVariable<&Surge::AnimatorComponent::ClipSource3>("ClipSource3")
     .AddVariable<&Surge::AnimatorComponent::ClipSource4>("ClipSource4")
 SURGE_REFLECT_CLASS_REGISTER_END()
+
+SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::PrefabInstanceComponent)
+    .AddVariable<&Surge::PrefabInstanceComponent::Prefab>("Prefab") // ContentHash and Overrides are serialized by hand (SceneFormat, SceneSourceIO)
+SURGE_REFLECT_CLASS_REGISTER_END()
+
+SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::PrefabLinkComponent)
+    .AddVariable<&Surge::PrefabLinkComponent::Instance>("Instance")
+    .AddVariable<&Surge::PrefabLinkComponent::Source>("Source")
+SURGE_REFLECT_CLASS_REGISTER_END()

@@ -79,11 +79,14 @@ namespace Surge
 
 
 #ifdef SURGE_DEBUG
-#define VK_CALL(res)                                                                        \
-    if (res != VK_SUCCESS)                                                                  \
-    {                                                                                       \
-        SG_ASSERT_INTERNAL("[Vulkan] Returned value: {0}", Surge::VKResultToStringyy(res)); \
-    }
+// Evaluated once: 'res' is usually the call itself, which the message would otherwise run a second time
+#define VK_CALL(res)                                                                                    \
+    do                                                                                                  \
+    {                                                                                                   \
+        const VkResult vkCallResult = (res);                                                            \
+        if (vkCallResult != VK_SUCCESS)                                                                 \
+            SG_ASSERT_INTERNAL("[Vulkan] Returned value: {0}", Surge::VKResultToStringyy(vkCallResult)); \
+    } while (0)
 #define SET_VK_DEBUG_NAME(rhi, objType, objHandle, name) (rhi).SetDebugName(objType, objHandle, name)
 #define SET_VMA_DEBUG_NAME(rhi, alloc, name) vmaSetAllocationName(rhi.GetAllocator(), alloc, name)
 #else

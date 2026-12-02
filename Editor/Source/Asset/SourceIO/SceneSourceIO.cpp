@@ -227,6 +227,35 @@ namespace Surge
         }
     }
 
+    // Prefab instance root: "ContentHash" and "Overrides": [ { "Source", "Path" }, ... ] next to the reflected "Prefab" ID
+    static void SerializePrefabLink(nlohmann::json& out, const PrefabInstanceComponent& component)
+    {
+        out["ContentHash"] = component.ContentHash;
+        nlohmann::json& overrides = out["Overrides"];
+        overrides = nlohmann::json::array();
+        for(const PrefabOverride& item : component.Overrides)
+            overrides.push_back({ { "Source", item.Source.Get() }, { "Path", item.Path } });
+    }
+
+    static void DeserializePrefabLink(const nlohmann::json& in, PrefabInstanceComponent& component)
+    {
+        component.ContentHash = in.value("ContentHash", 0ULL);
+        component.Overrides.clear();
+        const auto overrides = in.find("Overrides");
+        if(overrides == in.end() || !overrides->is_array())
+            return;
+
+        component.Overrides.reserve(overrides->size());
+        for(const nlohmann::json& item : *overrides)
+        {
+            PrefabOverride entry;
+            entry.Source = UUID(item.value("Source", 0ULL));
+            entry.Path = item.value("Path", String());
+            if(entry.Source.IsValid() && !entry.Path.empty())
+                component.Overrides.push_back(std::move(entry));
+        }
+    }
+
     template <typename XComponent>
     static void SerializeComponent(nlohmann::json& j, Entity& e)
     {
@@ -317,6 +346,8 @@ namespace Surge
                 SerializeScriptList(out, comp);
             else if constexpr(std::is_same_v<XComponent, UICanvasComponent>)
                 SerializeScriptFields(out, comp.Fields);
+            else if constexpr(std::is_same_v<XComponent, PrefabInstanceComponent>)
+                SerializePrefabLink(out, comp);
         }
     }
 
@@ -379,6 +410,8 @@ namespace Surge
             DeserializeScriptList(assetManager, inJson, comp);
         else if constexpr(std::is_same_v<XComponent, UICanvasComponent>)
             DeserializeScriptFields(inJson, comp.Fields);
+        else if constexpr(std::is_same_v<XComponent, PrefabInstanceComponent>)
+            DeserializePrefabLink(inJson, comp);
 
         for(const auto& [name, var] : clazz->GetVariables())
         {

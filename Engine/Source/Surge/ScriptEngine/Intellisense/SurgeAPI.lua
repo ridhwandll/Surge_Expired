@@ -126,7 +126,7 @@ function Property.Entity(tooltip) end
 --- Reference to an asset, picked by dropping it from the Content Browser. The script gets the asset's path
 --- (Assets-relative, e.g. "Meshes/Rock.glb"), ready for MeshC:SetMesh, AudioSourceC:SetAudioClip, Scene.Load...
 --- Saved by ID: renaming or moving the asset keeps the reference. nil when none is assigned.
----@param kind string|nil Accepted asset type: "MESH", "TEXTURE2D", "AUDIO", "MATERIAL", "SCRIPT", "FONT", "SCENE", "UI_LAYOUT", "PARTICLE_EFFECT" (nil = any)
+---@param kind string|nil Accepted asset type: "MESH", "TEXTURE2D", "AUDIO", "MATERIAL", "SCRIPT", "FONT", "SCENE", "UI_LAYOUT", "PARTICLE_EFFECT", "PREFAB" (nil = any)
 ---@param path string|nil Default asset path
 ---@param tooltip string|nil
 ---@return string|nil
@@ -189,6 +189,17 @@ function Scene.FindEntity(name) end
 ---@param name string
 ---@return Entity|nil
 function Scene.CreateEntity(name) end
+--- Spawns a copy of a prefab asset (.sprefab) in the running scene and returns its root entity, nil if the path is not a prefab.
+--- position/rotation (degrees) replace the prefab root's, parent attaches it to an entity. The copy's physics bodies start at that pose and
+--- its scripts already ran OnCreate + OnEnable, so you can configure them on the next line. Cheap after the first call (the prefab stays loaded).
+---   local enemy = Scene.Instantiate(Properties.EnemyPrefab, Math.Vec3.new(0, 1, 5))   -- Property.Asset("PREFAB")
+---   enemy:GetScript("Enemy").Target = entity   -- the callback's entity (scripts have no Self global)
+---@param prefabPath string
+---@param position Vec3|nil
+---@param rotation Vec3|nil
+---@param parent Entity|nil
+---@return Entity|nil
+function Scene.Instantiate(prefabPath, position, rotation, parent) end
 --- Switches to a fresh copy of a scene asset at the end of the frame. Modules, _G and Storage survive the switch,
 --- the old scene's scripts get OnDisable/OnDestroy. Returns false if the path is not a scene asset.
 ---   Scene.Load("Scenes/Level2.srg")   -- or a Property.Asset("SCENE") value
@@ -295,6 +306,11 @@ function Storage.Delete(key) end
 ---@field CPUName string CPU model without vendor marks and clock ("Intel Core i7-10750H", Android 12+: "QTI SM6115"), "" when unknown
 ---@field CPUThreads integer Logical CPU cores
 ---@field CPUUsage number Percent of every CPU thread the game used over the last second (0-100), -1 until the first second passed
+---@field ScriptMs number Lua callbacks (OnUpdate & co) per frame, including the garbage collection steps their allocations trigger
+---@field ScriptMaxMs number
+---@field LuaAllocKB number KB Lua allocated per frame: the garbage the GC has to collect again, keep it low on phones
+---@field LuaAllocs number Lua allocations per frame (tables, strings, closures, vectors...)
+---@field LuaMemoryMB number Lua heap in use (live data + garbage not collected yet)
 ---@field ScreenWidth integer
 ---@field ScreenHeight integer
 ---@field RenderWidth integer 3D scene resolution (render scale applied)
@@ -306,6 +322,19 @@ function Storage.Delete(key) end
 ---@field NetPingMs number
 ---@field NetKBIn number KB/s received over the last second (ENet wire bytes)
 ---@field NetKBOut number KB/s sent
+---@field NetMs number Network Poll + Flush per frame (ENet, discovery, HTTP callbacks, message handlers)
+---@field PhysicsMs number Physics steps per frame (Jolt), without OnFixedUpdate (that is in ScriptMs)
+---@field PhysicsMaxMs number
+---@field PhysicsSteps number Fixed steps per frame (averaged: 0.5 at 30 Hz physics in a 60 fps game)
+---@field PhysicsBodies integer
+---@field PhysicsActiveBodies integer Awake bodies, the rest sleep and cost nothing
+---@field RenderMs number Renderer CPU time per frame (render graph prepare/record, submit), without waiting on the GPU or display
+---@field RenderMaxMs number
+---@field AudioSounds integer Live sound instances
+---@field AudioMemoryMB number Decoded (non streaming) audio clips in memory
+---@field ProcessMemoryMB number Physical memory the game uses (0 when unknown), updated once a second
+---@field LoadedAssets integer Assets in memory, updated once a second
+---@field ScriptInstances integer Running entity scripts in the scene, updated once a second
 ---@field Groups DiagnosticsGroup[] Slowest first
 ---@field GroupCount integer
 ---@class Diagnostics
@@ -860,7 +889,8 @@ ParticleCullingMode = {
 ---@operator div(number|Vec2): Vec2
 ---@operator unm: Vec2
 local Vec2 = {}
---- Overwrites the components in place (the only mutating method, no allocation).
+--- Overwrites the components in place (no allocation). Operators and the other methods return a new vector (garbage the
+--- GC has to collect): in per frame code reuse vectors through Set, SetFrom and the *InPlace methods.
 ---@param x number
 ---@param y number
 function Vec2:Set(x, y) end
@@ -870,6 +900,35 @@ function Vec2:Unpack() end
 --- A new vector with the same components. Assignment (b = a) shares one vector, use Clone before calling Set on a copy.
 ---@return Vec2
 function Vec2:Clone() end
+--- Copies `other` into this vector and returns it (no allocation). Unlike `b = a`, the two stay separate vectors.
+---@param other Vec2
+---@return Vec2
+function Vec2:SetFrom(other) end
+--- this = this + other, returns this (no allocation): the in place methods chain, v:AddInPlace(a):MulInPlace(2)
+---@param other Vec2
+---@return Vec2
+function Vec2:AddInPlace(other) end
+--- this = this - other, returns this (no allocation).
+---@param other Vec2
+---@return Vec2
+function Vec2:SubInPlace(other) end
+--- this = this * other (a number scales, a vector multiplies per component), returns this (no allocation).
+---@param other number|Vec2
+---@return Vec2
+function Vec2:MulInPlace(other) end
+--- this = this + other * scale, returns this (no allocation): pos:AddScaledInPlace(velocity, dt) instead of pos + velocity * dt.
+---@param other Vec2
+---@param scale number
+---@return Vec2
+function Vec2:AddScaledInPlace(other, scale) end
+--- this = Lerp(this, target, t), returns this (no allocation).
+---@param target Vec2
+---@param t number
+---@return Vec2
+function Vec2:LerpInPlace(target, t) end
+--- Normalizes this vector (zero stays zero), returns this (no allocation).
+---@return Vec2
+function Vec2:NormalizeInPlace() end
 --- Length (magnitude).
 ---@return number
 function Vec2:Length() end
@@ -978,7 +1037,8 @@ function Vec2:Approximately(other, epsilon) end
 ---@operator div(number|Vec3): Vec3
 ---@operator unm: Vec3
 local Vec3 = {}
---- Overwrites the components in place (the only mutating method, no allocation).
+--- Overwrites the components in place (no allocation). Operators and the other methods return a new vector (garbage the
+--- GC has to collect): in per frame code reuse vectors through Set, SetFrom and the *InPlace methods.
 ---@param x number
 ---@param y number
 ---@param z number
@@ -989,6 +1049,35 @@ function Vec3:Unpack() end
 --- A new vector with the same components. Assignment (b = a) shares one vector, use Clone before calling Set on a copy.
 ---@return Vec3
 function Vec3:Clone() end
+--- Copies `other` into this vector and returns it (no allocation). Unlike `b = a`, the two stay separate vectors.
+---@param other Vec3
+---@return Vec3
+function Vec3:SetFrom(other) end
+--- this = this + other, returns this (no allocation): the in place methods chain, v:AddInPlace(a):MulInPlace(2)
+---@param other Vec3
+---@return Vec3
+function Vec3:AddInPlace(other) end
+--- this = this - other, returns this (no allocation).
+---@param other Vec3
+---@return Vec3
+function Vec3:SubInPlace(other) end
+--- this = this * other (a number scales, a vector multiplies per component), returns this (no allocation).
+---@param other number|Vec3
+---@return Vec3
+function Vec3:MulInPlace(other) end
+--- this = this + other * scale, returns this (no allocation): pos:AddScaledInPlace(velocity, dt) instead of pos + velocity * dt.
+---@param other Vec3
+---@param scale number
+---@return Vec3
+function Vec3:AddScaledInPlace(other, scale) end
+--- this = Lerp(this, target, t), returns this (no allocation).
+---@param target Vec3
+---@param t number
+---@return Vec3
+function Vec3:LerpInPlace(target, t) end
+--- Normalizes this vector (zero stays zero), returns this (no allocation).
+---@return Vec3
+function Vec3:NormalizeInPlace() end
 --- A Vec2 of x and y.
 ---@return Vec2
 function Vec3:XY() end
@@ -1100,7 +1189,8 @@ function Vec3:Approximately(other, epsilon) end
 ---@operator div(number|Vec4): Vec4
 ---@operator unm: Vec4
 local Vec4 = {}
---- Overwrites the components in place (the only mutating method, no allocation).
+--- Overwrites the components in place (no allocation). Operators and the other methods return a new vector (garbage the
+--- GC has to collect): in per frame code reuse vectors through Set, SetFrom and the *InPlace methods.
 ---@param x number
 ---@param y number
 ---@param z number
@@ -1112,6 +1202,35 @@ function Vec4:Unpack() end
 --- A new vector with the same components. Assignment (b = a) shares one vector, use Clone before calling Set on a copy.
 ---@return Vec4
 function Vec4:Clone() end
+--- Copies `other` into this vector and returns it (no allocation). Unlike `b = a`, the two stay separate vectors.
+---@param other Vec4
+---@return Vec4
+function Vec4:SetFrom(other) end
+--- this = this + other, returns this (no allocation): the in place methods chain, v:AddInPlace(a):MulInPlace(2)
+---@param other Vec4
+---@return Vec4
+function Vec4:AddInPlace(other) end
+--- this = this - other, returns this (no allocation).
+---@param other Vec4
+---@return Vec4
+function Vec4:SubInPlace(other) end
+--- this = this * other (a number scales, a vector multiplies per component), returns this (no allocation).
+---@param other number|Vec4
+---@return Vec4
+function Vec4:MulInPlace(other) end
+--- this = this + other * scale, returns this (no allocation): pos:AddScaledInPlace(velocity, dt) instead of pos + velocity * dt.
+---@param other Vec4
+---@param scale number
+---@return Vec4
+function Vec4:AddScaledInPlace(other, scale) end
+--- this = Lerp(this, target, t), returns this (no allocation).
+---@param target Vec4
+---@param t number
+---@return Vec4
+function Vec4:LerpInPlace(target, t) end
+--- Normalizes this vector (zero stays zero), returns this (no allocation).
+---@return Vec4
+function Vec4:NormalizeInPlace() end
 --- A Vec2 of x and y.
 ---@return Vec2
 function Vec4:XY() end
@@ -2307,6 +2426,25 @@ local TransformComponent = {}
 --- Position = Position + offset (parent space, not along the entity's own axes).
 ---@param offset Vec3
 function TransformComponent:Translate(offset) end
+--- Position = Position + direction * amount, no Vec3 created: entity.TransformC:TranslateScaled(velocity, dt)
+---@param direction Vec3
+---@param amount number
+function TransformComponent:TranslateScaled(direction, amount) end
+--- Copies Position into `out` and returns it (no allocation; reading .Position creates a new Vec3 each time).
+--- Without `out`, a new Vec3 like .Position.
+---   local pos = Math.Vec3.new() -- once, e.g. at the top of the script
+---   t:GetPosition(pos):AddScaledInPlace(velocity, dt); t.Position = pos
+---@param out Vec3|nil
+---@return Vec3
+function TransformComponent:GetPosition(out) end
+--- Copies Rotation (Euler degrees) into `out` and returns it (no allocation). Without `out`, a new Vec3.
+---@param out Vec3|nil
+---@return Vec3
+function TransformComponent:GetRotation(out) end
+--- Copies Scale into `out` and returns it (no allocation). Without `out`, a new Vec3.
+---@param out Vec3|nil
+---@return Vec3
+function TransformComponent:GetScale(out) end
 --- Rotation = Rotation + offset (Euler degrees).
 ---   entity.TransformC:Rotate(Math.Vec3.new(0, 90 * dt, 0)) -- spins 90 degrees a second around Y
 ---@param offset Vec3
@@ -2843,6 +2981,10 @@ function Entity:DestroyImmediate() end
 ---@param targetName string
 ---@return Entity
 function Entity:FindEntityByName(targetName) end
+
+--- Asset path of the prefab this entity is the root of (placed in the Editor or spawned with Scene.Instantiate), nil otherwise.
+---@return string|nil
+function Entity:GetPrefab() end
 
 --- Creates a new entity (with a Name and Transform) in this entity's scene. It is not parented: call :SetParent(entity) for that.
 ---@param name string

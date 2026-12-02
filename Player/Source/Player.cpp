@@ -4,6 +4,7 @@
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Surge/Graphics/UISystem/UIManager.hpp"
+#include "Surge/ScriptEngine/ScriptEngine.hpp"
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -61,7 +62,9 @@ namespace Surge
         mActiveScene = next;
         Core::GetRenderer()->GetUIManager().ClearCanvases(); // Roots set with SetUIRoot() by the old scene's scripts
 
-        // The old scene is gone: free what only it used (the next scene already holds its own assets, shared ones stay)
+        // The old scene is gone: collect its Lua garbage first (dead userdata still hold asset Refs), then free what only it used
+        // (the next scene already holds its own assets, shared ones stay)
+        Core::GetScriptEngine()->CollectGarbage();
         mAssetManager->UnloadUnreferenced();
 
         const glm::vec2 size = Core::GetWindow()->GetSize();

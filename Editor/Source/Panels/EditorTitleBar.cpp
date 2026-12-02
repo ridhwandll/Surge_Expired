@@ -13,6 +13,8 @@
 #include "Console/EditorConsole.hpp"
 #include "Panels/ConsolePanel.hpp"
 #include "Panels/ContentBrowserPanel.hpp"
+#include "Panels/DiagnosticsPanel.hpp"
+#include "Panels/ProjectSettingsPanel.hpp"
 #include "Panels/UIEditorPanel.hpp"
 
 #include <algorithm>
@@ -386,10 +388,13 @@ namespace Surge
 
         const AssetID sceneID = mEditor->GetCurrentScene()->GetID();
         AssetManager* assetManager = Core::GetAssetManager();
-        const String sceneName = sceneID && assetManager->IsRegistered(sceneID) ? Filesystem::GetFilenameWithoutExt(assetManager->GetMetadata(sceneID).RelativePath) : String("Untitled");
+        String sceneName = sceneID && assetManager->IsRegistered(sceneID) ? Filesystem::GetFilenameWithoutExt(assetManager->GetMetadata(sceneID).RelativePath) : String("Untitled");
+        const bool prefabMode = mEditor->IsEditingPrefab() && !mEditor->IsPlaying();
+        if(prefabMode && assetManager->IsRegistered(mEditor->GetEditedPrefab()))
+            sceneName = std::format("Prefab: {}", Filesystem::GetFilenameWithoutExt(assetManager->GetMetadata(mEditor->GetEditedPrefab()).RelativePath));
         ImGui::PushFont(EditorUI::RegularFont(), FONT_SIZE);
         const ImVec2 sceneSize = ImGui::CalcTextSize(sceneName.c_str());
-        drawList->AddText(ImVec2(cursor, std::floor(centerY - sceneSize.y * 0.5f)), ImGui::GetColorU32(sPalette.DimText), sceneName.c_str());
+        drawList->AddText(ImVec2(cursor, std::floor(centerY - sceneSize.y * 0.5f)), prefabMode ? EditorUI::ToU32(Colors::Asset::Prefab) : ImGui::GetColorU32(sPalette.DimText), sceneName.c_str());
         ImGui::PopFont();
         cursor += sceneSize.x;
 
@@ -500,12 +505,26 @@ namespace Surge
             return rightX;
         }
 
+        // Clickable like the console counters: opens the Diagnostics panel
+        constexpr float paddingX = 6.0f;
+        ImGui::SetCursorPos(ImVec2(rightX - width - paddingX, std::floor((HEIGHT - ITEM_HEIGHT) * 0.5f)));
+        if(ImGui::InvisibleButton("##FrameStats", ImVec2(width + paddingX * 2.0f, ITEM_HEIGHT)))
+            mEditor->GetPanelManager().GetPanel<DiagnosticsPanel>()->Open(DiagnosticsPanel::Tab::OVERVIEW);
+        const bool hovered = ImGui::IsItemHovered();
         ImDrawList* drawList = ImGui::GetWindowDrawList();
+        if(hovered)
+        {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            drawList->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::GetColorU32(ImGui::IsItemActive() ? sPalette.Active : sPalette.Hover), ITEM_ROUNDING);
+        }
+
         const float x = mWindowPos.x + rightX - width;
         const float y = std::floor(mWindowPos.y + (HEIGHT - frameTimeSize.y) * 0.5f);
         drawList->AddText(ImVec2(x, y), ImGui::GetColorU32(sPalette.DimText), mFrameTimeText.c_str());
         drawList->AddText(ImVec2(x + frameTimeSize.x + gap, y), ImGui::GetColorU32(sPalette.Text), mFpsText.c_str());
         ImGui::PopFont();
+        if(hovered)
+            EditorUI::ItemTooltip("Averaged frame time. Click to open the Diagnostics panel");
         return rightX - width;
     }
 
@@ -708,6 +727,8 @@ namespace Surge
 
         EditorUI::StyledSeparator();
 
+        if(EditorUI::StyledMenuItem("Project Settings..."))
+            mEditor->GetPanelManager().GetPanel<ProjectSettingsPanel>()->Open(ProjectSettingsPanel::Page::GENERAL);
         if(EditorUI::StyledMenuItem("Show Project in Explorer"))
             Platform::OpenFolderInExplorer(Filesystem::GetParentPath(mEditor->GetProjectFilePath()).string());
         if(EditorUI::StyledMenuItem("Close Project"))

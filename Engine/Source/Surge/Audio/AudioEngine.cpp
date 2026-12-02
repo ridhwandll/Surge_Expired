@@ -3,6 +3,7 @@
 #include "Audio.hpp"
 #include <miniaudio/miniaudio.h>
 #include <glm/common.hpp>
+#include <algorithm>
 #include <format>
 
 namespace Surge
@@ -17,7 +18,9 @@ namespace Surge
     };
 
     static ma_engine* sAudioEngine = nullptr;
+    static bool sAudioReady = false; // ma_engine_init succeeded
     static Uint sClipCounter = 0;
+    static AudioStats sStats;        // Counters only, the device fields are filled by GetStats
 
     static FORCEINLINE ma_sound* GetSound(AudioID audioId)
     {
@@ -30,6 +33,7 @@ namespace Surge
         ma_engine_config config = ma_engine_config_init();
 
         const ma_result result = ma_engine_init(&config, sAudioEngine);
+        sAudioReady = result == MA_SUCCESS;
         if(result != MA_SUCCESS)
             Log<Severity::Error>("[AudioEngine] Failed to initialize miniaudio! ({})", static_cast<int>(result));
 
@@ -41,6 +45,7 @@ namespace Surge
         ma_engine_uninit(sAudioEngine);
         delete sAudioEngine;
         sAudioEngine = nullptr;
+        sAudioReady = false;
     }
 
     void AudioEngine::Suspend()
@@ -106,6 +111,8 @@ namespace Surge
         }
 
         clip.mRegisteredName = name;
+        sStats.DecodedClips++;
+        sStats.DecodedBytes += clip.mDecodedFrames.size() * sizeof(int16_t);
         return true;
     }
 
@@ -117,6 +124,8 @@ namespace Surge
         if(sAudioEngine)
             ma_resource_manager_unregister_data(ma_engine_get_resource_manager(sAudioEngine), clip.mRegisteredName.c_str());
         clip.mRegisteredName.clear();
+        sStats.DecodedClips--;
+        sStats.DecodedBytes -= std::min<uint64_t>(sStats.DecodedBytes, clip.mDecodedFrames.size() * sizeof(int16_t));
     }
 
     AudioID AudioEngine::CreateAudio(const Ref<Audio>& clip, bool isStreaming, bool isSpatialized)
@@ -150,6 +159,10 @@ namespace Surge
             delete instance;
             return nullptr;
         }
+
+        sStats.Sounds++;
+        if(instance->HasDecoder)
+            sStats.StreamingSounds++;
         return static_cast<AudioID>(instance);
     }
 
@@ -161,8 +174,28 @@ namespace Surge
         SoundInstance* instance = static_cast<SoundInstance*>(audioId);
         ma_sound_uninit(&instance->Sound);
         if(instance->HasDecoder)
+        {
             ma_decoder_uninit(&instance->Decoder);
+            sStats.StreamingSounds--;
+        }
+        sStats.Sounds--;
         delete instance; // Last Ref to the clip: ~Audio unregisters it
+    }
+
+    AudioStats AudioEngine::GetStats() const
+    {
+        AudioStats stats = sStats;
+        if(!sAudioReady)
+            return stats;
+
+        if(const ma_device* device = ma_engine_get_device(sAudioEngine))
+        {
+            stats.Backend = ma_get_backend_name(device->pContext->backend);
+            stats.Running = ma_device_get_state(device) == ma_device_state_started;
+        }
+        stats.SampleRate = ma_engine_get_sample_rate(sAudioEngine);
+        stats.Channels = ma_engine_get_channels(sAudioEngine);
+        return stats;
     }
 
     const Audio* AudioEngine::GetClip(AudioID audioId) const

@@ -2,6 +2,8 @@
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/ECS/Components/ScriptComponent.hpp"
+#include "Surge/ECS/Prefab.hpp"
+#include "Surge/Asset/Format/Scene/SerializableComponents.hpp"
 
 #include "Surge/Core/Profiler.hpp"
 #include "Surge/Core/Window/Window.hpp"
@@ -16,15 +18,23 @@
 #include "Surge/Graphics/UISystem/UILayout.hpp"
 
 #include <regex>
+#include <algorithm>
+#include <unordered_map>
+#include <utility>
 #include "Surge/Audio/AudioEngine.hpp"
 #include "Surge/Audio/Audio.hpp"
 
 namespace Surge
 {
-    Scene::Scene(const String& name, const SceneContext& context)
+    Scene::Scene(const String& name, const SceneContext& context, bool addStartupEntities)
         : mName(name), mContext(context)
     {
-        AddStartupEntities();
+        // Any entity created or destroyed (registry.clear() included) invalidates the UUID map, FindEntityByUUID rebuilds it on the next miss
+        mRegistry.on_construct<IDComponent>().connect<&Scene::OnEntityIDChanged>(this);
+        mRegistry.on_destroy<IDComponent>().connect<&Scene::OnEntityIDChanged>(this);
+
+        if(addStartupEntities)
+            AddStartupEntities();
 
         // Are these good here?
         mRegistry.on_destroy<ScriptComponent>().connect<&Scene::OnScriptDestroyed>(this);
@@ -440,43 +450,66 @@ namespace Surge
         ProcessPendingEntityDestructions();
     }
 
+    // Copies keep no live state of the original: physics bodies, Lua instances, sounds and UI canvases belong to it alone
     template <typename T>
-    static void CopyComponent(entt::registry& dstRegistry, entt::registry& srcRegistry, const std::unordered_map<UUID, entt::entity>& enttMap)
+    static void ResetRuntimeState([[maybe_unused]] T& component)
     {
-        auto components = srcRegistry.view<T>();
-        for(entt::entity srcEntity : components)
+        if constexpr(std::is_same_v<T, TransformComponent>)
+            component.MarkDirty();
+        else if constexpr(std::is_same_v<T, RigidbodyComponent>)
+            component.RuntimeBodyID = 0xFFFFFFFFu; // JPH::BodyID's invalid value, the copy gets its own body
+        else if constexpr(std::is_same_v<T, ConvexColliderComponent>)
+            component.IsDirty = true;
+        else if constexpr(std::is_same_v<T, AudioSourceComponent>)
         {
-            entt::entity destEntity = enttMap.at(srcRegistry.get<IDComponent>(srcEntity).ID);
-            auto& srcComponent = srcRegistry.get<T>(srcEntity);
-
-            // We need to preserve the entt::entity to point to correct entity while copying
-            if constexpr(std::is_same_v<T, RelationshipComponent>)
+            component.RuntimeID = nullptr;
+            component.IsInitialized = false;
+            component.IsPlaying = false;
+        }
+        else if constexpr(std::is_same_v<T, ScriptComponent>)
+        {
+            for(ScriptEntry& entry : component.Scripts)
             {
-                RelationshipComponent destComponent;
-
-                auto MapEntity = [&](Uint oldEntUint) -> Uint {
-                    if(oldEntUint == RELATIONSHIP_NULL)
-                        return RELATIONSHIP_NULL;
-
-                    entt::entity oldEnt = static_cast<entt::entity>(oldEntUint);
-                    UUID oldUUID = srcRegistry.get<IDComponent>(oldEnt).ID;
-                    entt::entity newEnt = enttMap.at(oldUUID);
-                    return static_cast<Uint>(newEnt);
-                    };
-
-                destComponent.Parent = MapEntity(srcComponent.Parent);
-                destComponent.FirstChild = MapEntity(srcComponent.FirstChild);
-                destComponent.PreviousSibling = MapEntity(srcComponent.PreviousSibling);
-                destComponent.NextSibling = MapEntity(srcComponent.NextSibling);
-                destComponent.ChildrenCount = srcComponent.ChildrenCount;
-
-                dstRegistry.emplace_or_replace<T>(destEntity, destComponent);
-            }
-            else
-            {
-                dstRegistry.emplace_or_replace<T>(destEntity, srcComponent);
+                entry.Instance = ScriptInstance();
+                entry.IsInstantiated = false;
+                entry.IsEnabled = false;
+                entry.StartedThisFrame = false;
             }
         }
+        else if constexpr(std::is_same_v<T, UICanvasComponent>)
+        {
+            component.Instance = ScriptInstance();
+            component.IsInstantiated = false;
+            component.RuntimeCanvasID = 0;
+        }
+    }
+
+    // IDComponent and RelationshipComponent are the caller's: a copy has its own UUID and links
+    template <typename T>
+    static void CopyComponentIfPresent([[maybe_unused]] entt::registry& dst, [[maybe_unused]] entt::entity dstEntity, [[maybe_unused]] entt::registry& src, [[maybe_unused]] entt::entity srcEntity)
+    {
+        if constexpr(!std::is_same_v<T, IDComponent> && !std::is_same_v<T, RelationshipComponent>)
+        {
+            const T* component = src.try_get<T>(srcEntity);
+            if(!component)
+                return;
+
+            T* copy = nullptr;
+            if(&dst == &src)
+            {
+                const T value = *component; // The pool of the same registry may grow while emplacing
+                copy = &dst.emplace_or_replace<T>(dstEntity, value);
+            }
+            else
+                copy = &dst.emplace_or_replace<T>(dstEntity, *component);
+            ResetRuntimeState(*copy);
+        }
+    }
+
+    template <typename... Components>
+    static void CopyComponents(entt::registry& dst, entt::entity dstEntity, entt::registry& src, entt::entity srcEntity)
+    {
+        (CopyComponentIfPresent<Components>(dst, dstEntity, src, srcEntity), ...);
     }
 
     void Scene::CopyTo(Scene* other)
@@ -486,53 +519,241 @@ namespace Surge
 
         std::unordered_map<UUID, entt::entity> enttMap;
         auto idComponents = mRegistry.view<IDComponent>();
-        for (entt::entity entity : idComponents)
+        enttMap.reserve(idComponents.size());
+        for(entt::entity entity : idComponents)
         {
-            UUID uuid = mRegistry.get<IDComponent>(entity).ID;
+            const UUID uuid = mRegistry.get<IDComponent>(entity).ID;
             Entity e;
             other->CreateEntityWithID(e, uuid, "");
             enttMap[uuid] = e.Raw();
         }
 
-        CopyComponent<NameComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<RelationshipComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<TransformComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<SpriteRendererComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<MeshComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<CameraComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<LightComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<EnvironmentComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<RendererSettingsComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<TextComponent>(other->mRegistry, mRegistry, enttMap);
+        // Links are entt handles: mapped through the UUIDs
+        auto mapEntity = [&](Uint oldEntity) -> Uint {
+            if(oldEntity == RELATIONSHIP_NULL)
+                return RELATIONSHIP_NULL;
+            const UUID oldUUID = mRegistry.get<IDComponent>(static_cast<entt::entity>(oldEntity)).ID;
+            return static_cast<Uint>(enttMap.at(oldUUID));
+        };
 
-        CopyComponent<RigidbodyComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<BoxColliderComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<SphereColliderComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<CapsuleColliderComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<CylinderColliderComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<ConvexColliderComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<MeshColliderComponent>(other->mRegistry, mRegistry, enttMap);
+        for(entt::entity entity : idComponents)
+        {
+            const entt::entity destEntity = enttMap.at(mRegistry.get<IDComponent>(entity).ID);
+            CopyComponents<SERIALIZABLE_COMPONENTS>(other->mRegistry, destEntity, mRegistry, entity);
 
-        CopyComponent<ScriptComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<UICanvasComponent>(other->mRegistry, mRegistry, enttMap);
+            if(const RelationshipComponent* rel = mRegistry.try_get<RelationshipComponent>(entity))
+            {
+                RelationshipComponent destRel;
+                destRel.Parent = mapEntity(rel->Parent);
+                destRel.FirstChild = mapEntity(rel->FirstChild);
+                destRel.PreviousSibling = mapEntity(rel->PreviousSibling);
+                destRel.NextSibling = mapEntity(rel->NextSibling);
+                destRel.ChildrenCount = rel->ChildrenCount;
+                other->mRegistry.emplace_or_replace<RelationshipComponent>(destEntity, destRel);
+            }
+        }
+    }
 
-        CopyComponent<AudioListenerComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<AudioSourceComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<ParticleSystemComponent>(other->mRegistry, mRegistry, enttMap);
-        CopyComponent<AnimatorComponent>(other->mRegistry, mRegistry, enttMap);
+    void Scene::OnEntityIDChanged(entt::registry&, entt::entity)
+    {
+        mEntityMapDirty = true;
+    }
+
+    void Scene::SetEntityID(Entity entity, UUID id)
+    {
+        entity.GetComponent<IDComponent>().ID = id;
+        mEntityMapDirty = true;
+    }
+
+    void Scene::RebuildEntityMap()
+    {
+        mEntityMap.clear();
+        auto view = mRegistry.view<IDComponent>();
+        mEntityMap.reserve(view.size());
+        for(entt::entity entity : view)
+            mEntityMap[view.get<IDComponent>(entity).ID] = entity;
+        mEntityMapDirty = false;
     }
 
     Entity Scene::FindEntityByUUID(UUID id)
     {
-        auto view = mRegistry.view<IDComponent>();
-        for (const auto& entity : view)
+        if(!id.IsValid())
+            return {};
+
+        if(!mEntityMapDirty)
         {
-            auto& idComponent = mRegistry.get<IDComponent>(entity);
-            if (idComponent.ID == id)
-                return Entity(entity, this);
+            const auto it = mEntityMap.find(id);
+            if(it == mEntityMap.end())
+                return {};
+
+            // A handle reused by a newer entity, or an ID rewritten in place: rebuild below
+            const IDComponent* idComponent = mRegistry.valid(it->second) ? mRegistry.try_get<IDComponent>(it->second) : nullptr;
+            if(idComponent && idComponent->ID == id)
+                return Entity(it->second, this);
         }
 
-        return Entity {};
+        RebuildEntityMap();
+        const auto it = mEntityMap.find(id);
+        return it != mEntityMap.end() ? Entity(it->second, this) : Entity {};
+    }
+
+    // Links 'child', which has no links yet, as the last child of 'parent', after 'lastChild' (null: 'parent' has no children yet).
+    // O(1): SetParent walks the sibling chain to find its end, which makes filling a wide parent quadratic
+    static void AppendChild(entt::registry& registry, entt::entity child, entt::entity parent, entt::entity lastChild)
+    {
+        RelationshipComponent& childRel = registry.get<RelationshipComponent>(child);
+        RelationshipComponent& parentRel = registry.get<RelationshipComponent>(parent);
+        childRel.Parent = static_cast<Uint>(parent);
+        if(lastChild == entt::null)
+            parentRel.FirstChild = static_cast<Uint>(child);
+        else
+        {
+            registry.get<RelationshipComponent>(lastChild).NextSibling = static_cast<Uint>(child);
+            childRel.PreviousSibling = static_cast<Uint>(lastChild);
+        }
+        parentRel.ChildrenCount++;
+    }
+
+    // (Rid) Holyfkn brainfog, read these very useful comments for future undertanding of the prefab system
+    // sourceRoot: the root of the tree to copy. A prefab's template root (Instantiate), or an entity of this scene (CopyEntityTree)
+    // parent: an entity of this scene the copied root goes under, null for the scene root
+    // prefab: set when sourceRoot is that prefab's template root, the copy then becomes an instance of it
+    Entity Scene::CopyTree(Entity sourceRoot, Entity parent, const Prefab* prefab)
+    {
+        if(!sourceRoot)
+            return {};
+
+        // The prefab's template registry, or this scene's own one when duplicating
+        entt::registry& sourceRegistry = sourceRoot.GetScene()->GetRegistry();
+
+        // The tree in pre-order (root first, every parent before its children), each entry with its parent's index in the list.
+        // Entry i is copied at step i, so a child always finds its parent's copy already made, at nodes[tree[i].Parent]
+        Vector<PrefabUtils::TreeEntry> tree;
+        PrefabUtils::CollectTree(sourceRoot, tree);
+
+        // What the loop remembers per source entity (same index as 'tree')
+        struct Node
+        {
+            entt::entity Copy = entt::null;      // Its copy in this scene
+            entt::entity LastChild = entt::null; // The copy's last child so far: the next one is appended after it
+        };
+        Vector<Node> nodes(tree.size());
+
+        // Old UUID -> new UUID of every copy, for the remap pass after the loop (sorted there, then binary searched)
+        Vector<PrefabUtils::IDRemap> idMap;
+        idMap.reserve(tree.size());
+
+        // Prefab links are Editor data (PrefabLinkComponent): the Player's copies and spawns never get or remap any
+        const bool editorData = mContext.AssetManager_ && mContext.AssetManager_->IsEditorDataEnabled();
+        const UUID sourceRootID = sourceRegistry.get<IDComponent>(tree.front().Handle).ID;
+        for(size_t i = 0; i < tree.size(); i++)
+        {
+            const entt::entity source = tree[i].Handle;
+            const UUID oldID = sourceRegistry.get<IDComponent>(source).ID;
+            const UUID newID = UUID(); // Every copy is a new entity, prefab links are data (PrefabLinkComponent)
+            Node& node = nodes[i];
+
+            // The entity and its components. ID and Relationship are not copied: the copy has its own UUID and links
+            Entity copy;
+            CreateEntityWithID(copy, newID, "");
+            CopyComponents<SERIALIZABLE_COMPONENTS>(mRegistry, copy.Raw(), sourceRegistry, source);
+            node.Copy = copy.Raw();
+            idMap.emplace_back(oldID.Get(), newID.Get());
+
+            // A spawned prefab: every copy links to the template entity it comes from. Instance is written in the template's terms (its root),
+            // the remap pass below turns it into the new root like the link of any copied instance
+            if(prefab && editorData)
+                mRegistry.emplace_or_replace<PrefabLinkComponent>(node.Copy, sourceRootID, oldID);
+
+            // The hierarchy: appended in pre-order, so siblings keep their order. The root joins 'parent' (an existing chain) if given
+            if(i > 0)
+            {
+                Node& parentNode = nodes[tree[i].Parent];
+                AppendChild(mRegistry, node.Copy, parentNode.Copy, parentNode.LastChild);
+                parentNode.LastChild = node.Copy;
+            }
+            else if(parent)
+                SetParent(copy, parent);
+        }
+
+        // UUID references must point at the copies when their target was copied, the others stay: Entity fields of scripts and UI canvases,
+        // and prefab links (a copy stays part of an instance only when its instance root was copied too). A separate pass because a reference
+        // may point at an entity copied after the one holding it
+        PrefabUtils::SortRemaps(idMap);
+        for(const Node& node : nodes)
+        {
+            const Entity copy(node.Copy, this);
+            PrefabUtils::RemapEntityReferences(copy, idMap);
+            if(editorData)
+                PrefabUtils::RemapPrefabLink(copy, idMap);
+        }
+
+        // A spawned prefab: the root carries the instance's data. A fresh instance has no overrides
+        Entity root(nodes.front().Copy, this);
+        if(prefab)
+        {
+            PrefabInstanceComponent& instance = mRegistry.emplace_or_replace<PrefabInstanceComponent>(root.Raw());
+            instance.Prefab = prefab->GetID();
+            instance.ContentHash = prefab->GetContentHash();
+            instance.Overrides.clear();
+        }
+        return root;
+    }
+
+    Entity Scene::CopyEntityTree(Entity root, Entity parent)
+    {
+        SURGE_PROFILE_FUNC("Scene::CopyEntityTree");
+
+        const bool wasDeferring = std::exchange(mDeferBodies, true);
+        Entity copy = CopyTree(root, parent, nullptr);
+        mDeferBodies = wasDeferring;
+        if(!mDeferBodies)
+            FlushDeferredBodies();
+
+        if(copy && mIsRunning)
+            StartScripts(copy);
+        return copy;
+    }
+
+    Entity Scene::Instantiate(const Prefab& prefab, Entity parent, const glm::vec3* position, const glm::vec3* rotation)
+    {
+        SURGE_PROFILE_FUNC("Scene::Instantiate");
+
+        Entity templateRoot = prefab.GetRoot();
+        if(!templateRoot)
+        {
+            Log<Severity::Error>("[Scene] Instantiate: the prefab {} has no root entity", prefab.GetID().Get());
+            return {};
+        }
+
+        const bool wasDeferring = std::exchange(mDeferBodies, true);
+        Entity root = CopyTree(templateRoot, parent, &prefab);
+        TransformComponent& transform = root.GetComponent<TransformComponent>();
+        if(position)
+            transform.Position = *position;
+        if(rotation)
+            transform.Rotation = *rotation;
+        transform.MarkDirty();
+
+        mDeferBodies = wasDeferring;
+        if(!mDeferBodies)
+            FlushDeferredBodies();
+
+        if(mIsRunning)
+            StartScripts(root);
+        return root;
+    }
+
+    void Scene::FlushDeferredBodies()
+    {
+        // In place: mDeferBodies is off here, so OnColliderAdded creates the bodies and never appends. clear() keeps the capacity
+        SG_ASSERT(!mDeferBodies, "[Scene] FlushDeferredBodies called while bodies are deferred: OnColliderAdded would append to the list being iterated");
+        for(entt::entity entity : mDeferredBodies)
+        {
+            if(mRegistry.valid(entity))
+                OnColliderAdded(mRegistry, entity);
+        }
+        mDeferredBodies.clear();
     }
 
     void Scene::CreateEntity(Entity& outEntity, const String& name)
@@ -581,61 +802,25 @@ namespace Surge
 
     Entity Scene::DuplicateEntity(Entity entity)
     {
-        if(entity.GetComponent<RelationshipComponent>().Parent != entt::null)
-        {
-            Log<Severity::Warn>("Scene::DuplicateEntity: Entity with a parent cannot be duplicated yet!");
-            return Entity(entt::null, nullptr);
-        }
+        if(!entity)
+            return {};
 
-        Entity newEntity;
+        const Uint parentHandle = entity.GetComponent<RelationshipComponent>().Parent;
+        const Entity parent = parentHandle != RELATIONSHIP_NULL ? Entity(static_cast<entt::entity>(parentHandle), this) : Entity {};
+        const String originalName = entity.GetComponent<NameComponent>().Name;
 
-        String originalName = entity.GetComponent<NameComponent>().Name;
-        String newName = originalName;
+        Entity clone = CopyEntityTree(entity, parent);
+        if(!clone)
+            return clone;
 
-        std::regex re("(.*) \\(([0-9]+)\\)$"); // Regex to check if the name already ends with " (Number)"
+        // "Cube" -> "Cube (1)", "Cube (1)" -> "Cube (2)"
+        String newName = std::format("{} (1)", originalName);
+        std::regex re("(.*) \\(([0-9]+)\\)$");
         std::smatch match;
-        if(std::regex_match(originalName, match, re))
-        {
-            // match[1] -> Base name ("Cube")
-            // match[2] -> Number ("1")
-            String baseName = match[1].str();
-            int currentNum = std::stoi(match[2].str());
-            newName = std::format("{} ({})", baseName, currentNum + 1);
-        }
-        else
-            newName = std::format("{} (1)", originalName);
-
-        CreateEntityEmpty(newEntity, newName);
-
-        auto CopyIfHas = [&](auto componentType) {
-            using T = typename decltype(componentType)::type;
-            if(entity.HasComponent<T>())
-            {
-                newEntity.AddComponent<T>(entity.GetComponent<T>());
-            }
-            };
-
-        CopyIfHas(std::type_identity<TransformComponent>{});
-        CopyIfHas(std::type_identity<MeshComponent>{});
-        CopyIfHas(std::type_identity<RigidbodyComponent>{});
-        CopyIfHas(std::type_identity<BoxColliderComponent>{});
-        CopyIfHas(std::type_identity<SphereColliderComponent>{});
-        CopyIfHas(std::type_identity<CapsuleColliderComponent>{});
-        CopyIfHas(std::type_identity<CylinderColliderComponent>{});
-        CopyIfHas(std::type_identity<ConvexColliderComponent>{});
-        CopyIfHas(std::type_identity<MeshColliderComponent>{});
-        CopyIfHas(std::type_identity<LightComponent>{});
-        CopyIfHas(std::type_identity<SpriteRendererComponent>{});
-        CopyIfHas(std::type_identity<TextComponent>{});
-        CopyIfHas(std::type_identity<ScriptComponent>{});
-        CopyIfHas(std::type_identity<UICanvasComponent>{});
-        CopyIfHas(std::type_identity<AudioListenerComponent>{});
-        CopyIfHas(std::type_identity<AudioSourceComponent>{});
-        CopyIfHas(std::type_identity<ParticleSystemComponent>{});
-        CopyIfHas(std::type_identity<AnimatorComponent>{});
-        CopyIfHas(std::type_identity<RendererSettingsComponent>{});
-
-        return newEntity;
+        if(std::regex_match(originalName, match, re) && match[2].str().size() < 9)
+            newName = std::format("{} ({})", match[1].str(), std::stoi(match[2].str()) + 1);
+        clone.GetComponent<NameComponent>().Name = newName;
+        return clone;
     }
 
     void Scene::SetParent(Entity entity, Entity newParent)
@@ -939,6 +1124,47 @@ namespace Surge
         }
     }
 
+    void Scene::StartScripts(Entity root)
+    {
+        ScriptEngine* scriptEngine = mContext.ScriptEngine_;
+        Vector<Entity> tree;
+        PrefabUtils::CollectTree(root, tree);
+
+        // Like UpdateScripts: every new script of the tree gets its environment before any OnCreate runs (GetScript works in OnCreate)
+        Vector<std::pair<entt::entity, Uint>> started;
+        for(const Entity& entity : tree)
+        {
+            ScriptComponent* component = mRegistry.try_get<ScriptComponent>(entity.Raw());
+            if(!component || !component->Active)
+                continue;
+
+            for(size_t i = 0; i < component->Scripts.size(); i++)
+            {
+                ScriptEntry& entry = component->Scripts[i];
+                if(entry.IsInstantiated || !entry.Active || !entry.ScriptAsset)
+                    continue;
+
+                scriptEngine->Instantiate(*entry.ScriptAsset.As<Script>(), entry.Instance, entity, entry.Fields);
+                entry.IsInstantiated = true;
+                started.emplace_back(entity.Raw(), static_cast<Uint>(i));
+            }
+        }
+
+        for(const auto& [entityID, index] : started)
+        {
+            ScriptEntry* entry = FindScriptEntry(mRegistry, entityID, index);
+            if(!entry || !entry->Instance.IsValid())
+                continue;
+
+            scriptEngine->CallOnCreate(entry->Instance);
+            entry = FindScriptEntry(mRegistry, entityID, index);
+            if(!entry)
+                continue;
+            entry->IsEnabled = true;
+            scriptEngine->CallOnEnable(entry->Instance);
+        }
+    }
+
     void Scene::FixedUpdateScripts(float fixedDeltaTime)
     {
         SURGE_PROFILE_FUNC("Scene::FixedUpdateScripts");
@@ -1093,6 +1319,13 @@ namespace Surge
 
     void Scene::OnColliderAdded(entt::registry& registry, entt::entity entity)
     {
+        if(mDeferBodies)
+        {
+            if(std::find(mDeferredBodies.begin(), mDeferredBodies.end(), entity) == mDeferredBodies.end())
+                mDeferredBodies.push_back(entity);
+            return;
+        }
+
         if(!registry.all_of<RigidbodyComponent, TransformComponent>(entity) ||
            !(registry.any_of<BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent, ConvexColliderComponent, MeshColliderComponent>(entity)))
             return;

@@ -82,6 +82,7 @@ namespace Surge
                 case AssetType::AUDIO: return ".wav, .mp3, .ogg";
                 case AssetType::UI_LAYOUT: return ".sui";
                 case AssetType::PARTICLE_EFFECT: return ".spfx";
+                case AssetType::PREFAB: return ".sprefab";
                 default: return "";
             }
         }

@@ -2,7 +2,9 @@
 #include "Surge/Utility/Platform.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Utility/Filesystem.hpp"
+#include <Windows.h>
 #include <ShlObj_core.h>
+#include <Psapi.h>
 
 namespace Surge
 {
@@ -257,6 +259,15 @@ namespace Surge
 
         const auto ticks = [](const FILETIME& time) { return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime; };
         return static_cast<double>(ticks(kernelTime) + ticks(userTime)) * 1e-7; // 100 ns ticks
+    }
+
+    uint64_t Platform::GetProcessMemoryBytes()
+    {
+        // K32 variant: lives in kernel32, no psapi.lib to link
+        PROCESS_MEMORY_COUNTERS counters = {};
+        if(!K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
+            return 0;
+        return static_cast<uint64_t>(counters.WorkingSetSize);
     }
 
     String Platform::GetClipboardText()

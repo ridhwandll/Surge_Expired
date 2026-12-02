@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <span>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <cstdarg>
@@ -195,7 +196,7 @@ namespace Surge::EditorUI
             constexpr ImVec4 Entity = Rgba8(150, 150, 150);
         } // namespace Component
 
-        // Render graph pass groups: Renderer panel timings, Render Graph view. Fixed per group, a group keeps its color in every view and session
+        // Render graph pass groups: Diagnostics timings, Render Graph view. Fixed per group, a group keeps its color in every view and session
         namespace PassGroup
         {
             constexpr ImVec4 Shadow = Rgba8(146, 112, 202);
@@ -221,6 +222,7 @@ namespace Surge::EditorUI
             constexpr ImVec4 Audio = ImVec4(0.3f, 0.86f, 0.76f, 1.0f);
             constexpr ImVec4 UILayout = ImVec4(0.42f, 0.58f, 1.0f, 1.0f);
             constexpr ImVec4 ParticleEffect = ImVec4(0.35f, 0.86f, 0.96f, 1.0f);
+            constexpr ImVec4 Prefab = ImVec4(0.66f, 0.56f, 1.0f, 1.0f); // Also prefab instances in the Hierarchy/Inspector
             constexpr ImVec4 Unknown = Gray(0.45f);
             constexpr ImVec4 Folder = ImVec4(0.86f, 0.7f, 0.36f, 1.0f);
         } // namespace Asset
@@ -730,6 +732,56 @@ namespace Surge::EditorUI
         value = static_cast<T>(index);
         return true;
     }
+
+    // -------------------- Stats (Diagnostics panel)
+    struct StatCard
+    {
+        const char* Label = "";
+        String Value;
+        String Detail;
+        String Tooltip;
+        ImU32 Accent = 0;   // Fill bar color, or a swatch before the label when there is no bar. 0 = none
+        float Fill = -1.0f; // Bottom bar 0..1 (clamped), negative for none
+    };
+    // Equal width cards, wrapped into more rows when the panel is narrow
+    void StatCards(const char* id, std::span<const StatCard> cards, float minCardWidth = 150.0f);
+
+    // A ring buffer of Capacity samples, Offset = next write, Count valid (Diagnostics' FrameHistory layout)
+    struct GraphSeries
+    {
+        const char* Label = "";
+        const float* Values = nullptr;
+        ImU32 Color = 0;
+        float Thickness = 1.0f;
+        bool Filled = false; // Area under the line, drawn behind every line
+    };
+    struct GraphRing
+    {
+        Uint Capacity = 0;
+        Uint Offset = 0;
+        Uint Count = 0;
+    };
+    // Newest sample on the right, legend top left, hover shows every series at that sample.
+    // budget > 0: red line the scale always keeps in view, otherwise the scale follows the peak (never under minScale)
+    void HistoryGraph(const char* id, std::span<const GraphSeries> series, const GraphRing& ring, float budget, float height, const char* unit, float minScale = 0.1f);
+
+    struct BarSegment
+    {
+        const char* Label = "";
+        float Value = 0.0f;
+        ImU32 Color = 0;
+    };
+    // One bar split into segments by share of total, labels inside when they fit, tooltip with the share of totalLabel
+    void StackedBar(const char* id, std::span<const BarSegment> segments, float total, const char* unit, const char* totalLabel);
+
+    struct StatRow
+    {
+        const char* Label = "";
+        String Value;
+        ImVec4 ValueColor = ImVec4(0.0f, 0.0f, 0.0f, 0.0f); // Alpha 0 = the text color
+    };
+    // Label/value pairs in up to three column pairs, as many as the widest label + value fit (never cut while there is room)
+    void StatGrid(const char* id, std::span<const StatRow> rows, float minPairWidth = 220.0f);
 
     // -------------------- Editor frame
     // buildLayout(dockspaceID, size) runs right before the dockspace is submitted when rebuildLayout is set or no layout exists yet (fresh imgui.ini)

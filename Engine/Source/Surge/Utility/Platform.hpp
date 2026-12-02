@@ -68,6 +68,9 @@ namespace Surge::Platform
     // CPU time this process has used so far, every thread summed (user + kernel), in seconds. -1 when unknown
     double GetProcessCPUSeconds();
 
+    // Physical memory this process holds right now (Windows working set, Android resident set), in bytes. 0 when unknown. Not per frame
+    uint64_t GetProcessMemoryBytes();
+
     String GetClipboardText();
     void SetClipboardText(const String& text);
 

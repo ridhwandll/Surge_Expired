@@ -13,6 +13,14 @@ namespace Surge
     class Script;
     struct ScriptInstance;
 
+    // Running totals since Initialize, Diagnostics turns them into per frame numbers
+    struct ScriptStats
+    {
+        uint64_t AllocatedBytes = 0; // Every block Lua allocated or grew: the garbage the GC has to find again
+        uint64_t Allocations = 0;
+        double CallSeconds = 0.0;    // Inside the On* callbacks (outermost only) while call timing is on, includes the GC steps they trigger
+    };
+
     // One Lua state for the whole application
     // - Scripts on entities run in their own environment (falling back to _G) and are driven through ScriptInstance
     // - require("Scripts.Game.State") loads another script asset as a module: run once per session in its own environment, then shared,
@@ -63,6 +71,16 @@ namespace Surge
         // ResetSession
         // Fresh Lua world for a new play session: unloads every module and removes globals scripts added to _G, then collects garbage.
         void ResetSession();
+
+        // Full GC cycle: the runtime scene changes (a hitch there already), so the old scene's garbage and the assets it
+        // held through Lua (Ref userdata) are freed before AssetManager::UnloadUnreferenced instead of during the next scene
+        void CollectGarbage();
+
+        // Memory: the allocation counters always run (two adds per allocation), callback timing only while enabled (Diagnostics)
+        ScriptStats GetStats() const;
+        uint64_t GetMemoryBytes() const; // Lua heap in use
+        Uint GetLoadedModuleCount() const; // Modules require() loaded this session
+        void SetCallTiming(bool enabled);
 
         // Returns sol::state_view*, use with caution and cast to sol::state_view* when needed. This is to avoid exposing sol directly in the header
         void* GetSOLState() const;

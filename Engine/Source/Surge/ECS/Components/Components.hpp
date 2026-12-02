@@ -2,6 +2,7 @@
 #pragma once
 #define GLM_ENABLE_EXPERIMENTAL
 #include "Surge/Core/UUID.hpp"
+#include "Surge/Core/Vector.hpp"
 #include "Surge/Graphics/Camera/RuntimeCamera.hpp"
 
 #include "Surge/Graphics/Renderer/Lights.hpp"
@@ -367,6 +368,39 @@ namespace Surge
         Ref<Asset> ClipSource4 = nullptr;
 
         AnimatorRuntime Runtime; // Live pose, never serialized, a copy starts empty
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // One part of a prefab instance that differs from its prefab on purpose (recorded by the Editor when it is edited).
+    // Source: the prefab entity it belongs to (its UUID in the prefab). Path: "Surge::TransformComponent.Scale" a field,
+    // "+Surge::MeshComponent" a component the instance added, "-Surge::MeshComponent" one it removed, "-" the prefab entity was deleted
+    struct PrefabOverride
+    {
+        UUID Source = UUID::INVALID;
+        String Path;
+    };
+
+    // Root of a prefab instance, placed in the Editor or spawned by Scene::Instantiate. Instances hold a full copy of the prefab's data, nothing
+    // reads the prefab when a scene loads. Prefab is runtime data (Lua entity:GetPrefab()); ContentHash and Overrides are Editor only: cooked
+    // scenes keep them in their editor section, which the Player never reads (SceneBinary)
+    struct PrefabInstanceComponent
+    {
+        AssetID Prefab = AssetID(AssetID::INVALID); // An ID, not a Ref: loading a scene never loads its prefabs
+        uint64_t ContentHash = 0;                   // Editor: the prefab content this instance was last synced with
+        Vector<PrefabOverride> Overrides;           // Editor: sparse
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // Every entity of a prefab instance, its root included: the instance it belongs to and the prefab entity it was made from. Entities added on
+    // the instance have none. The link only counts while Instance is the UUID of the nearest PrefabInstanceComponent above (or on) the entity:
+    // an entity moved out of its instance is no longer part of it. Copies keep the link only when their instance root is copied too.
+    // Editor only: cooked scenes keep it in their editor section, the Player never creates it (SceneBinary)
+    struct PrefabLinkComponent
+    {
+        UUID Instance = UUID::INVALID; // UUID of its instance root
+        UUID Source = UUID::INVALID;   // UUID of the prefab entity in the prefab
 
         SURGE_REFLECTION_ENABLE;
     };

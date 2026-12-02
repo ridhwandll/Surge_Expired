@@ -23,6 +23,7 @@ namespace Surge
 
         constexpr Rule RULES[] = {
             { "Scene", "Load", false, 0, Role::ASSET, AssetType::SCENE },
+            { "Scene", "Instantiate", false, 0, Role::ASSET, AssetType::PREFAB },
             { nullptr, "SetMesh", true, 0, Role::ASSET, AssetType::MESH },
             { nullptr, "SetMaterialOverride", true, 1, Role::ASSET, AssetType::MATERIAL },
             { nullptr, "AddScript", true, 0, Role::ASSET, AssetType::SCRIPT },
@@ -56,10 +57,10 @@ namespace Surge
             { "Diagnostics", "SetOverlay", false, 0, Role::OVERLAY_MODE, AssetType::NONE },
         };
 
-        constexpr std::array<const char*, 9> ASSET_KINDS = { "MESH", "TEXTURE2D", "AUDIO", "MATERIAL", "SCRIPT", "FONT", "SCENE", "UI_LAYOUT", "PARTICLE_EFFECT" };
-        constexpr std::array<const char*, 19> ARRAY_ELEMENTS = { "Float", "Int", "Bool", "String", "Vec2", "Vec3", "Vec4", "Color", "Entity", "Asset",
+        constexpr std::array<const char*, 10> ASSET_KINDS = { "MESH", "TEXTURE2D", "AUDIO", "MATERIAL", "SCRIPT", "FONT", "SCENE", "UI_LAYOUT", "PARTICLE_EFFECT", "PREFAB" };
+        constexpr std::array<const char*, 20> ARRAY_ELEMENTS = { "Float", "Int", "Bool", "String", "Vec2", "Vec3", "Vec4", "Color", "Entity", "Asset",
                                                                  "Asset:TEXTURE2D", "Asset:MESH", "Asset:MATERIAL", "Asset:SCENE", "Asset:SCRIPT",
-                                                                 "Asset:FONT", "Asset:AUDIO", "Asset:UI_LAYOUT", "Asset:PARTICLE_EFFECT" };
+                                                                 "Asset:FONT", "Asset:AUDIO", "Asset:UI_LAYOUT", "Asset:PARTICLE_EFFECT", "Asset:PREFAB" };
         constexpr std::array<const char*, 3> OVERLAY_MODES = { "Off", "Compact", "Detailed" };
     } // namespace
 
@@ -91,11 +92,11 @@ namespace Surge
 
     AssetType LuaCallRules::AssetTypeFromName(std::string_view name)
     {
-        constexpr std::array<std::pair<const char*, AssetType>, 9> TYPES = { { { "TEXTURE2D", AssetType::TEXTURE2D }, { "MESH", AssetType::MESH },
+        constexpr std::array<std::pair<const char*, AssetType>, 10> TYPES = { { { "TEXTURE2D", AssetType::TEXTURE2D }, { "MESH", AssetType::MESH },
                                                                                { "MATERIAL", AssetType::MATERIAL }, { "SCENE", AssetType::SCENE },
                                                                                { "SCRIPT", AssetType::SCRIPT }, { "FONT", AssetType::FONT },
                                                                                { "AUDIO", AssetType::AUDIO }, { "UI_LAYOUT", AssetType::UI_LAYOUT },
-                                                                               { "PARTICLE_EFFECT", AssetType::PARTICLE_EFFECT } } };
+                                                                               { "PARTICLE_EFFECT", AssetType::PARTICLE_EFFECT }, { "PREFAB", AssetType::PREFAB } } };
         for(const auto& [typeName, type] : TYPES)
         {
             if(name == typeName)

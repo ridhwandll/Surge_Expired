@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
-#include "Panels/PhysicsPanel.hpp"
+#include "Panels/ProjectSettingsPanel.hpp"
 #include "Surge/Core/Core.hpp"
+#include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Utility/EditorUI.hpp"
 #include "Editor.hpp"
@@ -8,6 +9,7 @@
 #include <imgui.h>
 #include <imgui_stdlib.h>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <format>
 
@@ -16,39 +18,101 @@ namespace Surge
     namespace
     {
         constexpr float LABEL_WIDTH = 130.0f;
+        constexpr float PAGE_LIST_WIDTH = 150.0f;
+        constexpr std::array<const char*, static_cast<size_t>(ProjectSettingsPanel::Page::COUNT)> PAGE_NAMES = { "General", "Physics" };
     }
 
-    void PhysicsPanel::Init(void*)
+    void ProjectSettingsPanel::Init(void*)
     {
         mCode = GetStaticCode();
     }
 
-    void PhysicsPanel::Render(bool* show)
+    void ProjectSettingsPanel::Open(Page page)
     {
+        mPage = page;
+        mFocusRequested = true;
+    }
+
+    void ProjectSettingsPanel::Render(bool* show)
+    {
+        if(mFocusRequested)
+            *show = true;
         if(!*show)
             return;
 
-        if(ImGui::Begin(PanelCodeToString(mCode), show))
+        const char* name = PanelCodeToString(mCode);
+        if(mFocusRequested)
         {
+            ImGui::SetNextWindowFocus();
+            mFocusRequested = false;
+        }
+
+        // First run with an older imgui.ini: take the place of the Physics panel this one replaced, else float in the middle
+        if(!ImGui::FindWindowSettingsByID(ImHashStr(name)))
+        {
+            const ImGuiWindowSettings* old = ImGui::FindWindowSettingsByID(ImHashStr("Physics"));
+            if(old && old->DockId != 0 && ImGui::DockBuilderGetNode(old->DockId))
+                ImGui::SetNextWindowDockID(old->DockId, ImGuiCond_FirstUseEver);
+            else
             {
-                {
-                    EditorUI::ScopedBoldFont bold { 20.0f };
-                    EditorUI::TextCentered("JOLT Physics");
-                }
-                EditorUI::TextLinkOpenURLCentered("https://github.com/jrouwe/joltphysics", "https://github.com/jrouwe/joltphysics");
+                const ImGuiViewport* viewport = ImGui::GetMainViewport();
+                ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.5f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
             }
+        }
 
-            bool changed = DrawWorld();
-            changed |= DrawLayers();
-            changed |= DrawCollisionMatrix();
-            DrawStats();
-
+        ImGui::SetNextWindowSize(ImVec2(720.0f, 560.0f), ImGuiCond_FirstUseEver);
+        if(ImGui::Begin(name, show))
+        {
             Editor* editor = static_cast<Editor*>(Core::GetClient());
-            if(changed)
+
+            // Page list
+            if(ImGui::BeginChild("##Pages", ImVec2(PAGE_LIST_WIDTH, 0.0f), ImGuiChildFlags_ResizeX))
             {
-                Core::GetPhysics()->ApplySettings(editor->GetPhysicsSettings());
-                mPendingSave = true;
+                for(size_t i = 0; i < PAGE_NAMES.size(); i++)
+                {
+                    const bool selected = mPage == static_cast<Page>(i);
+                    if(selected)
+                        ImGui::PushFont(EditorUI::BoldFont(), 0.0f);
+                    if(ImGui::Selectable(PAGE_NAMES[i], selected, ImGuiSelectableFlags_None, ImVec2(0.0f, ImGui::GetFrameHeight())))
+                        mPage = static_cast<Page>(i);
+                    if(selected)
+                        ImGui::PopFont();
+                }
             }
+            ImGui::EndChild();
+
+            ImGui::SameLine();
+            bool physicsChanged = false;
+            bool projectChanged = false;
+            if(ImGui::BeginChild("##Page"))
+            {
+                switch(mPage)
+                {
+                    case Page::GENERAL:
+                        projectChanged = DrawGeneral();
+                        break;
+                    case Page::PHYSICS:
+                    {
+                        {
+                            EditorUI::ScopedBoldFont bold { 20.0f };
+                            EditorUI::TextCentered("JOLT Physics");
+                        }
+                        EditorUI::TextLinkOpenURLCentered("https://github.com/jrouwe/joltphysics", "https://github.com/jrouwe/joltphysics");
+
+                        physicsChanged = DrawPhysicsWorld();
+                        physicsChanged |= DrawPhysicsLayers();
+                        physicsChanged |= DrawCollisionMatrix();
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            }
+            ImGui::EndChild();
+
+            if(physicsChanged)
+                Core::GetPhysics()->ApplySettings(editor->GetPhysicsSettings());
+            mPendingSave |= physicsChanged || projectChanged;
 
             // Drags and text fields change the settings every frame, the project file is written once they are released
             if(mPendingSave && !ImGui::IsAnyItemActive())
@@ -60,7 +124,56 @@ namespace Surge
         ImGui::End();
     }
 
-    bool PhysicsPanel::DrawWorld()
+    bool ProjectSettingsPanel::DrawGeneral()
+    {
+        Editor* editor = static_cast<Editor*>(Core::GetClient());
+        Project& project = editor->GetCurrentProjectForEdit();
+        AssetManager* assetManager = Core::GetAssetManager();
+        bool changed = false;
+
+        EditorUI::SeparatorTitle("PROJECT");
+        if(EditorUI::BeginPropertyTable("##General", LABEL_WIDTH))
+        {
+            EditorUI::TString("Name", "%s", project.Name.c_str());
+            EditorUI::TLabel("Version");
+            ImGui::InputText("##Version", &project.Version);
+            changed |= ImGui::IsItemEdited();
+
+            // Scene assets, sorted by path
+            Vector<Pair<String, AssetID>> scenes;
+            for(const auto& [id, metadata] : assetManager->GetRegistryMap())
+            {
+                if(metadata.Type == AssetType::SCENE && !HasFlag(metadata.Flags, AssetFlags::MISSING))
+                    scenes.emplace_back(metadata.RelativePath, id);
+            }
+            std::sort(scenes.begin(), scenes.end(), [](const auto& a, const auto& b) { return a.Data1 < b.Data1; });
+
+            EditorUI::TLabel("Start Scene", "The scene a build opens first");
+            const char* preview = "None";
+            for(const auto& [path, id] : scenes)
+                if(id == project.StartScene)
+                    preview = path.c_str();
+            if(ImGui::BeginCombo("##StartScene", preview))
+            {
+                if(scenes.empty())
+                    ImGui::TextDisabled("No scenes in the project");
+                for(const auto& [path, id] : scenes)
+                {
+                    ImGui::PushID(static_cast<int>(id.Get() & 0x7FFFFFFF));
+                    if(ImGui::Selectable(path.c_str(), id == project.StartScene))
+                        editor->SetStartScene(id); // Saves the project
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+
+            EditorUI::TString("File", "%s", editor->GetProjectFilePath().string().c_str());
+            ImGui::EndTable();
+        }
+        return changed;
+    }
+
+    bool ProjectSettingsPanel::DrawPhysicsWorld()
     {
         PhysicsSettings& settings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
         bool changed = false;
@@ -88,7 +201,7 @@ namespace Surge
         return changed;
     }
 
-    bool PhysicsPanel::DrawLayers()
+    bool ProjectSettingsPanel::DrawPhysicsLayers()
     {
         PhysicsSettings& settings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
         bool changed = false;
@@ -160,7 +273,7 @@ namespace Surge
         return changed;
     }
 
-    bool PhysicsPanel::DrawCollisionMatrix()
+    bool ProjectSettingsPanel::DrawCollisionMatrix()
     {
         PhysicsSettings& settings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
         bool changed = false;
@@ -350,26 +463,6 @@ namespace Surge
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%d / %d pairs collide", colliding, pairs);
         return changed;
-    }
-
-    void PhysicsPanel::DrawStats()
-    {
-        Physics* physics = Core::GetPhysics();
-        int total = 0;
-        int active = 0;
-        physics->GetDebugStats(active, total);
-
-        EditorUI::SeparatorTitle("SIMULATION");
-        if(EditorUI::BeginPropertyTable("##Stats", LABEL_WIDTH))
-        {
-            EditorUI::TString("Bodies", "%d", total);
-            EditorUI::TString("Active", "%d", active);
-            EditorUI::TString("Sleeping", "%d", total - active);
-            EditorUI::TString("State", "%s", physics->IsPaused() ? "Paused" : "Running");
-            ImGui::EndTable();
-        }
-        if(!static_cast<Editor*>(Core::GetClient())->IsPlaying())
-            ImGui::TextDisabled("Bodies exist only in Play mode");
     }
 
 } // namespace Surge

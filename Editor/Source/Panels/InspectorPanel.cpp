@@ -27,6 +27,7 @@
 #include "Gizmos/GizmoIcons.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 #include "Scripting/ScriptFields.hpp"
+#include "Prefab/PrefabEditing.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 
 #include <imgui.h>
@@ -83,6 +84,9 @@ namespace Surge
             GizmoIcon Icon;
             ImU32 Color;
         };
+
+        // The prefab instance the inspected entity belongs to, set for the duration of one Render (holds the prefab: never kept across frames)
+        PrefabEditing::InstanceInfo sPrefabInfo;
 
 
         template <typename T>
@@ -334,6 +338,20 @@ namespace Surge
                 EditorUI::StyledSeparator();
             }
 
+            // Prefab instance: this component's overrides
+            if(!playing && sPrefabInfo.Root && sPrefabInfo.Asset && sPrefabInfo.Source.IsValid())
+            {
+                const String key = ComponentKey<XComponent>();
+                const bool overridden = PrefabEditing::HasComponentOverrides(sPrefabInfo.Root, sPrefabInfo.Source, key);
+                const Entity root = sPrefabInfo.Root;
+                const UUID source = sPrefabInfo.Source;
+                if(EditorUI::StyledMenuItem("Revert to Prefab", nullptr, nullptr, overridden))
+                    Core::AddFrameEndCallback([root, source, key]() { PrefabEditing::RevertComponent(root, source, key); });
+                if(EditorUI::StyledMenuItem("Apply to Prefab", nullptr, nullptr, overridden))
+                    Core::AddFrameEndCallback([root, source, key]() { PrefabEditing::ApplyComponent(root, source, key); });
+                EditorUI::StyledSeparator();
+            }
+
             if(EditorUI::StyledMenuItem("Copy"))
                 CopyComponent<XComponent>(entity, name);
             const bool canPaste = !playing && sComponentClipboard.IsValid() && sComponentClipboard.Key == ComponentKey<XComponent>();
@@ -418,6 +436,14 @@ namespace Surge
                 EditorUI::ScopedBoldFont font;
                 const ImU32 textColor = ImGui::GetColorU32(active ? ImGuiCol_Text : ImGuiCol_TextDisabled);
                 drawList->AddText(ImVec2(labelX + fontSize + 7.0f, centerY - fontSize * 0.5f), textColor, name);
+            }
+
+            // Prefab override marker (Unity's blue bar): this component differs from the prefab on purpose
+            if(sPrefabInfo.Root && sPrefabInfo.Source.IsValid() && PrefabEditing::HasComponentOverrides(sPrefabInfo.Root, sPrefabInfo.Source, ComponentKey<XComponent>()))
+            {
+                drawList->AddRectFilled(ImVec2(headerMin.x, headerMin.y + 1.0f), ImVec2(headerMin.x + 3.0f, headerMax.y - 1.0f), ToU32(Colors::Asset::Prefab), 1.0f);
+                if(ImGui::IsMouseHoveringRect(headerMin, headerMax) && !ImGui::GetDragDropPayload())
+                    EditorUI::DelayedToolTip("Overridden on this prefab instance: right click for Revert / Apply to Prefab");
             }
 
             // Right side: active toggle, options
@@ -799,9 +825,12 @@ namespace Surge
             }
             else
             {
+                sPrefabInfo = PrefabEditing::Describe(entity);
                 DrawEntityHeader(entity);
+                DrawPrefabBar(entity);
                 DrawComponents(entity);
                 DrawAddComponentButton(entity);
+                sPrefabInfo = {};
             }
         }
         ImGui::End();
@@ -855,6 +884,101 @@ namespace Surge
 
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    }
+
+    void InspectorPanel::DrawPrefabBar(Entity& entity)
+    {
+        const PrefabEditing::InstanceInfo& info = sPrefabInfo;
+        if(!info.Root)
+            return;
+
+        Editor* editor = static_cast<Editor*>(Core::GetClient());
+        AssetManager* assetManager = Core::GetAssetManager();
+        const bool playing = editor->IsPlaying();
+        const AssetID prefabID = info.Asset ? info.Asset->GetID() : info.Root.GetComponent<PrefabInstanceComponent>().Prefab;
+        const String prefabName = assetManager->IsRegistered(prefabID) ? Filesystem::GetFilenameWithExt(assetManager->GetMetadata(prefabID).RelativePath) : String("Missing prefab");
+
+        ImGui::PushID("##PrefabBar");
+        {
+            EditorUI::ScopedBoldFont font;
+            ImGui::TextColored(info.Asset ? Colors::Asset::Prefab : Colors::ErrorSoft, "PREFAB");
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(prefabName.c_str());
+        if(!info.IsRoot)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled(info.Source.IsValid() ? "// Part of '%s'" : "// Added to '%s'", SceneEditUtils::GetName(info.Root).c_str());
+        }
+        if(!info.Asset)
+            EditorUI::DelayedToolTip("The prefab asset is MISSING: the instance keeps its data; Unpack turns it into plain entities");
+
+        const Vector<PrefabOverride>& overrides = PrefabEditing::GetOverrides(info.Root);
+        ImGui::BeginDisabled(playing || !info.Asset);
+        if(ImGui::SmallButton("OPEN"))
+            Core::AddFrameEndCallback([editor, prefabID]() { editor->OpenPrefab(prefabID); });
+        EditorUI::DelayedToolTip("Edit the prefab in Prefab Mode");
+        ImGui::SameLine();
+        if(ImGui::SmallButton("SELECT"))
+        {
+            auto* cb = editor->GetPanelManager().GetPanel<ContentBrowserPanel>();
+            //cb->Open() //TODO
+            cb->SetSelectedAsset(prefabID);
+        }
+        EditorUI::DelayedToolTip("Show the prefab in the Content Browser");
+        ImGui::SameLine();
+        const String overridesLabel = std::format("OVERRIDES ({})###Overrides", overrides.size());
+        if(ImGui::SmallButton(overridesLabel.c_str()))
+            ImGui::OpenPopup("##PrefabOverrides");
+        EditorUI::DelayedToolTip("What this instance changes compared to the Prefab Asset; Kept when the prefab changes");
+        ImGui::EndDisabled();
+
+        EditorUI::StyledPopupVars::Push();
+        if(ImGui::BeginPopup("##PrefabOverrides"))
+        {
+            const Entity root = info.Root;
+            EditorUI::MenuHeader(std::format("{} OVERRIDE{}", overrides.size(), overrides.size() == 1 ? "" : "S").c_str());
+            if(overrides.empty())
+                ImGui::TextDisabled("Same as the prefab (name, position and rotation of the root are always its own)");
+
+            const float buttonsWidth = ImGui::CalcTextSize("APPLY").x + ImGui::CalcTextSize("REVERT").x + ImGui::GetStyle().FramePadding.x * 4.0f + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+            for(size_t i = 0; i < overrides.size(); i++)
+            {
+                const PrefabOverride item = overrides[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(PrefabEditing::DescribeOverride(root, item).c_str());
+                ImGui::SameLine(0.0f, 12.0f);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - buttonsWidth)); // Buttons on the right edge
+                if(ImGui::SmallButton("APPLY"))
+                    Core::AddFrameEndCallback([root, item]() { PrefabEditing::Apply(root, item); });
+                EditorUI::DelayedToolTip("Write this value into the prefab: Every instance is updated");
+                ImGui::SameLine();
+                if(ImGui::SmallButton("REVERT"))
+                    Core::AddFrameEndCallback([root, item]() { PrefabEditing::Revert(root, item); });
+                EditorUI::DelayedToolTip("Back to the prefab's default values");
+                ImGui::PopID();
+            }
+
+            EditorUI::StyledSeparator();
+            if(EditorUI::StyledMenuItem("APPLY All", nullptr, nullptr, !overrides.empty()))
+                Core::AddFrameEndCallback([root]() { PrefabEditing::ApplyAll(root); });
+            if(EditorUI::StyledMenuItem("REVERT All"))
+                Core::AddFrameEndCallback([root]() { PrefabEditing::RevertAll(root); });
+            EditorUI::DelayedToolTip("Every override, and the entities added to this instance");
+            EditorUI::StyledSeparator();
+            if(EditorUI::StyledMenuItem("Unpack Prefab"))
+                Core::AddFrameEndCallback([root]() { PrefabEditing::Unpack(root); });
+            EditorUI::DelayedToolTip("Plain entities from now on: no longer updated by the prefab");
+            EditorUI::EndStyledPopup();
+        }
+        else
+            EditorUI::StyledPopupVars::Pop();
+
+        ImGui::PopID();
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        (void)entity;
     }
 
     void InspectorPanel::DrawAddComponentButton(Entity& entity)
@@ -1147,7 +1271,7 @@ namespace Surge
                 constexpr auto rbTypeStrings = std::array { "STATIC", "DYNAMIC", "KINEMATIC" };
                 EditorUI::TComboBox("Type", component.Type, rbTypeStrings);
 
-                // Named layers only (Physics panel); a body on a layer that was renamed away still shows its index
+                // Named layers only (Project Settings); a body on a layer that was renamed away still shows its index
                 const PhysicsSettings& physicsSettings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
                 const String& layerName = physicsSettings.LayerNames[PhysicsSettings::ClampLayer(component.Layer)];
                 const String preview = layerName.empty() ? std::format("Layer {}", component.Layer) : std::format("{} [{}]", layerName, component.Layer);

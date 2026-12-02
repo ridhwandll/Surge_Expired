@@ -6,6 +6,7 @@
 #include "Format/Material/MaterialFormat.hpp"
 #include "Format/Mesh/MeshFormat.hpp"
 #include "Format/ParticleEffect/ParticleEffectFormat.hpp"
+#include "Format/Prefab/PrefabFormat.hpp"
 #include "Format/Registry/RegistryFormat.hpp"
 #include "Format/Scene/SceneFormat.hpp"
 #include "Format/Script/ScriptFormat.hpp"
@@ -25,7 +26,7 @@ namespace Surge
     {
         Scope<AssetFormat> formats[] = { CreateScope<SceneFormat>(), CreateScope<Texture2DFormat>(), CreateScope<MeshFormat>(), CreateScope<MaterialFormat>(),
                                          CreateScope<ScriptFormat>(), CreateScope<FontFormat>(), CreateScope<AudioFormat>(), CreateScope<UILayoutFormat>(),
-                                         CreateScope<ParticleEffectFormat>() };
+                                         CreateScope<ParticleEffectFormat>(), CreateScope<PrefabFormat>() };
         for(Scope<AssetFormat>& format : formats)
         {
             const AssetType type = format->GetType();

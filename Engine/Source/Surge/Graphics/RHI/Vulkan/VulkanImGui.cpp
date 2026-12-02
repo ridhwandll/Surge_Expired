@@ -35,7 +35,7 @@ namespace Surge
 
             auto& io = ImGui::GetIO();
             ImFont* font = io.Fonts->AddFontFromMemoryTTF(data, (int)size, fontSize);
-            SG_ASSERT(font, "Font file not found!")
+            SG_ASSERT(font, "Font file not found!");
             return font;
         }
         return nullptr;

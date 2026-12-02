@@ -90,6 +90,11 @@ namespace Surge
         ContentBrowserSettings ContentBrowser;
         ScriptEditorSettings ScriptEditor;
 
+        // Open panels by window name (PanelCodeToString, so reordering PanelCode keeps old files valid). Without the list
+        // (a project opened for the first time) the Editor's defaults apply
+        Vector<String> OpenPanels;
+        bool HasOpenPanels = false;
+
         // Session
         UUID LastScene = UUID::INVALID;
         float FrameCap = 144.0f;

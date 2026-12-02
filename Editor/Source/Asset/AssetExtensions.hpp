@@ -16,6 +16,7 @@ namespace Surge
         if(strcmp(str, ".wav") == 0 || strcmp(str, ".mp3") == 0 || strcmp(str, ".ogg") == 0) return AssetType::AUDIO;
         if(strcmp(str, ".sui") == 0) return AssetType::UI_LAYOUT;
         if(strcmp(str, ".spfx") == 0) return AssetType::PARTICLE_EFFECT;
+        if(strcmp(str, ".sprefab") == 0) return AssetType::PREFAB;
         return AssetType::NONE;
     }
 
@@ -29,6 +30,7 @@ namespace Surge
             case AssetType::FONT: return ".ttf";
             case AssetType::UI_LAYOUT: return ".sui";
             case AssetType::PARTICLE_EFFECT: return ".spfx";
+            case AssetType::PREFAB: return ".sprefab";
             default:
                 SG_ASSERT_INTERNAL("GetExtensionFromAssetType: Invalid asset type");
                 return "";

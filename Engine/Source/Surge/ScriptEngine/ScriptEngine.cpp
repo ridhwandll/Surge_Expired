@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 
 namespace Surge
@@ -57,12 +58,27 @@ Property = {
 }
 )";
 
-    static void* LuaAllocator(void* /*ud*/, void* ptr, size_t /*osize*/, size_t nsize)
+    static ScriptStats sStats;
+    static bool sCallTiming = false;
+    static int sCallDepth = 0; // A callback can run others (Scene.Instantiate runs OnCreate): only the outermost is timed
+
+    static void* LuaAllocator(void* /*ud*/, void* ptr, size_t osize, size_t nsize)
     {
         if(nsize == 0)
         {
             ::free(ptr);
             return nullptr;
+        }
+
+        // A new block's osize is its type tag, not a size
+        if(!ptr)
+        {
+            sStats.AllocatedBytes += nsize;
+            sStats.Allocations++;
+        }
+        else if(nsize > osize)
+        {
+            sStats.AllocatedBytes += nsize - osize;
         }
         return ::realloc(ptr, nsize);
     }
@@ -479,12 +495,20 @@ Property = {
         if(!function.valid())
             return;
 
+        const bool timed = sCallTiming && sCallDepth == 0;
+        const std::chrono::steady_clock::time_point start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+        sCallDepth++;
+
         sol::protected_function_result result = function(std::forward<Args>(args)...);
         if(!result.valid())
         {
             sol::error err = result;
             Log<Severity::Error>("[ScriptEngine] {}: {}", callbackName, err.what());
         }
+
+        sCallDepth--;
+        if(timed)
+            sStats.CallSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     }
 
     void ScriptEngine::CallOnCreate(ScriptInstance& instance)
@@ -674,6 +698,33 @@ Property = {
 
         if(!addedGlobals.empty())
             Log<Severity::Trace>("[ScriptEngine] Session reset, removed {} global(s) scripts added to _G", addedGlobals.size());
+    }
+
+    void ScriptEngine::CollectGarbage()
+    {
+        SURGE_PROFILE_FUNC("ScriptEngine::CollectGarbage");
+        lua_gc(sLua->lua_state(), LUA_GCCOLLECT, 0);
+    }
+
+    ScriptStats ScriptEngine::GetStats() const
+    {
+        return sStats;
+    }
+
+    uint64_t ScriptEngine::GetMemoryBytes() const
+    {
+        lua_State* L = sLua->lua_state();
+        return static_cast<uint64_t>(lua_gc(L, LUA_GCCOUNT, 0)) * 1024 + static_cast<uint64_t>(lua_gc(L, LUA_GCCOUNTB, 0));
+    }
+
+    Uint ScriptEngine::GetLoadedModuleCount() const
+    {
+        return sSession ? static_cast<Uint>(sSession->LoadedModuleNames.size()) : 0;
+    }
+
+    void ScriptEngine::SetCallTiming(bool enabled)
+    {
+        sCallTiming = enabled;
     }
 
     void* ScriptEngine::GetSOLState() const

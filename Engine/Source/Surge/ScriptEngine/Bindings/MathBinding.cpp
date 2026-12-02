@@ -357,11 +357,21 @@ namespace Surge::ScriptBinding
         return denominator > 0.0f ? glm::acos(glm::clamp(glm::dot(a, b) / denominator, -1.0f, 1.0f)) : 0.0f;
     }
 
-    // Everything Vec2/Vec3/Vec4 share. Methods never mutate except Set; operators allocate a new userdata (GC),
-    // so hot loops should reuse one vector through Set or work on the numbers from Unpack
+    // Everything Vec2/Vec3/Vec4 share. Operators and methods return a new userdata (GC) and never mutate, except Set and
+    // the *InPlace/SetFrom family: those write into the receiver and return it (stack slot 1, no allocation), so calls chain
     template <typename VecT>
     static void BindVectorCommon(sol::usertype<VecT>& type)
     {
+        type["SetFrom"] = [](VecT& v, const VecT& other, sol::this_state s) { v = other; return sol::stack_object(s.lua_state(), 1); };
+        type["AddInPlace"] = [](VecT& v, const VecT& other, sol::this_state s) { v += other; return sol::stack_object(s.lua_state(), 1); };
+        type["SubInPlace"] = [](VecT& v, const VecT& other, sol::this_state s) { v -= other; return sol::stack_object(s.lua_state(), 1); };
+        type["MulInPlace"] = sol::overload(
+            [](VecT& v, float scale, sol::this_state s) { v *= scale; return sol::stack_object(s.lua_state(), 1); },
+            [](VecT& v, const VecT& other, sol::this_state s) { v *= other; return sol::stack_object(s.lua_state(), 1); });
+        type["AddScaledInPlace"] = [](VecT& v, const VecT& other, float scale, sol::this_state s) { v += other * scale; return sol::stack_object(s.lua_state(), 1); };
+        type["LerpInPlace"] = [](VecT& v, const VecT& target, float t, sol::this_state s) { v = glm::mix(v, target, t); return sol::stack_object(s.lua_state(), 1); };
+        type["NormalizeInPlace"] = [](VecT& v, sol::this_state s) { v = SafeNormalize(v); return sol::stack_object(s.lua_state(), 1); };
+
         type[sol::meta_function::addition] = [](const VecT& a, const VecT& b) { return a + b; };
         type[sol::meta_function::subtraction] = [](const VecT& a, const VecT& b) { return a - b; };
         type[sol::meta_function::multiplication] = sol::overload( // Most common first: overloads are tried in order
@@ -671,6 +681,13 @@ namespace Surge::ScriptBinding
                                       return std::make_tuple(position, glm::quat(eulerRad), scale);
                                   }
         );
+
+        // Vectors are the most created userdata: without a finalizer a dead one is freed in the cycle that finds it
+        RemoveTrivialFinalizer<glm::vec2>(L);
+        RemoveTrivialFinalizer<glm::vec3>(L);
+        RemoveTrivialFinalizer<glm::vec4>(L);
+        RemoveTrivialFinalizer<glm::quat>(L);
+        RemoveTrivialFinalizer<glm::mat4>(L);
 
         // Vector helpers
         math["LerpVec3"] = [](const glm::vec3& a, const glm::vec3& b, float t) { return glm::mix(a, b, t); };

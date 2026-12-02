@@ -23,6 +23,7 @@ namespace Surge
     private:
         void DrawEntityHeader(Entity& entity);
         void DrawComponents(Entity& entity);
+        void DrawPrefabBar(Entity& entity); // Prefab instance: OPEN, SELECT, overrides (Apply/Revert), Unpack
         void DrawAddComponentButton(Entity& entity);
 
     private:

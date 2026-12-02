@@ -16,6 +16,7 @@
 #include "Asset/AssetDatabase.hpp"
 #include "Asset/AssetExtensions.hpp"
 #include "Asset/SourceIO/ScriptSourceWriter.hpp"
+#include "Prefab/PrefabEditing.hpp"
 #include "Panels/MaterialEditorPanel.hpp"
 #include "Panels/UIEditorPanel.hpp"
 #include "Panels/ParticleEditorPanel.hpp"
@@ -77,6 +78,7 @@ namespace Surge
             case AssetType::AUDIO: return Colors::Asset::Audio;
             case AssetType::UI_LAYOUT: return Colors::Asset::UILayout;
             case AssetType::PARTICLE_EFFECT: return Colors::Asset::ParticleEffect;
+            case AssetType::PREFAB: return Colors::Asset::Prefab;
             default: return Colors::Asset::Unknown;
         }
     }
@@ -95,6 +97,7 @@ namespace Surge
             case AssetType::AUDIO: return "AUDIO";
             case AssetType::UI_LAYOUT: return "UI LAYOUT";
             case AssetType::PARTICLE_EFFECT: return "PARTICLES";
+            case AssetType::PREFAB: return "PREFAB";
             default: return "FILE";
         }
     }
@@ -103,6 +106,22 @@ namespace Surge
     static bool IsCookable(AssetType type)
     {
         return type == AssetType::TEXTURE2D || type == AssetType::MESH || type == AssetType::MATERIAL || type == AssetType::SCRIPT || type == AssetType::FONT || type == AssetType::AUDIO;
+    }
+
+    // A Hierarchy row dropped on a folder (or the content area): the entity's tree becomes a prefab there, the entity its first instance
+    static void CreatePrefabFromDrop(entt::entity handle, const Path& folder)
+    {
+        Editor* editor = static_cast<Editor*>(Core::GetClient());
+        Scene* scene = editor->GetContextScene();
+        if(editor->IsPlaying() || editor->IsEditingPrefab())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, editor->IsPlaying() ? "Stop playing to create a prefab" : "Prefabs are created from scene entities, not in Prefab Mode");
+            return;
+        }
+
+        const Entity entity(handle, scene);
+        if(entity)
+            Core::AddFrameEndCallback([entity, folder]() { PrefabEditing::CreateFromEntityInFolder(entity, folder); });
     }
 
     static String FormatSize(uintmax_t bytes)
@@ -623,6 +642,14 @@ namespace Surge
         ImGui::BeginChild("##Content", ImVec2(0.0f, bodyHeight), ImGuiChildFlags_None, contentFlags);
         ImGui::PopStyleColor();
         DrawContent();
+
+        // A Hierarchy entity dropped on the content area becomes a prefab in the shown folder (folder tiles take it themselves, the smallest target wins)
+        if(ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect, ImGui::GetID("##ContentDrop")))
+        {
+            if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(IMGUI_ENTITY_PAYLOAD))
+                CreatePrefabFromDrop(*static_cast<const entt::entity*>(payload->Data), mCurrentDirectory);
+            ImGui::EndDragDropTarget();
+        }
         ImGui::EndChild();
 
         DrawStatusBar();
@@ -1618,6 +1645,12 @@ namespace Surge
             if(meta.ID && !HasFlag(meta.Flags, AssetFlags::MEMORY))
                 paths.push_back(mBaseDirectory / meta.RelativePath);
         }
+        else if(const ImGuiPayload* entityPayload = ImGui::AcceptDragDropPayload(IMGUI_ENTITY_PAYLOAD))
+        {
+            CreatePrefabFromDrop(*static_cast<const entt::entity*>(entityPayload->Data), folder);
+            ImGui::EndDragDropTarget();
+            return true;
+        }
         ImGui::EndDragDropTarget();
 
         if(paths.empty())
@@ -1975,6 +2008,7 @@ namespace Surge
             case AssetType::UI_LAYOUT: editor->GetPanelManager().GetPanel<UIEditorPanel>()->OpenLayout(item.ID); break;
             case AssetType::PARTICLE_EFFECT: editor->GetPanelManager().GetPanel<ParticleEditorPanel>()->OpenEffect(item.ID); break;
             case AssetType::SCRIPT: editor->GetPanelManager().GetPanel<ScriptEditorPanel>()->OpenScript(item.ID); break;
+            case AssetType::PREFAB: editor->OpenPrefab(item.ID); break; // Prefab Mode
             default: Notify(std::format("{} has no editor, drag it onto a component or the Viewport", item.DisplayName)); break;
         }
     }

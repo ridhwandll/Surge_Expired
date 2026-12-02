@@ -702,10 +702,10 @@ namespace Surge
         for(const char* keyword : KEYWORDS)
         {
             if(!Contains(items, keyword))
-                items.push_back({ keyword, ItemKind::KEYWORD, "keyword" });
+                items.emplace_back(keyword, ItemKind::KEYWORD, "keyword");
         }
         for(const LuaSnippets::Snippet& snippet : LuaSnippets::GetAll())
-            items.push_back({ snippet.Prefix, ItemKind::SNIPPET, snippet.Description, "snippet" });
+            items.emplace_back(snippet.Prefix, ItemKind::SNIPPET, snippet.Description, "snippet");
         return items;
     }
 
@@ -773,7 +773,7 @@ namespace Surge
             }
             case TypeRef::Category::UNKNOWN: // Like Visual Assist without type information: the member names this file uses
                 for(const String& name : LuaSymbols::MemberNames(source))
-                    items.push_back({ name, ItemKind::WORD, {}, "word" });
+                    items.emplace_back(name, ItemKind::WORD, String(), "word");
                 break;
         }
         return items;

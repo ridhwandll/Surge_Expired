@@ -30,7 +30,8 @@ namespace Surge
         FONT,
         AUDIO,
         UI_LAYOUT,
-        PARTICLE_EFFECT
+        PARTICLE_EFFECT,
+        PREFAB
     };
 
     inline constexpr auto sAssetTypeArray = std::array {
@@ -43,7 +44,8 @@ namespace Surge
         AssetType::FONT,
         AssetType::AUDIO,
         AssetType::UI_LAYOUT,
-        AssetType::PARTICLE_EFFECT
+        AssetType::PARTICLE_EFFECT,
+        AssetType::PREFAB
     };
 
     inline AssetType AssetTypeFromString(const char* str)
@@ -58,6 +60,7 @@ namespace Surge
         if(strcmp(str, "AUDIO") == 0) return AssetType::AUDIO;
         if(strcmp(str, "UI_LAYOUT") == 0) return AssetType::UI_LAYOUT;
         if(strcmp(str, "PARTICLE_EFFECT") == 0) return AssetType::PARTICLE_EFFECT;
+        if(strcmp(str, "PREFAB") == 0) return AssetType::PREFAB;
         return AssetType::NONE;
     }
 

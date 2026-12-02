@@ -45,35 +45,57 @@
     #define ASSERT() __builtin_trap()
 #endif
 
-#define SG_ASSERT(condition, ...)                              \
+// do/while(0): one statement, so 'if(x) SG_ASSERT(...); else ...' compiles
+#define SG_ASSERT(condition, ...)                                  \
+    do                                                             \
+    {                                                              \
+        if (!(condition))                                          \
+        {                                                          \
+            ::Surge::Log<::Surge::Severity::Fatal>(__VA_ARGS__);   \
+            ASSERT();                                              \
+        }                                                          \
+    } while (0)
+#define SG_ASSERT_NOMSG(condition)                                         \
+    do                                                                     \
+    {                                                                      \
+        if (!(condition))                                                  \
+        {                                                                  \
+            ::Surge::Log<::Surge::Severity::Fatal>("Assertion Failed!");   \
+            ASSERT();                                                      \
+        }                                                                  \
+    } while (0)
+#define SG_ASSERT_INTERNAL(...)                                \
+    do                                                         \
     {                                                          \
-        if (!(condition))                                      \
-        {                                                      \
-            ::Surge::Log<Surge::Severity::Fatal>(__VA_ARGS__); \
-            ASSERT();                                          \
-        }                                                      \
-    }
-#define SG_ASSERT_NOMSG(condition)                                     \
-    {                                                                  \
-        if (!(condition))                                              \
-        {                                                              \
-            ::Surge::Log<Surge::Severity::Fatal>("Assertion Failed!"); \
-            ASSERT();                                                  \
-        }                                                              \
-    }
-#define SG_ASSERT_INTERNAL(...)                            \
-    {                                                      \
-        ::Surge::Log<Surge::Severity::Fatal>(__VA_ARGS__); \
-        ASSERT();                                          \
-    }
+        ::Surge::Log<::Surge::Severity::Fatal>(__VA_ARGS__);   \
+        ASSERT();                                              \
+    } while (0)
+#define SG_VERIFY(condition, ...)                                          \
+    (static_cast<bool>(condition) ? true : [&]() -> bool                   \
+    {                                                                      \
+        ::Surge::Log<::Surge::Severity::Fatal>(__VA_ARGS__);               \
+        ASSERT();                                                          \
+        return false;                                                      \
+    }())
 #define SCOPED_TIMER(...) Timer tImEr(std::format(__VA_ARGS__), true)
 #else
-#define ASSERT()
-#define SG_ASSERT(...)
-#define SG_ASSERT_NOMSG(...)
-#define SG_ASSERT_INTERNAL(...)
+#define ASSERT() ((void)0)
+#define SG_ASSERT(...) ((void)0)
+#define SG_ASSERT_NOMSG(...) ((void)0)
+#define SG_ASSERT_INTERNAL(...) ((void)0)
+// Release keeps the check: logs an error once per call site (a check failing every frame doesn't flood the log) and returns false
+#define SG_VERIFY(condition, ...)                                          \
+    (static_cast<bool>(condition) ? true : [&]() -> bool                   \
+    {                                                                      \
+        static std::atomic<bool> sReported{ false };                       \
+        if (!sReported.exchange(true, std::memory_order_relaxed))          \
+            ::Surge::Log<::Surge::Severity::Error>(__VA_ARGS__);           \
+        return false;                                                      \
+    }())
 #define SCOPED_TIMER(...) Timer tImEr(std::format(__VA_ARGS__), true)
 #endif
+// SG_ASSERT: compiled out in Release, for hot paths and failures there's no sane way to continue from (never put side effects inside).
+// SG_VERIFY: stays in Release for cold paths that can bail out: 'if(!SG_VERIFY(entity, "[Scene] ...")) return;'. The condition always runs.
 
 // Defines and stuff
 

@@ -6,6 +6,7 @@
 #include "Surge/Core/Client.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/ECS/Scene.hpp"
+#include "Surge/ECS/Prefab.hpp"
 #include "Surge/Physics/Physics.hpp"
 
 namespace Surge::ScriptBinding
@@ -53,6 +54,32 @@ namespace Surge::ScriptBinding
             if(Scene* runtime = RuntimeScene())
                 runtime->CreateEntity(entity, name);
             return EntityOrNil(s, entity);
+        };
+        // A copy of a prefab asset in the running scene: its root entity, nil when the path is not a prefab. Its scripts ran OnCreate already
+        scene["Instantiate"] = [](const String& prefabPath, sol::optional<glm::vec3> position, sol::optional<glm::vec3> rotation, sol::optional<Entity> parent,
+                                  sol::this_state s) -> sol::object {
+            Scene* runtime = RuntimeScene();
+            if(!runtime)
+                return sol::make_object(s, sol::lua_nil);
+
+            AssetManager* am = Core::GetAssetManager();
+            const AssetID id = am->GetIDFromPath(prefabPath);
+            if(!id.IsValid() || am->GetMetadata(id).Type != AssetType::PREFAB)
+            {
+                Log<Severity::Warn>("[ScriptEngine] Scene.Instantiate: '{}' is not a prefab asset (paths are relative to the Assets folder)", prefabPath);
+                return sol::make_object(s, sol::lua_nil);
+            }
+
+            // Cached after the first call: a hash lookup, the template is never copied through Lua
+            Ref<Prefab> prefab = am->Load<Prefab>(id);
+            if(!prefab)
+                return sol::make_object(s, sol::lua_nil);
+
+            Entity parentEntity = parent ? *parent : Entity {};
+            if(parentEntity && parentEntity.GetScene() != runtime)
+                parentEntity = {};
+            const Entity root = runtime->Instantiate(*prefab, parentEntity, position ? &*position : nullptr, rotation ? &*rotation : nullptr);
+            return EntityOrNil(s, root);
         };
         // Switches to a fresh copy of the scene asset at the end of the frame. Modules and _G survive: they are the session's
         // state, not the scene's. Several calls in one frame: the last one wins

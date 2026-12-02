@@ -182,7 +182,7 @@ namespace Surge
 
         ImVec4 color = EditorUI::SeverityColor(level);
         color.w *= alpha;
-        float cursorX = min.x + 4.0f;
+        float cursorX = min.x + 1.0f;
         if(notifying || mHasLog)
         {
             drawList->AddRectFilled({ min.x, min.y }, { min.x + 10.0f, max.y }, ImGui::GetColorU32(color));

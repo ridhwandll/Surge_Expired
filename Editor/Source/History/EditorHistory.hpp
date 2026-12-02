@@ -49,6 +49,8 @@ namespace Surge
 
         // 'command' must already be applied. Pending tracked changes are committed first so the steps stay in order
         void Push(Scope<EditorCommand> command);
+        // For a command applied after FlushTracked(): pushed as is, the tracked entity is re-baselined so its change isn't recorded a second time
+        void PushApplied(Scope<EditorCommand> command);
 
         // Return false when there was nothing to do, outSelection is the entity to select
         bool Undo(UUID& outSelection);

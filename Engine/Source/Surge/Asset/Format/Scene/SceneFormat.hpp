@@ -10,20 +10,31 @@ namespace Rapt0R
 namespace Surge
 {
     class Scene;
+    class Entity;
 
     // SceneBinary (.rSCENE) payload, cooked from (or saved next to) the Editor's .srg JSON source
-    // SchemaHash, EntityCount
+    // SchemaHash, EntityCount, RuntimeSize (bytes from SchemaHash to the end of the last entity)
     // Per entity    ComponentMask (bit i = i-th entry of SERIALIZABLE_COMPONENTS), then every present component in list order:
     //               its reflected variables in declaration order + the special parts (relationship links as UUIDs, script lists, script fields)
+    // Editor section, Editor only (Player builds stop reading before it, an export cuts it off):
+    //               LinkCount, per PrefabLinkComponent (EntityUUID, Instance, Source)
+    //               InstanceCount, per PrefabInstanceComponent (EntityUUID, ContentHash, Overrides)
     namespace SceneBinary
     {
-        inline constexpr uint16_t VERSION = 1;
+        inline constexpr uint16_t VERSION = 2;
 
         // VERSION mixed with the hash of the serializable component layout, the SceneCooker version: a component change re-cooks every scene
         Uint GetSchemaVersion();
 
         void Write(Rapt0R::Writer& writer, Scene* scene);
-        bool Read(Rapt0R::Reader& reader, Scene* outScene); // Fails on a payload written with another component layout
+        // Fails on a payload written with another component layout. Reads the editor section only when the AssetManager has editor data enabled
+        bool Read(Rapt0R::Reader& reader, Scene* outScene);
+
+        // RuntimeSize of a scene payload (export: the payload cut to this size has no editor data). False on another layout or a bad size
+        bool ReadRuntimeSize(Rapt0R::Reader reader, Uint& outSize);
+
+        // One entity's mask + components, as Write stores it (prefab content hashes)
+        void WriteEntity(Rapt0R::Writer& writer, Entity entity);
     }
 
     class SceneFormat final : public AssetFormat

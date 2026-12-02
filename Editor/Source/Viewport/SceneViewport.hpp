@@ -32,6 +32,7 @@ namespace Surge
 
     protected:
         virtual void OnViewportGUI(const ImVec2& imageMin, const ImVec2& imageSize) override;
+        virtual bool GetDropPosition(const ImVec2& imageMin, const ImVec2& imageSize, glm::vec3& outPosition) override;
 
     private:
         void DrawToolbar(EditorSettings& settings);

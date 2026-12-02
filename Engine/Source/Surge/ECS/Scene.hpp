@@ -11,11 +11,13 @@
 
 #include <entt.hpp>
 #include <functional>
+#include <unordered_map>
 
 namespace Surge
 {
     class Scene;
     class Entity;
+    class Prefab;
     struct IDComponent;
     struct TransformComponent;
     struct ScriptComponent;
@@ -25,10 +27,11 @@ namespace Surge
     class Scene final : public Asset
     {
     public:
-        Scene(const String& name, const SceneContext& context);
+        // addStartupEntities: a new scene's camera, cube, floor, light and environment (prefab templates start empty)
+        Scene(const String& name, const SceneContext& context, bool addStartupEntities = true);
         ~Scene();
         SURGE_ASSET_TYPE(AssetType::SCENE);
-        static Ref<Scene> Create(const String& name, const SceneContext& context) { return Ref<Scene>::Create(name, context); }
+        static Ref<Scene> Create(const String& name, const SceneContext& context, bool addStartupEntities = true) { return Ref<Scene>::Create(name, context, addStartupEntities); }
 
         const String& GetName() { return mName; }
         const SceneContext& GetContext() const { return mContext; } // The engine systems this scene drives
@@ -39,7 +42,17 @@ namespace Surge
         void OnRuntimeEnd();
 
         void CopyTo(Scene* other);
-        Entity FindEntityByUUID(UUID id);
+        Entity FindEntityByUUID(UUID id); // Hash lookup, rebuilt lazily after entities were created/destroyed
+
+        // Prefabs
+        // A copy of the prefab under 'parent' (root level when null), position/rotation (degrees) replace the root's when given. In a running scene
+        // the copy's bodies start at the final pose and its scripts start right away: OnCreate + OnEnable ran when this returns
+        Entity Instantiate(const Prefab& prefab, Entity parent, const glm::vec3* position = nullptr, const glm::vec3* rotation = nullptr);
+        // Copies 'root' and its descendants (from any scene, this one included) under 'parent' with new UUIDs. Entity references inside the tree
+        // follow the copy, prefab instance links stay intact. A running scene starts its bodies and scripts like Instantiate
+        Entity CopyEntityTree(Entity root, Entity parent);
+        // Gives an entity another UUID, references to the old one are not updated (Editor: building a prefab template)
+        void SetEntityID(Entity entity, UUID id);
 
         // Entity manipulation
         void CreateEntity(Entity& outEntity, const String& name = "New Entity");
@@ -47,7 +60,7 @@ namespace Surge
         void DestroyEntity(Entity entity);
         void DestroyEntityImmediate(Entity entity);
         void SetParent(Entity entity, Entity newParent);
-        Entity DuplicateEntity(Entity entity);
+        Entity DuplicateEntity(Entity entity); // Children included, appended to the same parent, "Name (1)"
 
         void OnResize(float width, float height);
 
@@ -83,8 +96,14 @@ namespace Surge
         void UpdateAnimation(float deltaTime, const Frustum* frustum);
         void ProcessPendingEntityDestructions();
 
+        Entity CopyTree(Entity sourceRoot, Entity parent, const Prefab* prefab); // prefab: sourceRoot is its template root, the copy becomes an instance
+        void FlushDeferredBodies();
+        void StartScripts(Entity root); // Instantiates the tree's new scripts, then OnCreate + OnEnable (running scene)
+        void RebuildEntityMap();
+
     private:
         void AddStartupEntities();
+        void OnEntityIDChanged(entt::registry& registry, entt::entity entity);
         void OnColliderAdded(entt::registry& registry, entt::entity entity);
 
         void OnRigidbodyDestroyed(entt::registry& registry, entt::entity entity);
@@ -103,6 +122,13 @@ namespace Surge
         Vector<entt::entity> mScriptEntities;      // UpdateScripts() scratch, reused every frame
         Vector<entt::entity> mFixedScriptEntities; // FixedUpdateScripts() scratch
         Vector<std::pair<entt::entity, Uint>> mCreatedScripts; // (entity, script index) instantiated this frame
+
+        std::unordered_map<UUID, entt::entity> mEntityMap; // FindEntityByUUID, valid while !mEntityMapDirty (hits are checked against the IDComponent)
+        bool mEntityMapDirty = true;
+
+        // (Rid) While a tree is copied aka Prefab instantiated: Physibodies are created once its transforms are final
+        bool mDeferBodies = false;
+        Vector<entt::entity> mDeferredBodies;
     };
 
     //
@@ -151,12 +177,12 @@ namespace Surge
         }
 
         template <typename T>
-        bool HasComponent()
+        bool HasComponent() const
         {
             return mScene->GetRegistry().any_of<T>(mEnttHandle);
         }
 
-        entt::entity Raw()
+        entt::entity Raw() const
         {
             return mEnttHandle;
         }

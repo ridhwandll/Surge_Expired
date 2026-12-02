@@ -31,3 +31,25 @@ namespace sol
         static type* get(const actual_type& ptr) { return const_cast<type*>(ptr.get()); }
     };
 }
+
+namespace Surge
+{
+    // sol puts __gc on every value usertype, trivially destructible ones too (glm vectors, Entity). Lua then tracks every instance
+    // as finalizable: a dead one is resurrected for an empty finalizer call and only freed a whole GC cycle later.
+    // Call after the usertype is fully bound: instances created afterwards are plain userdata
+    template <typename T>
+    inline void RemoveTrivialFinalizer(lua_State* L)
+    {
+        static_assert(std::is_trivially_destructible_v<T>, "Only types without a destructor can drop sol's __gc");
+        for(const char* metatableName : { sol::usertype_traits<T>::metatable().c_str(), sol::usertype_traits<const T>::metatable().c_str() })
+        {
+            if(luaL_getmetatable(L, metatableName) == LUA_TTABLE)
+            {
+                lua_pushliteral(L, "__gc");
+                lua_pushnil(L);
+                lua_rawset(L, -3); // Also resets the metatable's metamethod cache
+            }
+            lua_pop(L, 1);
+        }
+    }
+} // namespace Surge

@@ -42,7 +42,7 @@ namespace Surge
 
             for(const AssetMetadata& entry : outEntries)
             {
-                if(!entry.ID.IsValid() || !IsEnumInRange(entry.Type, AssetType::PARTICLE_EFFECT) || entry.Type == AssetType::NONE || entry.RelativePath.empty())
+                if(!entry.ID.IsValid() || !IsEnumInRange(entry.Type, AssetType::PREFAB) || entry.Type == AssetType::NONE || entry.RelativePath.empty())
                 {
                     Log<Severity::Error>("[RegistryBinary] {} has an invalid entry ({})", path.string(), entry.RelativePath);
                     outEntries.clear();

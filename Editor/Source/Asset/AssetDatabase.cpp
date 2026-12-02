@@ -5,18 +5,21 @@
 #include "Asset/Cookers/MaterialCooker.hpp"
 #include "Asset/Cookers/MeshCooker.hpp"
 #include "Asset/Cookers/ParticleEffectCooker.hpp"
+#include "Asset/Cookers/PrefabCooker.hpp"
 #include "Asset/Cookers/SceneCooker.hpp"
 #include "Asset/Cookers/ScriptCooker.hpp"
 #include "Asset/Cookers/Texture2DCooker.hpp"
 #include "Asset/Cookers/UILayoutCooker.hpp"
 #include "Asset/SourceIO/MaterialSourceWriter.hpp"
 #include "Asset/SourceIO/ParticleEffectSourceIO.hpp"
+#include "Asset/SourceIO/PrefabSourceIO.hpp"
 #include "Asset/SourceIO/SceneSourceIO.hpp"
 #include "Asset/SourceIO/UILayoutSourceIO.hpp"
 
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Registry/RegistryFormat.hpp"
 #include "Surge/ECS/Scene.hpp"
+#include "Surge/ECS/Prefab.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
 #include "Surge/Graphics/UISystem/UILayout.hpp"
@@ -58,7 +61,9 @@ namespace Surge
         RegisterCooker(CreateScope<SceneCooker>());
         RegisterCooker(CreateScope<ParticleEffectCooker>());
         RegisterCooker(CreateScope<UILayoutCooker>());
+        RegisterCooker(CreateScope<PrefabCooker>());
         mAssetManager->SetCookHook(CreateScope<EditorCookHook>());
+        mAssetManager->SetEditorDataEnabled(true); // Prefab links and overrides of the scenes it loads
     }
 
     void AssetDatabase::Shutdown()
@@ -246,6 +251,11 @@ namespace Surge
             {
                 Ref<ParticleEffect> effect = mAssetManager->GetLoaded<ParticleEffect>(id);
                 return ParticleEffectSourceIO::Write(*effect, sourcePath) && WriteCookedFromMemory(id, metadata, *effect);
+            }
+            case AssetType::PREFAB:
+            {
+                Ref<Prefab> prefab = mAssetManager->GetLoaded<Prefab>(id);
+                return PrefabSourceIO::Write(*prefab, sourcePath) && WriteCookedFromMemory(id, metadata, *prefab);
             }
             case AssetType::UI_LAYOUT:
             {
