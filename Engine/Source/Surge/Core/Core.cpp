@@ -263,7 +263,7 @@ namespace Surge::Core
             };
 
             timeNetwork([&]() { engine.GetNetwork()->Poll(); }); // Before physics: OnFixedUpdate/OnUpdate see this frame's messages
-            engine.GetPhysics()->Update(sCoreData.SurgeClock.GetSeconds() * sCoreData.SurgeClock.GetTimeScale());
+            engine.GetPhysics()->Update(sCoreData.SurgeClock.GetSeconds(), sCoreData.SurgeClock.GetTimeScale()); // Real time + scale: the catch-up cap is real time
             engine.GetClient()->OnUpdate();
             engine.GetAudioEngine()->Update(sCoreData.SurgeClock.GetSeconds()); // Real time: fades, ducking, snapshots, voices (after the scene pushed its sources)
             PerformanceOverlay::Update(); // After the frame was rendered: its widget changes show next frame, the GPU numbers are 2 frames old anyway

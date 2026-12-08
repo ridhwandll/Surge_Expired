@@ -914,6 +914,22 @@ namespace Surge
         vkCmdSetScissor(cmd, 0, 1, &scissor);
     }
 
+    void VulkanRHI::CmdClearDepthRegion(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float depth)
+    {
+        // (Rid) vkCmdClearAttachments: a clear inside the render pass, limited to the rect. On tilers it is a plain tile write, no extra pass
+        VkCommandBuffer cmd = mFrame.GetFrame(ctx.FrameIndex).CmdBuffer;
+        VkClearAttachment attachment = {};
+        attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        attachment.clearValue.depthStencil = { depth, 0 };
+
+        VkClearRect rect = {};
+        rect.rect.offset = { static_cast<int32_t>(x), static_cast<int32_t>(y) };
+        rect.rect.extent = { width, height };
+        rect.baseArrayLayer = 0;
+        rect.layerCount = 1;
+        vkCmdClearAttachments(cmd, 1, &attachment, 1, &rect);
+    }
+
     void VulkanRHI::CmdWaitForSwapchainImage(const FrameContext& ctx)
     {
         // Only while timing: otherwise the swapchain render pass waits on its own, as it always did

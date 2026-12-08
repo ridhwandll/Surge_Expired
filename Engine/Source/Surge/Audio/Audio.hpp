@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Surge/Asset/Asset.hpp"
+#include "Surge/Audio/AudioTypes.hpp"
 #include "Surge/Core/String.hpp"
 #include "Surge/Core/Vector.hpp"
 
@@ -32,6 +33,8 @@ namespace Surge
         // One-shot spam guard (AudioSettings::MaxInstancesPerClip / RepeatGuardMs): counted here, no per clip map in the engine
         mutable uint16_t mOneShotInstances = 0;
         mutable double mLastOneShotTime = -1.0e9;
+        // Head of the engine's list of finished one-shot sounds of this clip (their slots hold a Ref, so it never dangles): the next shot reuses one in O(1)
+        mutable uint32_t mIdleSlot = AudioHandle::INVALID_INDEX;
 
         friend class AudioEngine;
         friend struct AudioEngineState;

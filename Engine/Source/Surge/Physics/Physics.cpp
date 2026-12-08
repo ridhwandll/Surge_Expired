@@ -322,7 +322,7 @@ namespace Surge
         if(rb.FreezeRotationX) dofs &= ~JPH::EAllowedDOFs::RotationX;
         if(rb.FreezeRotationY) dofs &= ~JPH::EAllowedDOFs::RotationY;
         if(rb.FreezeRotationZ) dofs &= ~JPH::EAllowedDOFs::RotationZ;
-        if(!SG_VERIFY(dofs != JPH::EAllowedDOFs::None, "[Physics] Every axis of a dynamic body is frozen: use a Kinematic body instead (freezing ignored)"))
+        if(!SG_VERIFY(dofs != JPH::EAllowedDOFs::None, "[Physics] Every axis of a dynamic body is frozen: use a Kinematic body instead (Freezing ignored)"))
             return JPH::EAllowedDOFs::All;
         return dofs;
     }
@@ -352,11 +352,10 @@ namespace Surge
         constexpr Uint TEMP_ALLOCATOR_SIZE = 10 * 1024 * 1024;
         workers = std::min(workers, 3);
 #else
-        constexpr Uint TEMP_ALLOCATOR_SIZE = 20 * 1024 * 1024;
+        constexpr Uint TEMP_ALLOCATOR_SIZE = 20 * 1024 * 1024; //20MB
 #endif
         mTempAllocator = new JPH::TempAllocatorImpl(TEMP_ALLOCATOR_SIZE);
         mJobSystem = new JPH::JobSystemThreadPool(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, workers);
-        mDebugRenderer = new PhysicsDebugRenderer();
 
         mBPLayerInterface = new BPLayerInterfaceImpl();
         mObjVsBPLayerFilter = new ObjectVsBroadPhaseLayerFilterImpl();
@@ -376,12 +375,20 @@ namespace Surge
         SG_ASSERT(!mPhysicsSystem || (mPhysicsSystem->GetNumBodies() == 0 && mCharacterCount == 0 && mJointCount == 0), "[Physics] Recreating the physics system while bodies exist");
         delete mPhysicsSystem;
 
-        constexpr Uint MAX_BODY_PAIRS = 65536;          // Default: 1024
-        constexpr Uint MAX_CONTACT_CONSTRAINTS = 10240; // Default: 1024
+        // Jolt preallocates its pair and contact caches: smaller worlds get smaller ones (16 pairs, 2.5 contact constraints per body), capped at
+        // the sizes of a 4096 body world. Never above: every step allocates MAX_CONTACT_CONSTRAINTS * ~240 bytes from the temp allocator
+        // (PrepareConstraintBuffer), 2.4 MB at the cap, so a bigger buffer would outgrow it (10 MB on Android) and Jolt aborts. A full cache is logged by Simulate
+        constexpr Uint MAX_BODY_PAIRS = 65536;
+        constexpr Uint MAX_CONTACT_CONSTRAINTS = 10240;
         mSystemMaxBodies = std::clamp(mSettings.MaxBodies, PhysicsSettings::MIN_BODIES, PhysicsSettings::MAX_BODIES);
+        const Uint maxBodyPairs = std::clamp(static_cast<Uint>(mSystemMaxBodies) * 16u, 4096u, MAX_BODY_PAIRS);
+        const Uint maxContactConstraints = std::clamp(static_cast<Uint>(mSystemMaxBodies) * 5u / 2u, 1024u, MAX_CONTACT_CONSTRAINTS);
+        mReportedUpdateErrors = 0;
+        mBodyJointCounts.assign(static_cast<size_t>(mSystemMaxBodies), 0u);
+        mContactListener.SetMaxBodies(static_cast<uint32_t>(mSystemMaxBodies));
         mPhysicsSystem = new JPH::PhysicsSystem();
         mPhysicsSystem->Init(
-            static_cast<JPH::uint>(mSystemMaxBodies), 0, MAX_BODY_PAIRS, MAX_CONTACT_CONSTRAINTS,
+            static_cast<JPH::uint>(mSystemMaxBodies), 0, maxBodyPairs, maxContactConstraints,
             *static_cast<BPLayerInterfaceImpl*>(mBPLayerInterface),
             *static_cast<ObjectVsBroadPhaseLayerFilterImpl*>(mObjVsBPLayerFilter),
             *static_cast<ObjectLayerPairFilterImpl*>(mObjVsObjLayerFilter)
@@ -407,7 +414,7 @@ namespace Surge
     glm::vec3 Physics::GetGravity() const { return ToGlm(mPhysicsSystem->GetGravity()); }
     void Physics::SetGravity(const glm::vec3& gravity) { mPhysicsSystem->SetGravity(ToJolt(gravity)); }
 
-    void Physics::Update(float deltaTime)
+    void Physics::Update(float realDeltaTime, float timeScale)
     {
         if(mPaused)
         {
@@ -421,14 +428,22 @@ namespace Surge
             return;
         }
 
-        const float frameTime = std::min(deltaTime, 0.25f); // Prevent the "Spiral of Death": clamp spike delta times (e.g., loading freezes, OS pauses)
-        mAccumulatedTime += frameTime;
+        // Prevents the "spiral of death": a frame catches up at most MAX_CATCH_UP_SECONDS of real time, and runs at most the steps that fit in it.
+        // A hitch (loading, the OS pausing the app) or a device too slow for the fixed rate drops time instead of running a burst of steps that
+        // makes the next frame slow too. The step cap ignores the time scale: a time scale above 1 fast-forwards only as far as the budget allows
+        constexpr float MAX_CATCH_UP_SECONDS = 0.1f;
+        mAccumulatedTime += std::min(realDeltaTime, MAX_CATCH_UP_SECONDS) * timeScale;
+        const Uint maxSteps = std::max(1u, static_cast<Uint>(MAX_CATCH_UP_SECONDS / mFixedTimestep + 0.5f)); // 6 at 60 Hz, 24 at 240 Hz
 
-        while(mAccumulatedTime >= mFixedTimestep)
+        Uint steps = 0;
+        while(mAccumulatedTime >= mFixedTimestep && steps < maxSteps)
         {
             Simulate();
             mAccumulatedTime -= mFixedTimestep;
+            steps++;
         }
+        if(mAccumulatedTime >= mFixedTimestep)
+            mAccumulatedTime = std::fmod(mAccumulatedTime, mFixedTimestep); // Whole steps over the cap are dropped, the phase is kept
 
         mInterpolationAlpha = mAccumulatedTime / mFixedTimestep;
     }
@@ -445,7 +460,19 @@ namespace Surge
         if(mStepCallbacks.PreStep)
             mStepCallbacks.PreStep(mFixedTimestep); // Kinematic targets, characters, interpolation snapshot
 
-        mPhysicsSystem->Update(mFixedTimestep, mSettings.CollisionSubsteps, mTempAllocator, mJobSystem);
+        const JPH::EPhysicsUpdateError errors = mPhysicsSystem->Update(mFixedTimestep, mSettings.CollisionSubsteps, mTempAllocator, mJobSystem);
+        const uint32_t newErrors = static_cast<uint32_t>(errors) & ~mReportedUpdateErrors;
+        if(newErrors != 0) [[unlikely]]
+        {
+            // Once per world and kind: contacts were dropped (bodies may fall through each other), the caches follow MaxBodies up to 4096 (CreateSystem)
+            mReportedUpdateErrors |= newErrors;
+            const char* kind = (newErrors & static_cast<uint32_t>(JPH::EPhysicsUpdateError::BodyPairCacheFull)) ? "body pair cache" :
+                               (newErrors & static_cast<uint32_t>(JPH::EPhysicsUpdateError::ManifoldCacheFull)) ? "contact manifold cache" : "contact constraint buffer";
+            if(mSystemMaxBodies < 4096)
+                Log<Severity::Error>("[Physics] Jolt's {} is full, contacts were dropped this step: raise Max Bodies in Project Settings > Physics (now {}, the caches grow with it up to 4096)", kind, mSystemMaxBodies);
+            else
+                Log<Severity::Error>("[Physics] Jolt's {} is full, contacts were dropped this step: too many bodies touching at once", kind);
+        }
 
         if(mStepCallbacks.PostStep)
             mStepCallbacks.PostStep(mFixedTimestep); // Joint break checks
@@ -465,6 +492,7 @@ namespace Surge
         delete mCharacterListener;
         delete mCharacterVsCharacter;
         delete mDebugRenderer;
+        mDebugRenderer = nullptr;
         delete mJobSystem;
         delete mTempAllocator;
 
@@ -475,6 +503,14 @@ namespace Surge
         JPH::UnregisterTypes();
         delete JPH::Factory::sInstance;
         JPH::Factory::sInstance = nullptr;
+    }
+
+    JPH::DebugRenderer* Physics::GetDebugRenderer()
+    {
+        // Jolt builds its debug geometry (spheres, capsules, ...) when the renderer is created: only tools that draw colliders pay for it
+        if(!mDebugRenderer)
+            mDebugRenderer = new PhysicsDebugRenderer();
+        return mDebugRenderer;
     }
 
     void Physics::OptimizeBroadPhase()
@@ -984,29 +1020,56 @@ namespace Surge
         }
     }
 
-    // Collects every ray hit (all sub shapes of all bodies), sorted and reduced to one per body by RaycastAll
-    class AllRayHitsCollector final : public JPH::CastRayCollector
+    // The closest hit of each body: once a body was hit, the rest of its shape only looks for closer hits (early out), the next body starts
+    // from the full ray again. Jolt reports each body once per query, so the hits need no deduplication
+    class ClosestRayHitPerBodyCollector final : public JPH::CastRayCollector
     {
     public:
-        explicit AllRayHitsCollector(Vector<JPH::RayCastResult>& hits) : mHits(hits) {}
-        virtual void AddHit(const JPH::RayCastResult& inResult) override { mHits.push_back(inResult); }
+        explicit ClosestRayHitPerBodyCollector(Vector<JPH::RayCastResult>& hits) : mHits(hits) {}
+        virtual void OnBody(const JPH::Body& /*inBody*/) override { mBodyEarlyOut = GetEarlyOutFraction(); }
+        virtual void AddHit(const JPH::RayCastResult& inResult) override
+        {
+            if(!mHadHit)
+                mHits.push_back(inResult);
+            else
+                mHits.back() = inResult; // Jolt only passes hits closer than the early out: closer than the body's previous one
+            mHadHit = true;
+            UpdateEarlyOutFraction(inResult.mFraction);
+        }
+        virtual void OnBodyEnd() override
+        {
+            if(mHadHit)
+                ResetEarlyOutFraction(mBodyEarlyOut);
+            mHadHit = false;
+        }
     private:
         Vector<JPH::RayCastResult>& mHits;
+        float mBodyEarlyOut = 0.0f; // Set by OnBody
+        bool mHadHit = false;
     };
 
-    // Collects each overlapping body once
-    class UniqueBodyCollector final : public JPH::CollideShapeCollector
+    // Each overlapping body once: its first hit ends the test of its shape (early out), the next body is tested in full again
+    class FirstHitPerBodyCollector final : public JPH::CollideShapeCollector
     {
     public:
-        explicit UniqueBodyCollector(Vector<uint64_t>& bodies) : mBodies(bodies) {}
+        explicit FirstHitPerBodyCollector(Vector<uint64_t>& bodies) : mBodies(bodies) {}
         virtual void AddHit(const JPH::CollideShapeResult& inResult) override
         {
-            const uint64_t id = inResult.mBodyID2.GetIndexAndSequenceNumber();
-            if(std::find(mBodies.begin(), mBodies.end(), id) == mBodies.end())
-                mBodies.push_back(id);
+            if(mHadHit)
+                return; // A shape still finishing its current batch after the early out
+            mBodies.push_back(inResult.mBodyID2.GetIndexAndSequenceNumber());
+            mHadHit = true;
+            ForceEarlyOut(); // The rest of this body's sub shapes are skipped
+        }
+        virtual void OnBodyEnd() override
+        {
+            if(mHadHit)
+                ResetEarlyOutFraction();
+            mHadHit = false;
         }
     private:
         Vector<uint64_t>& mBodies;
+        bool mHadHit = false;
     };
 
     // Entity and surface normal of a ray hit
@@ -1059,19 +1122,14 @@ namespace Surge
         const JPH::RRayCast rayCast(ToJoltR(origin), ToJolt(ray));
         const LayerMaskFilter layerFilter(filter.LayerMask);
         const QueryBodyFilter bodyFilter(filter);
-        AllRayHitsCollector collector(sResults);
+        ClosestRayHitPerBodyCollector collector(sResults);
         mPhysicsSystem->GetNarrowPhaseQuery().CastRay(rayCast, JPH::RayCastSettings(), collector, {}, layerFilter, bodyFilter, {});
 
         std::sort(sResults.begin(), sResults.end(), [](const JPH::RayCastResult& a, const JPH::RayCastResult& b) { return a.mFraction < b.mFraction; });
-        mQueryBodies.clear();
+        outHits.reserve(outHits.size() + sResults.size());
         Uint added = 0;
         for(const JPH::RayCastResult& result : sResults)
         {
-            const uint64_t bodyID = result.mBodyID.GetIndexAndSequenceNumber();
-            if(std::find(mQueryBodies.begin(), mQueryBodies.end(), bodyID) != mQueryBodies.end())
-                continue; // Closest hit of that body is in already
-            mQueryBodies.push_back(bodyID);
-
             RaycastHit& hit = outHits.emplace_back();
             if(FillRayHit(*mPhysicsSystem, rayCast, result, maxDistance, hit))
                 added++;
@@ -1081,8 +1139,7 @@ namespace Surge
         return added;
     }
 
-    bool Physics::ShapeCast(const ColliderShapeDesc& shape, const glm::vec3& origin, const glm::quat& rotation, const glm::vec3& direction, float maxDistance,
-                            RaycastHit& outHit, const QueryFilter& filter) const
+    bool Physics::ShapeCast(const ColliderShapeDesc& shape, const glm::vec3& origin, const glm::quat& rotation, const glm::vec3& direction, float maxDistance, RaycastHit& outHit, const QueryFilter& filter) const
     {
         SURGE_PROFILE_FUNC("Physics::ShapeCast");
         mStats.Queries++;
@@ -1120,7 +1177,7 @@ namespace Surge
         const QueryBodyFilter bodyFilter(filter);
         mQueryBodies.clear();
         WithQueryShape(shape, [&](const JPH::Shape& queryShape) {
-            UniqueBodyCollector collector(mQueryBodies);
+            FirstHitPerBodyCollector collector(mQueryBodies);
             mPhysicsSystem->GetNarrowPhaseQuery().CollideShape(&queryShape, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sRotationTranslation(ToJolt(rotation).Normalized(), ToJoltR(center)),
                                                                JPH::CollideShapeSettings(), JPH::RVec3::sZero(), collector, {}, layerFilter, bodyFilter, {});
             return 0;
@@ -1483,6 +1540,9 @@ namespace Surge
             bodyInterface.ActivateBody(bodyA->GetID());
         if(!bodyB->IsStatic())
             bodyInterface.ActivateBody(bodyB->GetID());
+        mBodyJointCounts[JPH::BodyID(a).GetIndex()]++;
+        if(b != INVALID_RIGIDBODY_ID)
+            mBodyJointCounts[JPH::BodyID(b).GetIndex()]++;
         mJointCount++;
         return true;
     }
@@ -1508,7 +1568,24 @@ namespace Surge
         constraint->Release();
         runtime.Constraint = nullptr;
         runtime.FiltersPair = false;
+        for(const RigidBodyID bodyID : { runtime.BodyA, runtime.BodyB })
+        {
+            if(bodyID == INVALID_RIGIDBODY_ID)
+                continue;
+            uint32_t& count = mBodyJointCounts[JPH::BodyID(bodyID).GetIndex()];
+            SG_ASSERT(count > 0, "[Physics] Per body joint counts out of sync");
+            count--;
+        }
         mJointCount--;
+    }
+
+    Uint Physics::GetBodyJointCount(RigidBodyID rbID) const
+    {
+        if(rbID == INVALID_RIGIDBODY_ID)
+            return 0;
+        const uint32_t index = JPH::BodyID(rbID).GetIndex();
+        SG_ASSERT(index < mBodyJointCounts.size(), "[Physics] Body index beyond the world's body slots");
+        return mBodyJointCounts[index];
     }
 
     void Physics::ApplyJointSettings(const JointEntry& joint)

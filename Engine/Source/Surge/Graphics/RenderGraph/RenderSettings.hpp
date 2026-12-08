@@ -20,6 +20,22 @@ namespace Surge
     constexpr RenderProfile PLATFORM_RENDER_PROFILE = RenderProfile::DESKTOP;
 #endif
 
+    // How the main pass shades a pixel. Same inputs, lights and light units in both, Full PBR is the more accurate (and costlier) one
+    enum class ShadingModel : uint8_t
+    {
+        MOBILE,  // Energy conserving normalized Blinn-Phong + analytic environment BRDF, mediump (Renderer3DFragment.glsli)
+        FULL_PBR // GGX + correlated Smith + Fresnel, DFG LUT + multiple scattering, specular AA, material AO (Renderer3DFragmentPBR.glsli)
+    };
+
+    // Full PBR exists only on desktop: Android never loads its shaders or creates its pipelines, and its branches compile out there
+    constexpr bool FULL_PBR_AVAILABLE = PLATFORM_RENDER_PROFILE == RenderProfile::DESKTOP;
+
+    // The model a graph really renders with: the Mobile profile, Android and unknown (corrupt) values all mean MOBILE
+    constexpr ShadingModel ResolveShadingModel(ShadingModel requested)
+    {
+        return FULL_PBR_AVAILABLE && requested == ShadingModel::FULL_PBR ? ShadingModel::FULL_PBR : ShadingModel::MOBILE;
+    }
+
     enum class ShadowQuality : uint8_t
     {
         LOW,    // 2 cascades of 2048, 3x3 tent PCF (4 taps), dithered cascade blend (Mobile default)
@@ -205,23 +221,44 @@ namespace Surge
         static float Default(RenderProfile profile) { return profile == RenderProfile::MOBILE ? 0.8f : 1.0f; }
     };
 
+    // HDR -> display curve of PostProcess. Only the Full PBR shading model picks one, the Mobile model always uses ACES
+    enum class Tonemapper : uint8_t
+    {
+        ACES,        // Narkowicz's ACES fit: punchy, shifts saturated colors (the Mobile curve)
+        PBR_NEUTRAL, // Khronos PBR Neutral: keeps base colors as authored up to ~0.8, then compresses highlights
+        AGX          // AgX (Wrensch's fit): soft highlight rolloff toward white, no hue skew on bright saturated light
+    };
+
     struct PostProcessSettings
     {
         float VignetteIntensity = 0.0f;
         float VignetteSoftness = 0.25f;
         float Grain = 0.0f;
+        Tonemapper Tonemap = Tonemapper::ACES; // Full PBR only
+        float Exposure = 0.0f;                 // Full PBR only, in stops (EV): +1 doubles the light before tonemapping
         bool ShowAOOnly = false; // Debug view, outputs the upsampled AO buffer, not saved
 
         bool operator==(const PostProcessSettings&) const = default;
     };
 
-    // Forward lighting budget: every lit pixel loops over these, so only the most relevant lights reach the shader
+    // Forward lighting. Mobile: every lit pixel loops over all MaxLights lights (at most 64, a UBO). Full PBR: Clustered Forward+, point
+    // and spot lights are binned into screen tiles x depth slices and a pixel loops only its cluster's (LightClusters, at most 1024)
     struct LightingSettings
     {
-        Uint MaxLights = 64;
+        static constexpr float MIN_CLUSTER_DISTANCE = 10.0f;
+        static constexpr float MAX_CLUSTER_DISTANCE = 2000.0f;
+
+        Uint MaxLights = 256;                          // Directional first, then the nearest point/spot lights touching the view
+        ShadingModel Shading = ShadingModel::FULL_PBR; // The Mobile profile always renders MOBILE (Renderer::SubmitRenderSettings)
+        float ClusterDistance = 150.0f;                // Full PBR: meters the depth slices cover, farther pixels share the last slice
+        bool ShowClusters = false;                     // Debug heat map of the lights per cluster (Full PBR), not saved
 
         bool operator==(const LightingSettings&) const = default;
-        static LightingSettings Default(RenderProfile profile) { return { profile == RenderProfile::MOBILE ? 8u : 64u }; }
+        static LightingSettings Default(RenderProfile profile)
+        {
+            const bool mobile = profile == RenderProfile::MOBILE;
+            return { mobile ? 8u : 256u, mobile ? ShadingModel::MOBILE : ShadingModel::FULL_PBR, 150.0f, false };
+        }
     };
 
     // Global particle budget of a frame
@@ -265,6 +302,104 @@ namespace Surge
         }
     };
 
+    // (Rid) Anti-aliasing of the 3D scene. TAA is the desktop default: the best AA out there (DLSS, FSR, XeSS) is temporal, and all of it
+    // needs what my TAA builds (jitter, motion vectors, history). It also kills specular shimmer, which no single frame filter can
+    enum class AntiAliasingMode : uint8_t
+    {
+        OFF,
+        TAA // Desktop + Full PBR only (ResolveTemporalAA): jittered projection, VelocityPass + TAAPass
+    };
+
+    struct AntiAliasingSettings
+    {
+        AntiAliasingMode Mode = AntiAliasingMode::TAA;
+        float Sharpness = 0.25f;       // Contrast adaptive sharpen after the resolve (PostProcessPBR), gives back what the history blurs. 0 = off
+        float HistoryFeedback = 0.94f; // History weight of a still pixel (0.8 - 0.98): higher = smoother edges, more ghosting on fast motion
+        float TextureLodBias = -0.5f;  // Material texture mip bias while TAA runs: the jitter averages the sharper mips back down
+
+        bool operator==(const AntiAliasingSettings&) const = default;
+        static AntiAliasingSettings Default(RenderProfile profile)
+        {
+            AntiAliasingSettings settings;
+            if(profile == RenderProfile::MOBILE)
+                settings.Mode = AntiAliasingMode::OFF; // (Rid) Never on mobile: a velocity target + history are bandwidth a tiler can't spare
+            return settings;
+        }
+    };
+
+    // TAA runs only where its passes exist (desktop) and with the Full PBR model: the Mobile model stays the exact mobile frame, even previewed
+    constexpr bool ResolveTemporalAA(AntiAliasingMode mode, ShadingModel resolvedShading)
+    {
+        return FULL_PBR_AVAILABLE && mode == AntiAliasingMode::TAA && resolvedShading == ShadingModel::FULL_PBR;
+    }
+
+    // Shadows of spot and point lights (desktop, Full PBR): one D16 atlas of tiles, a spot light takes one, a point light six (cube faces).
+    // (Rid) A tile is only drawn again when its light or a caster in its range moved, a static lamp costs nothing after its first frame
+    struct LocalShadowSettings
+    {
+        static constexpr Uint MAX_SHADOWED_LIGHTS = 8;
+        static constexpr Uint MIN_ATLAS_RESOLUTION = 1024;
+        static constexpr Uint MAX_ATLAS_RESOLUTION = 8192;
+
+        Uint MaxShadowedLights = 4;  // Lights with CastShadows that get a shadow, the ones covering the most of the screen first (Mobile: 0)
+        Uint AtlasResolution = 4096; // An 8x8 grid of tiles: a spot light gets one tile (an eighth of the side), a point light six (its cube faces)
+        Uint UpdatesPerFrame = 2;    // Lights whose tiles may be redrawn in one frame, the others wait (time sliced)
+        int FilterSize = 3;          // Tent PCF width: 1 (hard), 3 (4 taps) or 5 (9 taps)
+        float NormalBias = 1.5f;     // Receiver offset along its normal, in shadow texels at its distance
+        float DepthBiasConstant = 1.0f;
+        float DepthBiasSlope = 2.0f;
+
+        bool operator==(const LocalShadowSettings&) const = default;
+        static LocalShadowSettings Default(RenderProfile profile)
+        {
+            LocalShadowSettings settings;
+            if(profile == RenderProfile::MOBILE)
+                settings.MaxShadowedLights = 0; // Not even compiled into the mobile shaders
+            return settings;
+        }
+    };
+
+    // CPU software occlusion culling: cooked low poly occluders are rasterized into a small depth buffer (SSE2 / NEON), submeshes behind
+    // them are never drawn. Same frame (no popping), no GPU work
+    struct OcclusionSettings
+    {
+        static constexpr Uint MIN_BUFFER_WIDTH = 128;
+        static constexpr Uint MAX_BUFFER_WIDTH = 512;
+
+        bool Enable = true;          // Mobile: off until measured on the device, it trades CPU time for draw calls
+        Uint BufferWidth = 256;      // Height follows the aspect ratio. Smaller = cheaper, less culling (the test stays conservative)
+        Uint MaxOccluders = 64;      // The largest occluders on screen are rasterized first
+        bool ShowBuffer = false;     // Debug, not saved
+
+        bool operator==(const OcclusionSettings&) const = default;
+        static OcclusionSettings Default(RenderProfile profile)
+        {
+            OcclusionSettings settings;
+            if(profile == RenderProfile::MOBILE)
+            {
+                settings.Enable = false;
+                settings.BufferWidth = 160;
+            }
+            return settings;
+        }
+    };
+
+    // (Rid) Baked indirect light: LightProbeVolumeComponents baked by the Editor's LightBaker into a LIGHTING_DATA asset, referenced by the
+    // Environment (EnvironmentComponent::BakedLighting). Full PBR samples the probes per pixel in place of the sky's diffuse light; the Mobile
+    // shading model ignores them for now (a per object sample is planned), so phones pay nothing
+    struct ProbeSettings
+    {
+        bool Enable = true;
+        float Intensity = 1.0f;         // Scales the baked diffuse light
+        float SpecularOcclusion = 1.0f; // 0 - 1: where the probes are darker than the sky (indoors), the sky's reflections dim as much
+
+        bool operator==(const ProbeSettings&) const = default;
+        static ProbeSettings Default(RenderProfile profile)
+        {
+            return { profile != RenderProfile::MOBILE, 1.0f, 1.0f };
+        }
+    };
+
     // Everything a scene saves about rendering: RendererSettingsComponent holds one per RenderProfile, Renderer::SubmitRenderSettings applies it
     struct RenderSettings
     {
@@ -277,6 +412,10 @@ namespace Surge
         BloomSettings Bloom;
         PostProcessSettings PostProcess;
         ReflectionSettings Reflections;
+        AntiAliasingSettings AntiAliasing;
+        LocalShadowSettings LocalShadows;
+        OcclusionSettings Occlusion;
+        ProbeSettings Probes;
 
         bool operator==(const RenderSettings&) const = default;
 
@@ -291,6 +430,10 @@ namespace Surge
             settings.AO = AmbientOcclusionSettings::Default(profile);
             settings.Bloom = BloomSettings::Default(profile);
             settings.Reflections = ReflectionSettings::Default(profile);
+            settings.AntiAliasing = AntiAliasingSettings::Default(profile);
+            settings.LocalShadows = LocalShadowSettings::Default(profile);
+            settings.Occlusion = OcclusionSettings::Default(profile);
+            settings.Probes = ProbeSettings::Default(profile);
             return settings;
         }
 
@@ -302,12 +445,14 @@ namespace Surge
         }
 
         // Every saved field once, fn(group, name, field&): drives the JSON scene source, the cooked SceneBinary and its schema hash
-        // Fields are bool, int, Uint, float, glm::vec3 or a quality enum. Appending is fine
+        // Fields are bool, int, Uint, float, glm::vec3 or an enum. Appending is fine
         template <typename Self, typename Fn>
         static void VisitSavedFields(Self& settings, Fn&& fn)
         {
             fn("General", "RenderScale", settings.RenderScale);
             fn("General", "MaxLights", settings.Lighting.MaxLights);
+            fn("General", "Shading", settings.Lighting.Shading);
+            fn("General", "ClusterDistance", settings.Lighting.ClusterDistance);
 
             fn("Particles", "MaxParticles", settings.Particles.MaxParticles);
             fn("Particles", "EmissionQuality", settings.Particles.EmissionQuality);
@@ -361,12 +506,37 @@ namespace Surge
             fn("PostProcess", "VignetteIntensity", settings.PostProcess.VignetteIntensity);
             fn("PostProcess", "VignetteSoftness", settings.PostProcess.VignetteSoftness);
             fn("PostProcess", "Grain", settings.PostProcess.Grain);
+            fn("PostProcess", "Tonemapper", settings.PostProcess.Tonemap);
+            fn("PostProcess", "Exposure", settings.PostProcess.Exposure);
 
             auto& reflections = settings.Reflections;
             fn("Reflections", "Enable", reflections.Enable);
             fn("Reflections", "Resolution", reflections.Resolution);
             fn("Reflections", "Intensity", reflections.Intensity);
             fn("Reflections", "TimeSliced", reflections.TimeSliced);
+
+            auto& aa = settings.AntiAliasing;
+            fn("AntiAliasing", "Mode", aa.Mode);
+            fn("AntiAliasing", "Sharpness", aa.Sharpness);
+            fn("AntiAliasing", "HistoryFeedback", aa.HistoryFeedback);
+            fn("AntiAliasing", "TextureLodBias", aa.TextureLodBias);
+
+            auto& localShadows = settings.LocalShadows;
+            fn("LocalShadows", "MaxShadowedLights", localShadows.MaxShadowedLights);
+            fn("LocalShadows", "AtlasResolution", localShadows.AtlasResolution);
+            fn("LocalShadows", "UpdatesPerFrame", localShadows.UpdatesPerFrame);
+            fn("LocalShadows", "FilterSize", localShadows.FilterSize);
+            fn("LocalShadows", "NormalBias", localShadows.NormalBias);
+            fn("LocalShadows", "DepthBiasConstant", localShadows.DepthBiasConstant);
+            fn("LocalShadows", "DepthBiasSlope", localShadows.DepthBiasSlope);
+
+            fn("Occlusion", "Enable", settings.Occlusion.Enable);
+            fn("Occlusion", "BufferWidth", settings.Occlusion.BufferWidth);
+            fn("Occlusion", "MaxOccluders", settings.Occlusion.MaxOccluders);
+
+            fn("Probes", "Enable", settings.Probes.Enable);
+            fn("Probes", "Intensity", settings.Probes.Intensity);
+            fn("Probes", "SpecularOcclusion", settings.Probes.SpecularOcclusion);
         }
     };
 

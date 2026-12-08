@@ -174,11 +174,59 @@ namespace Surge
 
                 if(light.Type == LightType::POINT)
                     mCanvas.DrawWireSphere(glm::vec3(world[3]), light.Radius, color, thickness);
+                else if(light.Type == LightType::SPOT)
+                    DrawSpotLight(glm::vec3(world[3]), glm::vec3(world[2]), light.Radius, light.InnerAngle, light.OuterAngle, color, thickness);
                 else
                 {
                     const glm::vec3 forward = light.FollowSun && activeEnv ? -activeEnv->GetSunDirection() : glm::vec3(world[2]);
                     DrawDirectionalLight(glm::vec3(world[3]), forward, color, thickness);
                 }
+            }
+        }
+
+        if(mSettings.ShowLightGizmos)
+        {
+            // (Rid) Light Probe Volumes: the box (position + rotation, Size), and every probe as a small cross while selected
+            const ImU32 probeColor = EditorUI::ToU32(EditorUI::Colors::Component::LightProbes);
+            for(const auto& [entity, transform, volume] : registry.view<TransformComponent, LightProbeVolumeComponent>().each())
+            {
+                const bool isSelected = entity == selectedHandle;
+                if(!isSelected && !wireForAll)
+                    continue;
+
+                const glm::mat4& world = transform.GetTransform();
+                const glm::vec3 center = glm::vec3(world[3]);
+                const glm::vec3 axisX = glm::normalize(glm::vec3(world[0])) * volume.Size.x;
+                const glm::vec3 axisY = glm::normalize(glm::vec3(world[1])) * volume.Size.y;
+                const glm::vec3 axisZ = glm::normalize(glm::vec3(world[2])) * volume.Size.z;
+                const auto corner = [&](float x, float y, float z) { return center + axisX * (x - 0.5f) + axisY * (y - 0.5f) + axisZ * (z - 0.5f); };
+
+                const float alpha = (isSelected ? 0.9f : 0.4f) * (volume.Active ? 1.0f : 0.5f);
+                const ImU32 color = EditorUI::ScaleAlpha(probeColor, alpha);
+                const float thickness = isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS;
+                for(int i = 0; i < 4; i++)
+                {
+                    const float a = static_cast<float>(i & 1), b = static_cast<float>(i >> 1);
+                    mCanvas.DrawLine3D(corner(0.0f, a, b), corner(1.0f, a, b), color, thickness);
+                    mCanvas.DrawLine3D(corner(a, 0.0f, b), corner(a, 1.0f, b), color, thickness);
+                    mCanvas.DrawLine3D(corner(a, b, 0.0f), corner(a, b, 1.0f), color, thickness);
+                }
+
+                const glm::uvec3 resolution = volume.GetResolution();
+                constexpr Uint MAX_DRAWN_PROBES = 4096;
+                if(!isSelected || resolution.x * resolution.y * resolution.z > MAX_DRAWN_PROBES)
+                    continue;
+                const float cross = std::min(volume.Spacing * 0.1f, 0.15f);
+                const ImU32 dotColor = EditorUI::ScaleAlpha(probeColor, 0.7f);
+                for(Uint z = 0; z < resolution.z; z++)
+                    for(Uint y = 0; y < resolution.y; y++)
+                        for(Uint x = 0; x < resolution.x; x++)
+                        {
+                            const glm::vec3 uvw = glm::vec3(x, y, z) / glm::vec3(resolution - 1u);
+                            const glm::vec3 p = corner(uvw.x, uvw.y, uvw.z);
+                            mCanvas.DrawLine3D(p - glm::vec3(cross, 0.0f, 0.0f), p + glm::vec3(cross, 0.0f, 0.0f), dotColor, 1.0f);
+                            mCanvas.DrawLine3D(p - glm::vec3(0.0f, cross, 0.0f), p + glm::vec3(0.0f, cross, 0.0f), dotColor, 1.0f);
+                        }
             }
         }
 
@@ -439,6 +487,29 @@ namespace Surge
         mCanvas.DrawLine3D(tip, headBase - u * unit * 0.2f, color, thickness);
         mCanvas.DrawLine3D(tip, headBase + v * unit * 0.2f, color, thickness);
         mCanvas.DrawLine3D(tip, headBase - v * unit * 0.2f, color, thickness);
+    }
+
+    void SceneGizmos::DrawSpotLight(const glm::vec3& apex, const glm::vec3& direction, float range, float innerAngle, float outerAngle, ImU32 color, float thickness)
+    {
+        // (Rid) The cone as the shader sees it: four edges to the outer rim, the outer rim and a fainter inner rim, both where the range ends
+        const glm::vec3 forward = glm::normalize(direction);
+        glm::vec3 u, v;
+        GizmoCanvas::GetPerpendicularBasis(forward, u, v);
+
+        const float outer = glm::radians(glm::clamp(outerAngle, 0.5f, 89.0f));
+        const float inner = glm::radians(glm::clamp(innerAngle, 0.0f, glm::degrees(outer)));
+        const glm::vec3 outerCenter = apex + forward * (range * glm::cos(outer));
+        const float outerRadius = range * glm::sin(outer);
+        mCanvas.DrawCircle3D(outerCenter, u, v, outerRadius, color, thickness);
+        if(inner > 0.01f)
+            mCanvas.DrawCircle3D(apex + forward * (range * glm::cos(inner)), u, v, range * glm::sin(inner), EditorUI::ScaleAlpha(color, 0.45f), thickness);
+
+        for(int i = 0; i < 4; i++)
+        {
+            const float angle = static_cast<float>(i) * glm::half_pi<float>();
+            mCanvas.DrawLine3D(apex, outerCenter + (u * glm::cos(angle) + v * glm::sin(angle)) * outerRadius, color, thickness);
+        }
+        mCanvas.DrawLine3D(apex, apex + forward * range, EditorUI::ScaleAlpha(color, 0.6f), thickness);
     }
 
     void SceneGizmos::DrawParticleShapes(const ParticleSystemComponent& particles, const glm::mat4& world, ImU32 color, float thickness)

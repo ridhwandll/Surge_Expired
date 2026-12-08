@@ -16,8 +16,22 @@ namespace Surge
     void AudioEngine::Initialize()
     {
         mState = new AudioEngineState();
+
+        // Our own resource manager without miniaudio's job thread: clips are registered from memory and every load is synchronous on the main thread, so the one the engine would create only keeps an idle thread around
+        ma_resource_manager_config resourceConfig = ma_resource_manager_config_init();
+        resourceConfig.jobThreadCount = 0;
+        resourceConfig.flags |= MA_RESOURCE_MANAGER_FLAG_NO_THREADING;
+        ma_result result = ma_resource_manager_init(&resourceConfig, &mState->ResourceManager);
+        mState->ResourceManagerReady = result == MA_SUCCESS;
+        if(!mState->ResourceManagerReady)
+        {
+            Log<Severity::Error>("[AudioEngine] Failed to initialize miniaudio's resource manager! ({})", static_cast<int>(result));
+            return;
+        }
+
         ma_engine_config config = ma_engine_config_init();
-        const ma_result result = ma_engine_init(&config, &mState->Engine);
+        config.pResourceManager = &mState->ResourceManager;
+        result = ma_engine_init(&config, &mState->Engine);
         mState->Ready = result == MA_SUCCESS;
         if(!mState->Ready)
         {
@@ -37,7 +51,7 @@ namespace Surge
             mState->PreviewBusReady = true;
         }
         ApplySettings(AudioSettings());
-        Log<Severity::Info>("AudioEngine initialized");
+        Log<Severity::Info>("AudioEngine Initialized");
     }
 
     void AudioEngine::Shutdown()
@@ -55,6 +69,8 @@ namespace Surge
                 mState->UninitBusNodes(mState->PreviewBus);
             ma_engine_uninit(&mState->Engine);
         }
+        if(mState->ResourceManagerReady)
+            ma_resource_manager_uninit(&mState->ResourceManager); // After the engine: its sounds read from it
         delete mState;
         mState = nullptr;
     }
@@ -146,8 +162,10 @@ namespace Surge
         for(Bus& bus : state.Buses)
             state.Wire(bus, bus.Nodes->LowPassWired);
         for(Slot& slot : state.Slots)
+        {
             if(slot.Initialized)
                 slot.BusIndex = static_cast<int8_t>(state.BusIndexOf(slot.Bus));
+        }
 
         // A snapshot that no longer exists falls back to Default; the targets follow the new values (live Mixer edits apply now)
         if(state.SnapshotIndex >= 0)
@@ -214,9 +232,13 @@ namespace Surge
         AudioEngineState& state = *mState;
         for(uint32_t& music : state.MusicSlots)
             state.ReleaseStream(music, 0.0f);
-        for(Slot& slot : state.Slots)
-            if(slot.Kind == SlotKind::ONESHOT)
-                state.EndOneShot(slot, 0);
+        // One-shots stop and the cached ones go too: edit mode must not keep the session's clips (and their decoded PCM) loaded
+        for(uint32_t i = 0; i < state.Slots.size(); i++)
+        {
+            const SlotKind kind = state.Slots[i].Kind;
+            if(kind == SlotKind::ONESHOT || kind == SlotKind::IDLE)
+                state.DestroySlot(i);
+        }
 
         state.GamePaused = false;
         for(size_t i = 0; i < state.Buses.size(); i++)
@@ -238,8 +260,10 @@ namespace Surge
         if(!mState)
             return;
         for(uint32_t i = 0; i < mState->Slots.size(); i++)
+        {
             if(mState->Slots[i].Kind == SlotKind::IDLE)
                 mState->DestroySlot(i);
+        }
     }
 
     void AudioEngine::SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up)
@@ -509,7 +533,7 @@ namespace Surge
 
     bool AudioEngine::IsValid(AudioHandle sound) const { return mState && mState->Resolve(sound); }
 
-    float AudioEngine::GetTime(AudioHandle sound) const
+    float AudioEngine::GetCursor(AudioHandle sound) const
     {
         const Slot* slot = mState ? mState->Resolve(sound) : nullptr;
         if(!slot)
@@ -576,18 +600,11 @@ namespace Surge
             return {};
         }
 
-        // A finished sound of this clip is reused as is: no allocation, no decoder
-        uint32_t index = INVALID_SLOT;
-        for(uint32_t i = 0; i < state.Slots.size(); i++)
-        {
-            if(state.Slots[i].Kind == SlotKind::IDLE && state.Slots[i].Clip.Raw() == &audio)
-            {
-                index = i;
-                break;
-            }
-        }
+        // A finished sound of this clip is reused as is: no allocation, no decoder (the clip heads its list of them: no search)
+        uint32_t index = audio.mIdleSlot;
         if(index != INVALID_SLOT)
         {
+            state.UnlinkIdle(index);
             state.IdleOneShots--;
             Slot& slot = state.Slots[index];
             ma_sound* sound = &slot.Data->Sound;

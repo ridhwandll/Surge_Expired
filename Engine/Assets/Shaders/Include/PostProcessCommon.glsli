@@ -1,0 +1,19 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Push constants of both stages (PostProcessPass::PostProcessPushConstants). Exposure and Tonemapper are only read by PostProcessPBR.glsl
+layout(push_constant) uniform PushConstants
+{
+    vec4 DepthParams;      // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic
+    vec4 BloomTint;        // rgb: tint * intensity
+    vec2 ScreenResolution; // Scene image size (render scale applied)
+    vec2 CameraNearFar;
+    vec2 AOResolution;
+    vec2 BloomTexelSize;
+    float VignetteIntensity;
+    float VignetteSoftness;
+    float Grain;
+    int AOMode;            // 0 = off, 1 = on, 2 = AO only (debug)
+    int BloomMode;         // 0 = off, 1 = bilinear, 2 = 9 tap tent
+    int SurfaceRotation;   // Quarter turns the output is pre-rotated by (Android swapchain pre-rotation)
+    float Exposure;        // Linear multiplier, exp2(PostProcessSettings::Exposure)
+    int Tonemapper;        // Tonemapper enum: 0 = ACES, 1 = Khronos PBR Neutral, 2 = AgX
+} pc;

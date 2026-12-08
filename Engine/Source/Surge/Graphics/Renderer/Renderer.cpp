@@ -13,6 +13,9 @@
 #include "Surge/Graphics/RenderGraph/Passes/AmbientOcclusionPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/BloomPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/ParticlePass.hpp"
+#include "Surge/Graphics/RenderGraph/Passes/TAAPass.hpp"
+#include "Surge/Graphics/RenderGraph/Passes/LocalShadowPass.hpp"
+#include "Surge/Graphics/Renderer/DFGLut.hpp"
 
 #include "Surge/Graphics/UISystem/UIManager.hpp"
 #include "Surge/Asset/Format/Font/FontFormat.hpp"
@@ -24,6 +27,21 @@
 namespace Surge
 {
     static constexpr Uint INITIAL_SKIN_MATRIX_CAPACITY = 256; // 12 KB per frame in flight, grows on demand
+    static constexpr Uint TEMPORAL_SAMPLE_COUNT = 8;          // Jitter positions TAA cycles through
+
+    // (Rid) Radical inverse in a base: Halton(2) and Halton(3) together spread 8 sub-pixel offsets evenly, no clumps like random ones
+    static float Halton(Uint index, Uint base)
+    {
+        float result = 0.0f;
+        float fraction = 1.0f;
+        while(index > 0)
+        {
+            fraction /= static_cast<float>(base);
+            result += fraction * static_cast<float>(index % base);
+            index /= base;
+        }
+        return result;
+    }
 
     // Appends a palette to a blackboard's skin matrices, INVALID_SKIN_OFFSET past the frame's budget
     static Uint PushPalette(FrameBlackboard& blackBoard, const SkinMatrix* palette, Uint paletteSize)
@@ -66,6 +84,16 @@ namespace Surge
         mShaderManager.Load("ShadowSkinned.glsl");
         mShaderManager.Load("EnvironmentCapture.glsl");
         mShaderManager.Load("EnvironmentFilter.glsl");
+        if constexpr(FULL_PBR_AVAILABLE) // Desktop only: Android never reads these files
+        {
+            mShaderManager.Load("Renderer3DPBR.glsl");
+            mShaderManager.Load("Renderer3DSkinnedPBR.glsl");
+            mShaderManager.Load("PostProcessPBR.glsl");
+            mShaderManager.Load("TAA.glsl");
+            mShaderManager.Load("Velocity.glsl");
+            mShaderManager.Load("VelocitySkinned.glsl");
+            mShaderManager.Load("TAASharpen.glsl");
+        }
 
         mRHI = CreateScope<GraphicsRHI>();
         mRHI->Initialize(window, clientOptions.EnableImGui);
@@ -166,6 +194,10 @@ namespace Surge
             blackBoard.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
         CreateSkinBuffers(blackBoard, "SkinMatrices");
 
+        // Before the passes set up: GeometryPass binds it in the Full PBR lighting set. Built once, every graph shares it
+        if constexpr(FULL_PBR_AVAILABLE)
+            blackBoard.DFGLut = DFGLut::Create(*mRHI, blackBoard.LinearClampSampler);
+
         // Before the passes set up: GeometryPass writes the maps into its descriptor sets
         mEnvironmentMap.Initialize(mRHI.get(), mShaderManager, blackBoard.Reflections.Resolution, "Environment");
         mEnvironmentMap.WriteTo(blackBoard);
@@ -181,10 +213,14 @@ namespace Surge
     void Renderer::AddScenePasses(RenderGraph& graph, bool withUI)
     {
         graph.AddPass<ShadowPass>();
+        if constexpr(FULL_PBR_AVAILABLE)
+            graph.AddPass<LocalShadowPass>();  // Desktop only, before GeometryPass: it sets the lights' ShadowIndex and creates the atlas set 2 binds
         graph.AddPass<GeometryPass>();
         graph.AddPass<SkyPass>();
         graph.AddPass<Renderer2DPass>();
         graph.AddPass<ParticlePass>();         // After the opaque passes: no depth writes, premultiplied alpha
+        if constexpr(FULL_PBR_AVAILABLE)
+            graph.AddPass<TAAPass>();          // Desktop only, after GeometryPass (resizes after the main depth it loads), before AO/Bloom read the color
         graph.AddPass<AmbientOcclusionPass>(); // After GeometryPass (needs MainPassDepthImage), before PostProcessPass (consumes AOImage)
         graph.AddPass<BloomPass>();            // After GeometryPass (needs MainPassColorImage), before PostProcessPass (consumes BloomImage)
         graph.AddPass<PostProcessPass>();
@@ -209,6 +245,7 @@ namespace Surge
         SURGE_PROFILE_FUNC("Renderer::BeginFrame(Camera)");
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
         blackBoard.Env.HasEnvironment = false; //SHOULD we do it here? Seems hacky
+        blackBoard.BakedLighting = nullptr;    // (Rid) Submitted again by the scene with its Environment, like Env
 
         // Camera setup
         if (!RHISettings::RENDER_TO_SWAPCHAIN)
@@ -245,6 +282,7 @@ namespace Surge
         frameData.ViewProjection = blackBoard.ViewProjection;
         frameData.InverseViewProjection = blackBoard.InverseViewProjection;
         frameData.CameraPos = blackBoard.CameraPosition;
+        PrepareTemporal(blackBoard, frameData, mMainRenderGraph.IsSceneEnabled());
 
         mCurrentFrameCtx = mRHI->BeginFrame();
         mRHI->UploadBuffer(blackBoard.FrameUBOs[mCurrentFrameCtx.FrameIndex], &frameData, sizeof(FrameUBO));
@@ -272,6 +310,7 @@ namespace Surge
         mRHI->CmdBeginGPUScope(mCurrentFrameCtx, "Main Graph");
         mMainRenderGraph.Execute(mCurrentFrameCtx);
         mRHI->CmdEndGPUScope(mCurrentFrameCtx);
+        FinishTemporal(mainBlackBoard);
 
         mRHI->EndFrame(mCurrentFrameCtx); // Stops command buffer recording & presents image to swapchain
         if(timed)
@@ -287,6 +326,74 @@ namespace Surge
         mMainRenderGraph.ClearLists();
         mMainRenderGraph.GetBlackboard().HasDirectionalLight = false; // Follows LightList: no sun next frame = no shadow cascades rendered
         mOverlayMark.Set = false;
+        mLastMeshIndex = UINT32_MAX;
+        mFrameNumber++;
+    }
+
+    void Renderer::PrepareTemporal(FrameBlackboard& blackBoard, FrameUBO& frameData, bool allowed)
+    {
+        // (Rid) Settings are last frame's here (the scene submits them after BeginFrame), one frame late is fine for a toggle
+        blackBoard.TemporalAA = allowed && ResolveTemporalAA(blackBoard.AntiAliasing.Mode, ResolveShadingModel(blackBoard.Lighting.Shading));
+        frameData.TextureLodBias = 0.0f;
+        if(!blackBoard.TemporalAA)
+        {
+            blackBoard.HasTemporalHistory = false;
+            blackBoard.TemporalJitter = glm::vec2(0.0f);
+            blackBoard.JitteredViewProjection = blackBoard.ViewProjection;
+            return;
+        }
+
+        // The history is only worth keeping when this graph ran TAA the frame right before (a hidden Editor view skips frames)
+        const bool continuous = blackBoard.TemporalLastFrame + 1 == mFrameNumber;
+        blackBoard.HasTemporalHistory = blackBoard.HasTemporalHistory && continuous && !blackBoard.TemporalResetRequested;
+        blackBoard.TemporalResetRequested = false;
+        blackBoard.PreviousViewProjection = continuous ? blackBoard.LastViewProjection : blackBoard.ViewProjection;
+
+        // Sub-pixel offset of this frame, in NDC (2 / size = one pixel). Added to clip space x/y scaled by w: a translation after the projection
+        blackBoard.TemporalFrameIndex = (blackBoard.TemporalFrameIndex + 1) % TEMPORAL_SAMPLE_COUNT;
+        const Uint sample = blackBoard.TemporalFrameIndex + 1; // Halton index 0 is (0, 0)
+        const ImageDesc& sceneDesc = mRHI->GetDesc(blackBoard.MainPassColorImage);
+        const glm::vec2 sceneSize = glm::vec2(static_cast<float>(sceneDesc.Width), static_cast<float>(sceneDesc.Height));
+        blackBoard.TemporalJitter = (glm::vec2(Halton(sample, 2), Halton(sample, 3)) - 0.5f) * 2.0f / sceneSize;
+
+        glm::mat4 jitter = glm::mat4(1.0f);
+        jitter[3][0] = blackBoard.TemporalJitter.x;
+        jitter[3][1] = blackBoard.TemporalJitter.y;
+        blackBoard.JitteredViewProjection = jitter * blackBoard.ViewProjection;
+
+        // Only the FrameUBO is jittered: culling, picking and the blackboard's matrices keep the real camera
+        frameData.ViewProjection = blackBoard.JitteredViewProjection;
+        frameData.InverseViewProjection = glm::inverse(blackBoard.JitteredViewProjection);
+        frameData.TextureLodBias = blackBoard.AntiAliasing.TextureLodBias;
+    }
+
+    void Renderer::FinishTemporal(FrameBlackboard& blackBoard)
+    {
+        if(!blackBoard.TemporalAA)
+            return;
+
+        // A resize queued for this frame's end clears HasTemporalHistory again after this (TAAPass::Resize)
+        blackBoard.HasTemporalHistory = true;
+        blackBoard.TemporalLastFrame = mFrameNumber;
+        blackBoard.LastViewProjection = blackBoard.ViewProjection;
+    }
+
+    void Renderer::SubmitMotion(const glm::mat4& previousTransform)
+    {
+        if(!mWantsMotionVectors || mLastMeshIndex == UINT32_MAX)
+            return;
+
+        FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
+        SG_ASSERT(mLastMeshIndex < blackBoard.MeshList.size(), "[Renderer] SubmitMotion: the last mesh index is past the mesh list");
+        blackBoard.MotionList.emplace_back(MotionSubmitCmd { previousTransform, mLastMeshIndex });
+        mLastMeshIndex = UINT32_MAX; // One motion per submission
+    }
+
+    void Renderer::ResetTemporalHistory()
+    {
+        mMainRenderGraph.GetBlackboard().TemporalResetRequested = true;
+        for(Scope<RenderView>& view : mViews)
+            view->Graph->GetBlackboard().TemporalResetRequested = true;
     }
 
     const Ref<Font>& Renderer::GetEngineFont()
@@ -331,6 +438,8 @@ namespace Surge
         // Passes compare these with what they built and rebuild their targets themselves (shadow atlas, AO targets, bloom chain)
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
         blackBoard.Lighting = settings.Lighting;
+        if(mRenderProfile == RenderProfile::MOBILE) // Android, or the Editor previewing it: a profile copied from Desktop keeps mobile shading
+            blackBoard.Lighting.Shading = ShadingModel::MOBILE;
         blackBoard.Particles = settings.Particles;
         blackBoard.Animation = settings.Animation;
         blackBoard.ShadowSettings_ = settings.Shadows;
@@ -338,6 +447,11 @@ namespace Surge
         blackBoard.Bloom = settings.Bloom;
         blackBoard.PostProcessSettings_ = settings.PostProcess;
         blackBoard.Reflections = settings.Reflections;
+        blackBoard.AntiAliasing = settings.AntiAliasing;
+        blackBoard.LocalShadows = settings.LocalShadows;
+        blackBoard.Occlusion = settings.Occlusion;
+        blackBoard.Probes = settings.Probes;
+        mWantsMotionVectors = ResolveTemporalAA(settings.AntiAliasing.Mode, ResolveShadingModel(blackBoard.Lighting.Shading));
         SetRenderScale(settings.RenderScale);
     }
 
@@ -440,14 +554,27 @@ namespace Surge
             blackBoard->MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, mesh->GetRestBounds() });
     }
 
-    Uint Renderer::SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds)
+    Uint Renderer::SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds, const SkinMatrix* previousPalette)
     {
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
         SG_ASSERT(mesh->IsSkinned() && paletteSize == mesh->GetSkeleton().GetPaletteSize(), "SubmitSkinnedMesh: the palette doesn't match the mesh's skeleton!");
 
         const Uint offset = PushPalette(blackBoard, palette, paletteSize);
-        if(offset != INVALID_SKIN_OFFSET)
-            blackBoard.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, bounds });
+        if(offset == INVALID_SKIN_OFFSET)
+        {
+            mLastMeshIndex = UINT32_MAX;
+            return offset;
+        }
+
+        mLastMeshIndex = static_cast<Uint>(blackBoard.MeshList.size());
+        blackBoard.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, bounds });
+        if(mWantsMotionVectors)
+        {
+            // (Rid) Kept parallel to SkinMatrices, so a mesh's previous palette sits at the same offset (VelocitySkinned.glsl)
+            const SkinMatrix* previous = previousPalette ? previousPalette : palette;
+            blackBoard.PrevSkinMatrices.insert(blackBoard.PrevSkinMatrices.end(), previous, previous + paletteSize);
+            SG_ASSERT(blackBoard.PrevSkinMatrices.size() == blackBoard.SkinMatrices.size(), "[Renderer] PrevSkinMatrices fell out of step with SkinMatrices");
+        }
         return offset;
     }
 
@@ -468,7 +595,11 @@ namespace Surge
     void Renderer::DestroySkinBuffers(FrameBlackboard& blackBoard)
     {
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+        {
             mRHI->DestroyBuffer(blackBoard.SkinBuffers[i]);
+            if(!blackBoard.PrevSkinBuffers[i].IsNull())
+                mRHI->DestroyBuffer(blackBoard.PrevSkinBuffers[i]);
+        }
     }
 
     void Renderer::UploadSkinMatrices(FrameBlackboard& blackBoard)
@@ -495,6 +626,31 @@ namespace Surge
             blackBoard.SkinBufferVersion[frameIndex]++; // The passes rewrite this frame's binding in Prepare
         }
         mRHI->UploadBuffer(blackBoard.SkinBuffers[frameIndex], blackBoard.SkinMatrices.data(), static_cast<Uint>(sizeof(SkinMatrix) * count), 0);
+
+        // Last frame's palettes for TAA's velocity (desktop only: empty unless WantsMotionVectors). Created on first use, same growth
+        const Uint previousCount = static_cast<Uint>(blackBoard.PrevSkinMatrices.size());
+        if(previousCount == 0 || !blackBoard.TemporalAA)
+            return;
+
+        SG_ASSERT(previousCount == count, "[Renderer] PrevSkinMatrices must be parallel to SkinMatrices");
+        if(blackBoard.PrevSkinBuffers[frameIndex].IsNull() || previousCount > blackBoard.PrevSkinBufferCapacity[frameIndex])
+        {
+            Uint capacity = std::max(blackBoard.PrevSkinBufferCapacity[frameIndex], INITIAL_SKIN_MATRIX_CAPACITY);
+            while(capacity < previousCount)
+                capacity *= 2;
+
+            if(!blackBoard.PrevSkinBuffers[frameIndex].IsNull())
+                mRHI->DestroyBuffer(blackBoard.PrevSkinBuffers[frameIndex]);
+            BufferDesc desc = {};
+            desc.Usage = BufferUsage::STORAGE;
+            desc.HostVisible = true;
+            desc.Size = sizeof(SkinMatrix) * capacity;
+            desc.DebugName = std::format("PrevSkinMatrices Frame: {}", frameIndex);
+            blackBoard.PrevSkinBuffers[frameIndex] = mRHI->CreateBuffer(desc);
+            blackBoard.PrevSkinBufferCapacity[frameIndex] = capacity;
+            blackBoard.PrevSkinBufferVersion[frameIndex]++;
+        }
+        mRHI->UploadBuffer(blackBoard.PrevSkinBuffers[frameIndex], blackBoard.PrevSkinMatrices.data(), static_cast<Uint>(sizeof(SkinMatrix) * previousCount), 0);
     }
 
     void Renderer::SubmitLight(const Light& light, RenderViewID view)
@@ -508,7 +664,7 @@ namespace Surge
             blackBoard->HasDirectionalLight = true; // Reset with the view's lists after it executed
             blackBoard->DirectionalLightDir = glm::vec3(light.PositionType);
         }
-        blackBoard->LightList.emplace_back(light);
+        blackBoard->LightList.emplace_back(LightSubmitCmd { light });
     }
 
     void Renderer::SubmitEnvironment(const Environnment& env, RenderViewID view)
@@ -543,6 +699,7 @@ namespace Surge
         blackBoard.TextSampler = mainBoard.TextSampler;
         blackBoard.PointClampSampler = mainBoard.PointClampSampler;
         blackBoard.LinearClampSampler = mainBoard.LinearClampSampler;
+        blackBoard.DFGLut = mainBoard.DFGLut;
         blackBoard.ShadowSettings_ = mainBoard.ShadowSettings_;
         blackBoard.Lighting = mainBoard.Lighting;
         blackBoard.Particles = mainBoard.Particles;
@@ -737,13 +894,6 @@ namespace Surge
             blackBoard.CameraRight = { view.ViewMatrix[0][0], view.ViewMatrix[1][0], view.ViewMatrix[2][0] };
             blackBoard.CameraUp = { view.ViewMatrix[0][1], view.ViewMatrix[1][1], view.ViewMatrix[2][1] };
 
-            FrameUBO frameData = {};
-            frameData.View = blackBoard.ViewMatrix;
-            frameData.ViewProjection = blackBoard.ViewProjection;
-            frameData.InverseViewProjection = blackBoard.InverseViewProjection;
-            frameData.CameraPos = blackBoard.CameraPosition;
-            mRHI->UploadBuffer(blackBoard.FrameUBOs[mCurrentFrameCtx.FrameIndex], &frameData, sizeof(FrameUBO));
-
             // Settings edited on the main graph (Diagnostics panel), passes rebuild their targets themselves when these change
             blackBoard.ShadowSettings_ = mainBlackBoard.ShadowSettings_;
             blackBoard.Lighting = mainBlackBoard.Lighting;
@@ -755,6 +905,20 @@ namespace Surge
             blackBoard.AOSettings = mainBlackBoard.AOSettings;
             blackBoard.Bloom = mainBlackBoard.Bloom;
             blackBoard.Reflections = mainBlackBoard.Reflections;
+            blackBoard.AntiAliasing = mainBlackBoard.AntiAliasing;
+            blackBoard.LocalShadows = mainBlackBoard.LocalShadows;
+            blackBoard.Occlusion = mainBlackBoard.Occlusion;
+            blackBoard.Probes = mainBlackBoard.Probes;
+            blackBoard.BakedLighting = view.Desc.Isolated ? nullptr : mainBlackBoard.BakedLighting; // A preview lights its object with the sky only
+
+            // After the settings: TAA jitters the view's FrameUBO. Isolated previews never run it (their particles carry no motion)
+            FrameUBO frameData = {};
+            frameData.View = blackBoard.ViewMatrix;
+            frameData.ViewProjection = blackBoard.ViewProjection;
+            frameData.InverseViewProjection = blackBoard.InverseViewProjection;
+            frameData.CameraPos = blackBoard.CameraPosition;
+            PrepareTemporal(blackBoard, frameData, !view.Desc.Isolated);
+            mRHI->UploadBuffer(blackBoard.FrameUBOs[mCurrentFrameCtx.FrameIndex], &frameData, sizeof(FrameUBO));
 
             // The scene's environment maps (updated in EndFrame), or the preview's own from what was submitted to it
             if(view.Environment)
@@ -785,6 +949,8 @@ namespace Surge
                 copyList(blackBoard.ParticleEmitterList, mainBlackBoard.ParticleEmitterList, mark.ParticleEmitters);
                 copyList(blackBoard.ParticleList, mainBlackBoard.ParticleList, mark.ParticleRecords);
                 blackBoard.SkinMatrices.assign(mainBlackBoard.SkinMatrices.begin(), mainBlackBoard.SkinMatrices.end()); // Indexed by the copied lists
+                blackBoard.PrevSkinMatrices.assign(mainBlackBoard.PrevSkinMatrices.begin(), mainBlackBoard.PrevSkinMatrices.end());
+                blackBoard.MotionList.assign(mainBlackBoard.MotionList.begin(), mainBlackBoard.MotionList.end()); // Scene meshes only: below the overlay mark
             }
 
             if(view.Desc.ShowUI)
@@ -800,6 +966,7 @@ namespace Surge
             UploadSkinMatrices(blackBoard);
             mRHI->CmdBeginGPUScope(mCurrentFrameCtx, view.Desc.DebugName);
             view.Graph->Execute(mCurrentFrameCtx);
+            FinishTemporal(blackBoard);
 
             // ImGui samples it in the main graph's swapchain pass
             mRHI->CmdTransitionImageLayout(mCurrentFrameCtx, blackBoard.FinalImage, ImageUsage::SAMPLED);
@@ -832,6 +999,8 @@ namespace Surge
 
         mRHI->DestroyImage(blackBoard.WhiteImage);
         mRHI->DestroyImage(blackBoard.ParticleDefaultImage);
+        if(!blackBoard.DFGLut.IsNull())
+            mRHI->DestroyImage(blackBoard.DFGLut);
 
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
             mRHI->DestroyBuffer(blackBoard.FrameUBOs[i]);

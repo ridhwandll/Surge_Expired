@@ -39,14 +39,15 @@ namespace Surge::ScriptBinding
             return scene ? scene.Raw() : nullptr;
         }
 
-        Entity EntityFromUserData(uint64_t userData)
+        Entity EntityFromUserData(Scene* scene, uint64_t userData)
         {
-            Scene* scene = RuntimeScene();
             if(!scene || userData == NO_PHYSICS_ENTITY)
                 return {};
             const entt::entity handle = static_cast<entt::entity>(userData);
             return scene->GetRegistry().valid(handle) ? Entity(handle, scene) : Entity();
         }
+
+        Entity EntityFromUserData(uint64_t userData) { return EntityFromUserData(RuntimeScene(), userData); }
 
         sol::object EntityOrNil(sol::this_state s, Entity entity)
         {
@@ -61,7 +62,7 @@ namespace Surge::ScriptBinding
             if(rb.Type != RigidbodyType::KINEMATIC)
                 rb.HasKinematicTarget = false;
             Physics* physics = Core::GetPhysics();
-            if(!physics->IsInValid(rb.RuntimeBodyID) && !physics->ApplyBodySettings(rb.RuntimeBodyID, rb))
+            if(!physics->IsInvalid(rb.RuntimeBodyID) && !physics->ApplyBodySettings(rb.RuntimeBodyID, rb))
                 rb.NeedsRecreate = true;
         }
 
@@ -94,23 +95,36 @@ namespace Surge::ScriptBinding
             return filter;
         }
 
-        sol::table MakeHitTable(sol::state_view& lua, const RaycastHit& hit)
+        // A vector field is overwritten in place when the table has one: a reused 'out' table allocates nothing
+        void SetVectorField(sol::table& table, const char* key, const glm::vec3& value)
         {
-            sol::table result = lua.create_table(0, 4);
-            if(const Entity entity = EntityFromUserData(hit.EnttID))
-                result["Entity"] = entity;
-            result["Point"] = hit.Point;
-            result["Normal"] = hit.Normal;
-            result["Distance"] = hit.Distance;
-            return result;
+            sol::object field = table.raw_get<sol::object>(key);
+            if(field.is<glm::vec3>())
+                *field.as<glm::vec3*>() = value;
+            else
+                table.raw_set(key, value);
         }
 
-        sol::object HitOrNil(sol::this_state s, bool hasHit, const RaycastHit& hit)
+        void FillHitTable(sol::table& table, Scene* scene, const RaycastHit& hit)
+        {
+            if(const Entity entity = EntityFromUserData(scene, hit.EnttID))
+                table.raw_set("Entity", entity); // A new value each time: a script keeping hit.Entity must not see it change
+            else
+                table.raw_set("Entity", sol::lua_nil);
+            SetVectorField(table, "Point", hit.Point);
+            SetVectorField(table, "Normal", hit.Normal);
+            table.raw_set("Distance", hit.Distance);
+        }
+
+        // nil on a miss, else the caller's table (refilled in place) or a new one
+        sol::object HitOrNil(sol::this_state s, bool hasHit, const RaycastHit& hit, const sol::optional<sol::table>& out)
         {
             if(!hasHit)
                 return sol::make_object(s, sol::lua_nil);
             sol::state_view lua(s);
-            return MakeHitTable(lua, hit);
+            sol::table table = out ? *out : lua.create_table(0, 4);
+            FillHitTable(table, RuntimeScene(), hit);
+            return table;
         }
 
         // The caller's table (cleared) or a new one
@@ -132,21 +146,22 @@ namespace Surge::ScriptBinding
 
             sol::state_view lua(s);
             sol::table result = ResultTable(lua, out);
+            Scene* scene = RuntimeScene();
             int index = 1;
             for(const uint64_t userData : sEntities)
             {
-                if(const Entity entity = EntityFromUserData(userData))
-                    result[index++] = entity;
+                if(const Entity entity = EntityFromUserData(scene, userData))
+                    result.raw_set(index++, entity);
             }
             return result;
         }
 
         sol::object ShapeCastResult(sol::this_state s, const ColliderShapeDesc& shape, const glm::vec3& origin, const glm::quat& rotation, const glm::vec3& direction,
-                                    float maxDistance, const sol::optional<lua_Integer>& layerMask, const sol::optional<Entity>& ignore)
+                                    float maxDistance, const sol::optional<lua_Integer>& layerMask, const sol::optional<Entity>& ignore, const sol::optional<sol::table>& out)
         {
             RaycastHit hit;
             const bool hasHit = Core::GetPhysics()->ShapeCast(shape, origin, rotation, direction, maxDistance, hit, MakeFilter(layerMask, ignore));
-            return HitOrNil(s, hasHit, hit);
+            return HitOrNil(s, hasHit, hit, out);
         }
 
         ColliderShapeDesc SphereDesc(float radius) { return { ColliderShapeType::SPHERE, glm::vec3(radius), glm::vec3(0.0f), glm::vec3(0.0f), nullptr }; }
@@ -550,10 +565,10 @@ namespace Surge::ScriptBinding
     {
         sol::table physics = lua.create_named_table("Physics");
         physics["Raycast"] = [](const glm::vec3& origin, const glm::vec3& direction, float maxDistance, sol::optional<lua_Integer> layerMask, sol::optional<Entity> ignore,
-                                sol::this_state s) -> sol::object {
+                                sol::optional<sol::table> out, sol::this_state s) -> sol::object {
             RaycastHit hit;
             const bool hasHit = Core::GetPhysics()->Raycast(origin, direction, maxDistance, hit, MakeFilter(layerMask, ignore));
-            return HitOrNil(s, hasHit, hit);
+            return HitOrNil(s, hasHit, hit, out);
         };
         physics["RaycastAll"] = [](const glm::vec3& origin, const glm::vec3& direction, float maxDistance, sol::optional<lua_Integer> layerMask, sol::optional<Entity> ignore,
                                    sol::optional<sol::table> out, sol::this_state s) -> sol::table {
@@ -561,24 +576,39 @@ namespace Surge::ScriptBinding
             sHits.clear();
             Core::GetPhysics()->RaycastAll(origin, direction, maxDistance, sHits, MakeFilter(layerMask, ignore));
 
-            sol::state_view view(s);
-            sol::table result = ResultTable(view, out);
-            int index = 1;
+            // A reused 'out' keeps its hit tables (and their vectors): refilled in place, the entries past this query's hits are removed
+            sol::state_view lua(s);
+            sol::table result = out ? *out : lua.create_table(static_cast<int>(sHits.size()), 0);
+            const size_t previousCount = out ? result.size() : 0;
+            Scene* scene = RuntimeScene();
+            size_t index = 1;
             for(const RaycastHit& hit : sHits)
-                result[index++] = MakeHitTable(view, hit);
+            {
+                if(sol::optional<sol::table> existing = result.raw_get<sol::optional<sol::table>>(index))
+                    FillHitTable(*existing, scene, hit);
+                else
+                {
+                    sol::table entry = lua.create_table(0, 4);
+                    FillHitTable(entry, scene, hit);
+                    result.raw_set(index, entry);
+                }
+                index++;
+            }
+            for(; index <= previousCount; index++)
+                result.raw_set(index, sol::lua_nil);
             return result;
         };
         physics["SphereCast"] = [](const glm::vec3& origin, float radius, const glm::vec3& direction, float maxDistance, sol::optional<lua_Integer> layerMask,
-                                   sol::optional<Entity> ignore, sol::this_state s) {
-            return ShapeCastResult(s, SphereDesc(radius), origin, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), direction, maxDistance, layerMask, ignore);
+                                   sol::optional<Entity> ignore, sol::optional<sol::table> out, sol::this_state s) {
+            return ShapeCastResult(s, SphereDesc(radius), origin, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), direction, maxDistance, layerMask, ignore, out);
         };
         physics["BoxCast"] = [](const glm::vec3& origin, const glm::vec3& halfExtents, const glm::vec3& rotation, const glm::vec3& direction, float maxDistance,
-                                sol::optional<lua_Integer> layerMask, sol::optional<Entity> ignore, sol::this_state s) {
-            return ShapeCastResult(s, BoxDesc(halfExtents), origin, FromEuler(rotation), direction, maxDistance, layerMask, ignore);
+                                sol::optional<lua_Integer> layerMask, sol::optional<Entity> ignore, sol::optional<sol::table> out, sol::this_state s) {
+            return ShapeCastResult(s, BoxDesc(halfExtents), origin, FromEuler(rotation), direction, maxDistance, layerMask, ignore, out);
         };
         physics["CapsuleCast"] = [](const glm::vec3& origin, float radius, float height, const glm::vec3& rotation, const glm::vec3& direction, float maxDistance,
-                                    sol::optional<lua_Integer> layerMask, sol::optional<Entity> ignore, sol::this_state s) {
-            return ShapeCastResult(s, CapsuleDesc(radius, height), origin, FromEuler(rotation), direction, maxDistance, layerMask, ignore);
+                                    sol::optional<lua_Integer> layerMask, sol::optional<Entity> ignore, sol::optional<sol::table> out, sol::this_state s) {
+            return ShapeCastResult(s, CapsuleDesc(radius, height), origin, FromEuler(rotation), direction, maxDistance, layerMask, ignore, out);
         };
         physics["OverlapSphere"] = [](const glm::vec3& center, float radius, sol::optional<lua_Integer> layerMask, sol::optional<Entity> ignore, sol::optional<sol::table> out,
                                       sol::this_state s) {

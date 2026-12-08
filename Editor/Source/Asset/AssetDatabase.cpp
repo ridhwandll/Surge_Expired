@@ -1,6 +1,8 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Asset/AssetDatabase.hpp"
 #include "Asset/Cookers/AudioCooker.hpp"
+#include "Asset/Cookers/LightingDataCooker.hpp"
+#include "Surge/Asset/Format/LightingData/LightingDataFormat.hpp"
 #include "Asset/Cookers/FontCooker.hpp"
 #include "Asset/Cookers/MaterialCooker.hpp"
 #include "Asset/Cookers/MeshCooker.hpp"
@@ -58,6 +60,7 @@ namespace Surge
         RegisterCooker(CreateScope<ScriptCooker>());
         RegisterCooker(CreateScope<FontCooker>());
         RegisterCooker(CreateScope<AudioCooker>());
+        RegisterCooker(CreateScope<LightingDataCooker>());
         RegisterCooker(CreateScope<SceneCooker>());
         RegisterCooker(CreateScope<ParticleEffectCooker>());
         RegisterCooker(CreateScope<UILayoutCooker>());
@@ -304,6 +307,30 @@ namespace Surge
         }
         Cook(id); // Running instances keep their code, the next Load (Play) reads the new one
         return true;
+    }
+
+    AssetID AssetDatabase::SaveLightingData(const String& relativePath, const Vector<ProbeVolume>& volumes, const Vector<ProbeSH>& probes)
+    {
+        // (Rid) The source is the cooked payload itself (nobody edits probes by hand): write it, then cook like any other source
+        Rapt0R::Writer payload(sizeof(ProbeVolume) * volumes.size() + sizeof(ProbeSH) * probes.size() + 64);
+        LightingDataBinary::Write(payload, volumes, probes);
+        const Path sourcePath = GetAbsolutePath(relativePath);
+        Filesystem::CreateOrEnsureDirectories(sourcePath.parent_path());
+        if(payload.HasError() || !Filesystem::WriteBinaryFile(sourcePath, payload.Data(), payload.Size()))
+        {
+            Log<Severity::Error>("[AssetDatabase] Failed to write {}", sourcePath.string());
+            return UUID::INVALID;
+        }
+
+        AssetID id = mAssetManager->GetIDFromPath(relativePath);
+        if(id.IsValid())
+        {
+            if(!Cook(id).Success) // Drops the loaded copy: the next Load reads the new bake
+                return UUID::INVALID;
+        }
+        else
+            id = Import(relativePath, AssetType::LIGHTING_DATA); // Cooked by the first Load
+        return id;
     }
 
     bool AssetDatabase::WriteCookedFromMemory(AssetID id, const AssetMetadata& metadata, const Asset& asset)

@@ -105,6 +105,7 @@ namespace Surge
         void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h);
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor);
         void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height);
+        void CmdClearDepthRegion(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float depth);
         void CmdBeginSwapchainRenderpass(const FrameContext& ctx);
         void CmdEndSwapchainRenderpass(const FrameContext& ctx);
 

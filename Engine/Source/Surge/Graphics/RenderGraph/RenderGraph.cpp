@@ -26,6 +26,7 @@ namespace Surge
 
         ExecutionGroup shadowGroup = { .Name = "Shadow", .Type = PassGroup::SHADOW, .Passes = {}, .BarriersBeforeGroup = {}, .Framebuffer {}, .ManagesOwnExecution = true, .IsSwapchain = false };
         ExecutionGroup mainGroup = { .Name = "MainScene", .Type = PassGroup::MAIN_SCENE, .Passes = {}, .BarriersBeforeGroup = {}, .Framebuffer {}, .ManagesOwnExecution = false, .IsSwapchain = false };
+        ExecutionGroup temporalGroup = { .Name = "Temporal", .Type = PassGroup::TEMPORAL, .Passes = {}, .BarriersBeforeGroup = {}, .Framebuffer {}, .ManagesOwnExecution = true, .IsSwapchain = false };
         ExecutionGroup aoGroup = { .Name = "AmbientOcclusion", .Type = PassGroup::AMBIENT_OCCLUSION, .Passes = {}, .BarriersBeforeGroup = {}, .Framebuffer {}, .ManagesOwnExecution = true, .IsSwapchain = false };
         ExecutionGroup bloomGroup = { .Name = "Bloom", .Type = PassGroup::BLOOM, .Passes = {}, .BarriersBeforeGroup = {}, .Framebuffer {}, .ManagesOwnExecution = true, .IsSwapchain = false };
         ExecutionGroup postProcessGroup = { .Name = "PostProcess", .Type = PassGroup::POST_PROCESS, .Passes = {}, .BarriersBeforeGroup = {}, .Framebuffer {}, .ManagesOwnExecution = false, .IsSwapchain = false };
@@ -38,6 +39,7 @@ namespace Surge
             {
                 case PassGroup::SHADOW:       shadowGroup.Passes.push_back(pass.get());      break;
                 case PassGroup::MAIN_SCENE:   mainGroup.Passes.push_back(pass.get());        break;
+                case PassGroup::TEMPORAL:     temporalGroup.Passes.push_back(pass.get());    break;
                 case PassGroup::AMBIENT_OCCLUSION: aoGroup.Passes.push_back(pass.get());     break;
                 case PassGroup::BLOOM:        bloomGroup.Passes.push_back(pass.get());       break;
                 case PassGroup::POST_PROCESS: postProcessGroup.Passes.push_back(pass.get()); break;
@@ -52,6 +54,7 @@ namespace Surge
 
         SortByDependencies(shadowGroup.Passes);
         SortByDependencies(mainGroup.Passes);
+        SortByDependencies(temporalGroup.Passes);
         SortByDependencies(aoGroup.Passes);
         SortByDependencies(bloomGroup.Passes);
         SortByDependencies(postProcessGroup.Passes);
@@ -60,7 +63,7 @@ namespace Surge
 
         // Execution order. Passes may move between groups (e.g. PostProcess/UI render straight into the swapchain in the Player),
         // so barriers are derived from the actual order instead of fixed group pairs
-        Vector<ExecutionGroup*> ordered = { &shadowGroup, &mainGroup, &aoGroup, &bloomGroup, &postProcessGroup, &uiOverlayGroup, &swapchainGroup };
+        Vector<ExecutionGroup*> ordered = { &shadowGroup, &mainGroup, &temporalGroup, &aoGroup, &bloomGroup, &postProcessGroup, &uiOverlayGroup, &swapchainGroup };
         DeriveBarriers(ordered);
 
         // Build final groups
@@ -68,6 +71,9 @@ namespace Surge
             mCompiledGraph.Groups.push_back(std::move(shadowGroup));
 
         mCompiledGraph.Groups.push_back(std::move(mainGroup));
+
+        if(!temporalGroup.Passes.empty()) // Desktop only: Android graphs never get these passes
+            mCompiledGraph.Groups.push_back(std::move(temporalGroup));
 
         if(!aoGroup.Passes.empty())
             mCompiledGraph.Groups.push_back(std::move(aoGroup));

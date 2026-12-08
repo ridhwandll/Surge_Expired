@@ -110,6 +110,8 @@ namespace Surge
         void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h) { mBackendRHI.CmdGenerateMipmaps(ctx, h); }
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor) { mBackendRHI.CmdSetDepthBias(ctx, constantFactor, clamp, slopeFactor); }
         void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height) { mBackendRHI.CmdSetViewport(ctx, x, y, width, height); } // Viewport + scissor, inside a render pass (Example: one region of a shadow atlas)
+        // Clears one rectangle of the bound depth attachment, inside a render pass: a LOAD render pass that redraws only some regions (cached shadow tiles)
+        void CmdClearDepthRegion(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float depth = 1.0f) { mBackendRHI.CmdClearDepthRegion(ctx, x, y, width, height, depth); }
         void ShowMetricsWindow(float frameTimeMilliseconds) { mBackendRHI.ShowPoolDebugImGuiWindow(frameTimeMilliseconds); }
 
         ImTextureID AddImGuiImage(ImageHandle h) { return mBackendRHI.AddImGuiImage(h); }

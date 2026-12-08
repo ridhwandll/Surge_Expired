@@ -51,11 +51,66 @@ namespace Surge
         return data;
     }
 
+    // (Rid) glTF files may leave the tangents out (Khronos' DamagedHelmet does), the spec then asks the importer for them. Without this
+    // the normal map multiplied a zero tangent frame: a NaN shading normal, black under Full PBR (no light, probes read as 0).
+    // Per triangle UV derivatives (Lengyel) summed per vertex, Gram-Schmidt against the normal, handedness from the UV winding.
+    // glTF's bitangent (cross(N, T) * w) points toward decreasing v (its UV origin is top left, the normal map's green is up): checked
+    // against Sponza's authored tangents, 160102 of 160167 triangles agree. Degenerate UVs (or none) get any frame perpendicular to the
+    // normal, so the shading normal is always a valid unit vector
+    static void GenerateTangents(MeshSpecification& spec, const Submesh& submesh, size_t firstTriangle)
+    {
+        Vertex* vertices = spec.Vertices.data() + submesh.BaseVertex;
+        Vector<glm::vec3> bitangents(submesh.VertexCount, glm::vec3(0.0f)); // dPosition / dv summed, only its side of the normal is used
+        for(Uint i = 0; i < submesh.VertexCount; i++)
+            vertices[i].Tangent = glm::vec3(0.0f);
+
+        for(size_t t = firstTriangle; t < spec.Indices.size(); t++)
+        {
+            const Index& tri = spec.Indices[t];
+            if(tri.V1 >= submesh.VertexCount || tri.V2 >= submesh.VertexCount || tri.V3 >= submesh.VertexCount)
+                continue;
+
+            const Vertex& a = vertices[tri.V1];
+            const glm::vec3 e1 = vertices[tri.V2].Position - a.Position;
+            const glm::vec3 e2 = vertices[tri.V3].Position - a.Position;
+            const glm::vec2 d1 = vertices[tri.V2].TexCoord - a.TexCoord;
+            const glm::vec2 d2 = vertices[tri.V3].TexCoord - a.TexCoord;
+            const float determinant = d1.x * d2.y - d2.x * d1.y;
+            if(std::abs(determinant) < 1e-12f)
+                continue;
+
+            // Weighted by the triangle's UV area like its normal is by its area: the sums need no per triangle normalize
+            const float sign = determinant > 0.0f ? 1.0f : -1.0f;
+            const glm::vec3 tangent = (e1 * d2.y - e2 * d1.y) * sign;
+            const glm::vec3 bitangent = (e2 * d1.x - e1 * d2.x) * sign;
+            for(const Uint v : { tri.V1, tri.V2, tri.V3 })
+            {
+                vertices[v].Tangent += tangent;
+                bitangents[v] += bitangent;
+            }
+        }
+
+        for(Uint i = 0; i < submesh.VertexCount; i++)
+        {
+            Vertex& v = vertices[i];
+            glm::vec3 tangent = v.Tangent - v.Normal * glm::dot(v.Normal, v.Tangent);
+            float length = glm::length(tangent);
+            if(length < 1e-8f)
+            {
+                // Any axis not parallel to the normal
+                tangent = glm::cross(std::abs(v.Normal.y) < 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f), v.Normal);
+                length = glm::length(tangent);
+            }
+            v.Tangent = tangent / length;
+            const float handedness = glm::dot(glm::cross(v.Normal, v.Tangent), bitangents[i]) > 0.0f ? -1.0f : 1.0f; // Toward -v
+            v.Bitangent = glm::cross(v.Normal, v.Tangent) * handedness;
+        }
+    }
+
     // Reads one triangle primitive (vertices in its own space) at the end of outSpec and returns its submesh
     static Submesh& AppendPrimitive(cgltf_data* data, const cgltf_mesh& mesh, const cgltf_primitive& prim, MeshSpecification& outSpec, Uint& vertexCount, Uint& indexCount)
     {
         SG_ASSERT(prim.type == cgltf_primitive_type_triangles, "Only triangle primitives supported");
-        SG_ASSERT(prim.indices, "Mesh primitive requires indices");
 
         cgltf_accessor* posAccessor = nullptr;
         cgltf_accessor* normalAccessor = nullptr;
@@ -81,13 +136,18 @@ namespace Surge
         }
 
         SG_ASSERT(posAccessor, "Mesh primitive requires positions");
-        SG_ASSERT(normalAccessor, "Mesh primitive requires normals");
+
+        // (Rid) glTF allows both of these to be missing (Khronos' Fox has neither): no indices = a plain triangle list (vertex i is index i),
+        // no normals = the spec asks for flat normals, computed below from the triangles once the indices are known
+        if(!normalAccessor)
+            tangentAccessor = nullptr; // The spec: tangents must be ignored when the normals are generated
+        const auto ReadIndex = [&prim](size_t i) { return prim.indices ? static_cast<Uint>(cgltf_accessor_read_index(prim.indices, i)) : static_cast<Uint>(i); };
 
         Submesh& submesh = outSpec.Submeshes.emplace_back();
         submesh.BaseVertex = vertexCount;
         submesh.BaseIndex = indexCount;
         submesh.VertexCount = (Uint)posAccessor->count;
-        submesh.IndexCount = (Uint)prim.indices->count;
+        submesh.IndexCount = (Uint)(prim.indices ? prim.indices->count : posAccessor->count);
         submesh.MaterialIndex = prim.material ? (Uint)(prim.material - data->materials) : 0;
         submesh.MeshName = mesh.name ? mesh.name : "Unnamed";
         submesh.BoundingBox.Reset();
@@ -100,7 +160,10 @@ namespace Surge
             Vertex& v = outSpec.Vertices.back();
 
             cgltf_accessor_read_float(posAccessor, i, &v.Position.x, 3);
-            cgltf_accessor_read_float(normalAccessor, i, &v.Normal.x, 3);
+            if(normalAccessor)
+                cgltf_accessor_read_float(normalAccessor, i, &v.Normal.x, 3);
+            else
+                v.Normal = glm::vec3(0.0f); // Accumulated from the faces below
 
             if(tangentAccessor)
             {
@@ -117,13 +180,33 @@ namespace Surge
             submesh.BoundingBox.Max = glm::max(v.Position, submesh.BoundingBox.Max);
         }
 
-        for(size_t i = 0; i < prim.indices->count; i += 3)
+        const size_t firstTriangle = outSpec.Indices.size();
+        for(size_t i = 0; i + 2 < submesh.IndexCount; i += 3)
+            outSpec.Indices.push_back({ ReadIndex(i), ReadIndex(i + 1), ReadIndex(i + 2) });
+
+        if(!normalAccessor)
         {
-            outSpec.Indices.push_back({
-                (Uint)cgltf_accessor_read_index(prim.indices, i),
-                (Uint)cgltf_accessor_read_index(prim.indices, i + 1),
-                (Uint)cgltf_accessor_read_index(prim.indices, i + 2) });
+            // Area weighted face normals summed per vertex: flat on a triangle list (no vertex is shared), smooth where indices share one
+            Vertex* vertices = outSpec.Vertices.data() + submesh.BaseVertex;
+            for(size_t t = firstTriangle; t < outSpec.Indices.size(); t++)
+            {
+                const Index& tri = outSpec.Indices[t];
+                if(tri.V1 >= submesh.VertexCount || tri.V2 >= submesh.VertexCount || tri.V3 >= submesh.VertexCount)
+                    continue; // Out of range indices are the file's problem, OptimizeMesh/validation deal with them; never write past the submesh
+                const glm::vec3 faceNormal = glm::cross(vertices[tri.V2].Position - vertices[tri.V1].Position, vertices[tri.V3].Position - vertices[tri.V1].Position);
+                vertices[tri.V1].Normal += faceNormal;
+                vertices[tri.V2].Normal += faceNormal;
+                vertices[tri.V3].Normal += faceNormal;
+            }
+            for(Uint i = 0; i < submesh.VertexCount; i++)
+            {
+                const float length = glm::length(vertices[i].Normal);
+                vertices[i].Normal = length > 1e-12f ? vertices[i].Normal / length : glm::vec3(0.0f, 1.0f, 0.0f);
+            }
         }
+
+        if(!tangentAccessor)
+            GenerateTangents(outSpec, submesh, firstTriangle);
 
         vertexCount += submesh.VertexCount;
         indexCount += submesh.IndexCount;
@@ -761,6 +844,13 @@ namespace Surge
                         material->Set<int>("UseRoughnessMap", 1);
                         material->Set<int>("UseMetallicMap", 1);
                     }
+
+                    // ORM packing (occlusion in the metallic-roughness image's red channel): Full PBR reads it as material AO. A separate
+                    // occlusion image is not imported, it would cost a texture slot on every material
+                    const cgltf_texture* occlusion = mat.occlusion_texture.texture;
+                    const cgltf_texture* packed = pbr.metallic_roughness_texture.texture;
+                    if(occlusion && packed && occlusion->image && occlusion->image == packed->image)
+                        material->Set<float>("OcclusionStrength", mat.occlusion_texture.scale);
                 }
                 if(SetMaterialTexture(absPath, mat.normal_texture, material, "NormalMap", "Normal"))
                     material->Set<int>("UseNormalMap", 1);
@@ -837,6 +927,60 @@ namespace Surge
         }
     }
 
+    // (Rid) Occlusion proxy for OcclusionBuffer: every static submesh in model space, welded by position (UV/normal seams would stop the
+    // simplifier at every seam), then simplified within 1% of the model's size with its open borders locked, so the proxy stays on the
+    // surface instead of shrinking or bulging past it. Dense results (foliage, clutter) make poor occluders and cost raster time: dropped
+    static void BuildOccluder(MeshSpecification& spec)
+    {
+        constexpr size_t MAX_OCCLUDER_TRIANGLES = 1024;
+        constexpr float MAX_ERROR = 0.01f;
+        if(!spec.Skin.empty() || spec.Indices.empty())
+            return;
+
+        Vector<glm::vec3> positions;
+        Vector<uint32_t> indices;
+        positions.reserve(spec.Vertices.size());
+        indices.reserve(spec.Indices.size() * 3);
+        for(const Submesh& sm : spec.Submeshes)
+        {
+            const uint32_t base = static_cast<uint32_t>(positions.size());
+            for(Uint v = 0; v < sm.VertexCount; v++)
+                positions.push_back(glm::vec3(sm.Transform * glm::vec4(spec.Vertices[sm.BaseVertex + v].Position, 1.0f)));
+            const Uint firstTriangle = sm.BaseIndex / 3;
+            for(Uint t = firstTriangle; t < firstTriangle + sm.IndexCount / 3 && t < spec.Indices.size(); t++)
+            {
+                const Index& index = spec.Indices[t];
+                if(index.V1 >= sm.VertexCount || index.V2 >= sm.VertexCount || index.V3 >= sm.VertexCount)
+                    continue;
+                indices.insert(indices.end(), { base + index.V1, base + index.V2, base + index.V3 });
+            }
+        }
+        if(indices.empty())
+            return;
+
+        Vector<uint32_t> remap(positions.size());
+        const size_t uniqueCount = meshopt_generateVertexRemap(remap.data(), indices.data(), indices.size(), positions.data(), positions.size(), sizeof(glm::vec3));
+        meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap.data());
+        meshopt_remapVertexBuffer(positions.data(), positions.data(), positions.size(), sizeof(glm::vec3), remap.data());
+        positions.resize(uniqueCount);
+
+        const size_t target = std::min(indices.size(), MAX_OCCLUDER_TRIANGLES * 3);
+        Vector<uint32_t> simplified(indices.size());
+        float resultError = 0.0f;
+        simplified.resize(meshopt_simplify(simplified.data(), indices.data(), indices.size(), &positions[0].x, positions.size(), sizeof(glm::vec3),
+                                           target, MAX_ERROR, meshopt_SimplifyLockBorder, &resultError));
+        if(simplified.empty() || simplified.size() > MAX_OCCLUDER_TRIANGLES * 3)
+            return;
+
+        // Keep only the positions the proxy still uses
+        Vector<uint32_t> compact(positions.size());
+        const size_t usedCount = meshopt_optimizeVertexFetchRemap(compact.data(), simplified.data(), simplified.size(), positions.size());
+        meshopt_remapIndexBuffer(simplified.data(), simplified.data(), simplified.size(), compact.data());
+        spec.OccluderPositions.resize(usedCount);
+        meshopt_remapVertexBuffer(spec.OccluderPositions.data(), positions.data(), positions.size(), sizeof(glm::vec3), compact.data());
+        spec.OccluderIndices = std::move(simplified);
+    }
+
     bool MeshCooker::Cook(const CookContext& context) const
     {
         const String sourceAbsPath = context.SourcePath.generic_string();
@@ -858,6 +1002,7 @@ namespace Surge
         ExtractMaterials(sourceAbsPath, data, spec);
         FreeGLTF(data);
         OptimizeMesh(spec);
+        BuildOccluder(spec);
 
         // Material overrides are the model's import settings (Inspector), baked into the cooked mesh
         Vector<AssetID> overrides(spec.Materials.size(), AssetID(AssetID::INVALID));

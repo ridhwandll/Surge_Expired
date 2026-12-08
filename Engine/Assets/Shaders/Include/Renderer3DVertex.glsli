@@ -8,6 +8,12 @@ layout(location = 2) in vec3 aTangent;
 layout(location = 3) in vec3 aBiTangent;
 layout(location = 4) in vec2 aTexCoord;
 
+#ifdef SURGE_INVARIANT_POSITION
+// (Rid) Full PBR only: TAA's VelocityPass redraws moving meshes against this depth with an equal test, so both must compute the
+// exact same gl_Position. The Mobile shaders never define it (their SPIR-V stays as is)
+invariant gl_Position;
+#endif
+
 layout(set = 0, binding = 0) uniform FrameUBO
 {
     mat4 View;

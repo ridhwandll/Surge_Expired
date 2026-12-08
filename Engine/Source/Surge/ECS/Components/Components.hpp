@@ -69,13 +69,15 @@ namespace Surge
         glm::vec3 Rotation = glm::vec3(0.0f); // Degrees
         glm::vec3 Scale = glm::vec3(1.0f);
 
-        void MarkDirty() { mDirty = true; }
-        bool IsDirty() const { return mDirty; }
+        void MarkDirty() { mLocalDirty = true; mWorldDirty = true; }
+        bool IsDirty() const { return mWorldDirty; } // Scene::UpdateTransforms recomputes the world matrix (and the children's)
 
+        // World matrix as of the last Scene::UpdateTransforms. A root edited since then returns its new local matrix (World = Local), a child
+        // keeps the last propagated one (its parent's matrix is unknown here). Reading never clears IsDirty: only UpdateTransforms does, else an
+        // edit read before it (gizmos, picking) left the entity and its children at their old world matrices
         const glm::mat4& GetTransform() const
         {
-            // For an entity with no parent, World = Local
-            if(mDirty)
+            if(mWorldDirty && !mHasParent)
                 WorldTransform = GetLocalTransform();
 
             return WorldTransform;
@@ -83,22 +85,29 @@ namespace Surge
 
         const glm::mat4& GetLocalTransform() const
         {
-            if(mDirty)
+            if(mLocalDirty)
             {
                 LocalTransform = glm::translate(glm::mat4(1.0f), Position) * glm::mat4_cast(glm::quat(glm::radians(Rotation))) * glm::scale(glm::mat4(1.0f), Scale);
-                mDirty = false;
+                mLocalDirty = false;
             }
             return LocalTransform;
         }
 
-        // Set by Scene.cpp when propagating parent transforms down the hierarchy
-        void SetWorldTransform(const glm::mat4& transform) { WorldTransform = transform; }
+        // Set by Scene::UpdateTransforms when propagating parent transforms down the hierarchy
+        void SetWorldTransform(const glm::mat4& transform, bool hasParent)
+        {
+            WorldTransform = transform;
+            mHasParent = hasParent;
+            mWorldDirty = false;
+        }
 
         SURGE_REFLECTION_ENABLE;
     private:
         mutable glm::mat4 LocalTransform { 1.0f };
         mutable glm::mat4 WorldTransform { 1.0f };
-        mutable bool mDirty = true;
+        mutable bool mLocalDirty = true;
+        bool mWorldDirty = true;
+        bool mHasParent = false; // As of the last UpdateTransforms: a reparented entity is marked dirty (Scene::SetParent), so it is set again
     };
 
     struct SpriteRendererComponent
@@ -152,6 +161,10 @@ namespace Surge
         float Falloff = 1.0f;
         LightType Type = LightType::POINT;
         bool FollowSun = false; // Directional: shines from the active Environment's sun (Elevation/Azimuth) instead of the entity's rotation
+        float InnerAngle = 25.0f; // Spot: half angle (degrees) of the full intensity core
+        float OuterAngle = 35.0f; // Spot: half angle where the light reaches 0, shines along the entity's +Z like a directional light
+        bool CastShadows = false; // Point + spot, desktop Full PBR: a local shadow (LocalShadowSettings::MaxShadowedLights, the largest on screen first)
+        float ShadowBias = 1.0f;  // Scales LocalShadowSettings::NormalBias for this light (acne: raise, peter panning: lower)
         SURGE_REFLECTION_ENABLE;
     };
 
@@ -171,7 +184,29 @@ namespace Surge
         glm::vec3 HorizonAmbient { 0.45f, 0.52f, 0.60f };
         glm::vec3 GroundAmbient { 0.12f, 0.11f, 0.10f };
 
+        Ref<Asset> BakedLighting = nullptr; // LIGHTING_DATA: the probes the Editor's LightBaker made for this scene (Full PBR, ProbeSettings)
+
         glm::vec3 GetSunDirection() const { return Surge::GetSunDirection(Elevation, Azimuth); } // Toward the sun
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // (Rid) A box of light probes on a regular grid, centered on the entity (its rotation turns the box, its scale is ignored). Only the
+    // Editor reads it: the LightBaker traces every probe and stores the result in the Environment's BakedLighting asset, the runtime never
+    // touches this component. Overlapping volumes: the first one baked wins, so put small detailed volumes (rooms) before big ones
+    struct LightProbeVolumeComponent
+    {
+        bool Active = true;
+        glm::vec3 Size = { 10.0f, 4.0f, 10.0f }; // Box size in meters
+        float Spacing = 2.0f;                    // Meters between probes, at most MAX_PROBES_PER_AXIS (32) per axis
+        int RaysPerProbe = 256;                  // Bake quality: more rays, less noise
+        int Bounces = 2;                         // Light bounces the bake follows (1 = direct light off surfaces only)
+
+        glm::uvec3 GetResolution() const
+        {
+            const glm::vec3 counts = glm::round(glm::max(Size, glm::vec3(0.01f)) / glm::max(Spacing, 0.1f)) + 1.0f;
+            return glm::clamp(glm::uvec3(counts), glm::uvec3(2u), glm::uvec3(32u));
+        }
 
         SURGE_REFLECTION_ENABLE;
     };
@@ -422,7 +457,7 @@ namespace Surge
         SURGE_REFLECTION_ENABLE;
     };
 
-    // The ears of the scene: the first active one (its world position + orientation) is the listener, the primary camera otherwise
+    // (Rid) The ears of the scene: the first active one (its world position + orientation) is the listener, the primary camera otherwise
     struct AudioListenerComponent
     {
         bool Active = true;

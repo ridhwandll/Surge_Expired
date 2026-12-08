@@ -176,7 +176,7 @@ namespace Surge
     void Editor::OnUpdate()
     {
         // No scene is updating here, scenes replaced during the last frame can go now
-        mRetiredScene.Reset();
+        mRetiredScenes.clear();
         for(AssetID sceneID : mScenesToUnload)
             mAssetManager->Unload(sceneID);
         mScenesToUnload.clear();
@@ -184,6 +184,7 @@ namespace Surge
         if(mCurrentProject.IsValid())
         {
             mScriptChecker.Update();
+            mLightBaker.Update();
             mViewports.OnUpdate();
             UpdateGameResolution();
 
@@ -331,7 +332,9 @@ namespace Surge
         SetPaused(false); // Physics and audio are global, they must not stay paused for the next session
         mRuntimeScene->OnRuntimeEnd();
         mRuntimeScene->SetRunning(false);
-        mRuntimeScene.Reset();
+        // The Stop button and FILE menu run from ImGui, i.e. inside this scene's Update(): destroying it here left Update() running on a
+        // freed scene (crashed in ProcessPendingEntityDestructions). Released at the start of the next OnUpdate()
+        mRetiredScenes.emplace_back(std::move(mRuntimeScene));
 
         // The runtime scene removed its canvases, this also drops roots set with SetUIRoot() from regular scripts so no UI leaks into edit mode
         mRenderer->GetUIManager().ClearCanvases();
@@ -413,9 +416,8 @@ namespace Surge
         mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(scene.Raw());
 
         // This usually runs from ImGui, i.e. inside the previous scene's Update(), it is released at the start of the next update
-        Ref<Scene> previous = std::move(mActiveScene);
-        if(!mRetiredScene)
-            mRetiredScene = std::move(previous);
+        if(mActiveScene)
+            mRetiredScenes.emplace_back(std::move(mActiveScene));
 
         mActiveScene = std::move(scene);
         mHistory.SetScene(mActiveScene.Raw());

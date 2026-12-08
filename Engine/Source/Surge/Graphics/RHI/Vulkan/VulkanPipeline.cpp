@@ -17,6 +17,7 @@ namespace Surge
             case Surge::ImageFormat::RGBA8_UNORM:
             case Surge::ImageFormat::BGRA8_SRGB:
             case Surge::ImageFormat::R16G16B16A16_SFLOAT:
+            case Surge::ImageFormat::R16G16_SFLOAT:
             case Surge::ImageFormat::B10G11R11_UFLOAT_PACK32:
                 return false;
             default:

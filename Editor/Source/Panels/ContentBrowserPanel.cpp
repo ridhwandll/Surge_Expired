@@ -81,6 +81,7 @@ namespace Surge
             case AssetType::UI_LAYOUT: return Colors::Asset::UILayout;
             case AssetType::PARTICLE_EFFECT: return Colors::Asset::ParticleEffect;
             case AssetType::PREFAB: return Colors::Asset::Prefab;
+            case AssetType::LIGHTING_DATA: return Colors::Asset::LightingData;
             default: return Colors::Asset::Unknown;
         }
     }
@@ -100,6 +101,7 @@ namespace Surge
             case AssetType::UI_LAYOUT: return "UI LAYOUT";
             case AssetType::PARTICLE_EFFECT: return "PARTICLES";
             case AssetType::PREFAB: return "PREFAB";
+            case AssetType::LIGHTING_DATA: return "LIGHTING";
             default: return "FILE";
         }
     }

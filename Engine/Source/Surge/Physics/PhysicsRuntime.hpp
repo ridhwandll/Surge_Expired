@@ -22,7 +22,7 @@ namespace Surge
     struct ContactPoint
     {
         glm::vec3 Point = glm::vec3(0.0f);
-        glm::vec3 Normal = glm::vec3(0.0f, 1.0f, 0.0f); // Toward the receiving side: pushes it out of the other
+        glm::vec3 Normal = glm::vec3(0.0f, 1.0f, 0.0f);  // Toward the receiving side: pushes it out of the other
         float Speed = 0.0f;                              // Approach speed along the normal (m/s), for hit sounds and sparks
     };
 

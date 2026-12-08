@@ -15,13 +15,15 @@
 
 namespace Surge
 {
+    class LightingData;
+
     struct FrameUBO
     {
         glm::mat4 View;
-        glm::mat4 ViewProjection;        // 64 bytes
-        glm::mat4 InverseViewProjection; // 64 bytes
+        glm::mat4 ViewProjection;        // 64 bytes, jittered while TAA runs (FrameBlackboard::JitteredViewProjection)
+        glm::mat4 InverseViewProjection; // 64 bytes, of the jittered one: depth reconstructs where the jittered pass drew it
         glm::vec3 CameraPos;             // 12 bytes
-        float _pad0;                     // 4 bytes pads to 16-byte boundary
+        float TextureLodBias = 0.0f;     // 4 bytes, material mip bias (Full PBR, AntiAliasingSettings::TextureLodBias while TAA runs). Other shaders: padding
     };
     static_assert(sizeof(FrameUBO) % 16 == 0, "Size of 'FrameUBO' struct must be 16 bytes aligned!");
 
@@ -45,6 +47,27 @@ namespace Surge
         float _pad0;
     };
     static_assert(sizeof(ShadowUBO) % 16 == 0, "Size of 'ShadowUBO' struct must be 16 bytes aligned!");
+
+    // (Rid) Spot + point light shadows (LocalShadowPass, desktop Full PBR). The atlas is a grid of LOCAL_SHADOW_TILES_PER_ROW^2 tiles, shadowed
+    // light k owns tiles [k * 6, k * 6 + 6): a spot light uses the first one, a point light all six (cube faces +X -X +Y -Y +Z -Z)
+    inline constexpr Uint MAX_LOCAL_SHADOWS = LocalShadowSettings::MAX_SHADOWED_LIGHTS;
+    inline constexpr Uint LOCAL_SHADOW_TILES_PER_ROW = 8;
+    inline constexpr Uint LOCAL_SHADOW_TILES_PER_LIGHT = 6;
+    static_assert(MAX_LOCAL_SHADOWS * LOCAL_SHADOW_TILES_PER_LIGHT <= LOCAL_SHADOW_TILES_PER_ROW * LOCAL_SHADOW_TILES_PER_ROW, "Local shadow tiles don't fit the atlas grid");
+
+    struct LocalShadowData // Mirrored in Renderer3DFragmentPBR.glsli (std140)
+    {
+        glm::mat4 Faces[LOCAL_SHADOW_TILES_PER_LIGHT]; // World -> clip of each face it was drawn with (spot: [0] only)
+        glm::vec4 PositionTile;                        // xyz: light position when drawn, w: first tile
+        glm::vec4 Params;                              // x: 1 = point (cube), y: normal offset per unit of distance to the light, zw: unused
+    };
+
+    struct LocalShadowUBO
+    {
+        LocalShadowData Shadows[MAX_LOCAL_SHADOWS];
+        glm::vec4 Atlas; // x: 1 / tiles per row, y: 1 / atlas size, z: tile border in tile UV, w: filter size (1, 3 or 5)
+    };
+    static_assert(sizeof(LocalShadowUBO) % 16 == 0, "Size of 'LocalShadowUBO' struct must be 16 bytes aligned!");
 
     struct Environnment
     {
@@ -81,6 +104,21 @@ namespace Surge
         bool DropShadow;
         Uint SkinOffset = INVALID_SKIN_OFFSET; // Skinned meshes: first palette entry in FrameBlackboard::SkinMatrices
         AABB SkinBounds = {};                  // Skinned meshes: model space bounds of this pose, culls the whole mesh
+        uint8_t Flags = 0;                     // MeshSubmitFlags
+    };
+
+    // MeshSubmitCmd::Flags, set by the scene from MeshComponent
+    namespace MeshSubmitFlags
+    {
+        inline constexpr uint8_t OCCLUDER = BIT(0);           // Rasterized into the occlusion buffer (its mesh has a cooked occluder proxy)
+        inline constexpr uint8_t CONTRIBUTES_TO_BAKE = BIT(1); // Drawn by the LightBaker's probe captures
+    }
+
+    // Previous world transform of a mesh that moved (or is skinned) this frame, only submitted while TAA runs (Renderer::WantsMotionVectors)
+    struct MotionSubmitCmd
+    {
+        glm::mat4 PreviousTransform;
+        Uint MeshIndex; // Into FrameBlackboard::MeshList
     };
 
     struct AnimationStats
@@ -93,6 +131,9 @@ namespace Surge
     struct LightSubmitCmd // Pushed by Renderer::SubmitLight()
     {
         Light GPULight; // Pre-converted from LightComponent at submit time
+        Uint ID = 0;              // Stable across frames (the entity), keys the cached local shadow tiles
+        bool CastShadows = false; // Point + spot lights: may get a local shadow (LocalShadowPass writes GPULight.ShadowIndex)
+        float ShadowBias = 1.0f;  // Scales LocalShadowSettings::NormalBias
     };
 
     struct QuadSubmitCmd // Pushed by Renderer::SubmitQuad()
@@ -164,12 +205,25 @@ namespace Surge
         glm::vec3 CameraPosition;
         glm::mat4 ViewMatrix;
         glm::mat4 ProjectionMatrix;
-        glm::mat4 ViewProjection;
+        glm::mat4 ViewProjection;        // Never jittered: culling, picking, reprojection
         glm::mat4 InverseViewProjection;
         glm::vec2 CameraNearFarPlane;
         glm::vec3 CameraRight;
         glm::vec3 CameraUp;
         Frustum CameraFrustum; // Of ViewProjection, culls the particle systems before they submit
+
+        // Temporal anti-aliasing (Renderer::BeginFrame / ExecuteViews), every graph keeps its own history
+        AntiAliasingSettings AntiAliasing = AntiAliasingSettings::Default(PLATFORM_RENDER_PROFILE);
+        bool TemporalAA = false;                    // ResolveTemporalAA this frame: the FrameUBO is jittered, VelocityPass + TAAPass run
+        glm::vec2 TemporalJitter = { 0.0f, 0.0f };  // NDC offset of this frame's projection (Halton 2, 3)
+        glm::mat4 JitteredViewProjection;           // What the FrameUBO holds
+        glm::mat4 PreviousViewProjection;           // Last frame's unjittered one, TAAPass reprojects static pixels with it
+        bool HasTemporalHistory = false;            // false: the history is reset this frame (first frame, camera cut, resize, settings)
+        Uint TemporalFrameIndex = 0;
+        ImageHandle VelocityImage;                  // RG16F, scene size, UV motion of moving objects (TAAPass, created the first frame TAA runs)
+        glm::mat4 LastViewProjection = glm::mat4(1.0f); // Unjittered, of the last frame this graph ran TAA (Renderer::FinishTemporal)
+        uint64_t TemporalLastFrame = UINT64_MAX;    // Renderer frame number of that frame: a skipped frame (hidden Editor view) drops the history
+        bool TemporalResetRequested = false;        // Renderer::ResetTemporalHistory (camera cut)
 
         bool HasDirectionalLight = false;
         glm::vec3 DirectionalLightDir; //Set by Renderer.cpp
@@ -190,10 +244,27 @@ namespace Surge
         ImageHandle ShadowAtlas;     // D16, cascades side by side (ShadowPass)
         Uint ShadowAtlasVersion = 0; // Bumped when the atlas is recreated (resolution/cascade count change), samplers rewrite their descriptors
 
+        // Spot + point light shadows (LocalShadowPass, desktop only: null on Android)
+        LocalShadowSettings LocalShadows = LocalShadowSettings::Default(PLATFORM_RENDER_PROFILE);
+        ImageHandle LocalShadowAtlas;
+        Uint LocalShadowAtlasVersion = 0;
+        BufferHandle LocalShadowUBOs[RHISettings::FRAMES_IN_FLIGHT];
+
+        OcclusionSettings Occlusion = OcclusionSettings::Default(PLATFORM_RENDER_PROFILE);
+
+        // Baked indirect light: the scene's LIGHTING_DATA (Renderer::SubmitLightingData), null without one
+        ProbeSettings Probes = ProbeSettings::Default(PLATFORM_RENDER_PROFILE);
+        const LightingData* BakedLighting = nullptr;
+
         // Skinning palettes of the frame (SkinMatrices), uploaded by the Renderer once per graph before the passes prepare
         BufferHandle SkinBuffers[RHISettings::FRAMES_IN_FLIGHT];
         Uint SkinBufferCapacity[RHISettings::FRAMES_IN_FLIGHT] = {}; // In SkinMatrix entries
         Uint SkinBufferVersion[RHISettings::FRAMES_IN_FLIGHT] = {};  // Bumped when a frame's buffer is recreated, passes rewrite their descriptors
+
+        // Last frame's palettes, same offsets as SkinMatrices (VelocityPass only: uploaded while TAA runs, desktop only)
+        BufferHandle PrevSkinBuffers[RHISettings::FRAMES_IN_FLIGHT];
+        Uint PrevSkinBufferCapacity[RHISettings::FRAMES_IN_FLIGHT] = {};
+        Uint PrevSkinBufferVersion[RHISettings::FRAMES_IN_FLIGHT] = {};
 
         FramebufferHandle PostProcessFramebuffer;
         FramebufferHandle UIOverlayFramebuffer;
@@ -220,6 +291,7 @@ namespace Surge
         float EnvironmentMaxLod = 0.0f;
         Uint EnvironmentVersion = 0;          // Bumped when the maps swap or are recreated, samplers rewrite their descriptors
         bool HasEnvironmentMap = false;       // Baked from this frame's environment: false = reflections off, the ambient colors light the scene
+        ImageHandle DFGLut;                   // Full PBR's split sum LUT (DFGLut.hpp), shared by every graph. Null where !FULL_PBR_AVAILABLE
 
         LightingSettings Lighting = LightingSettings::Default(PLATFORM_RENDER_PROFILE);
         ParticleSettings Particles = ParticleSettings::Default(PLATFORM_RENDER_PROFILE);
@@ -242,6 +314,8 @@ namespace Surge
         Vector<ParticleRecord> ParticleList;            // Renderer::SubmitParticles
         Vector<ParticleEmitterCmd> ParticleEmitterList; // One per submitted emitter, records are contiguous per emitter
         Vector<SkinMatrix> SkinMatrices;                 // Palettes of the skinned meshes in MeshList (MeshSubmitCmd::SkinOffset)
+        Vector<SkinMatrix> PrevSkinMatrices;             // Parallel to SkinMatrices while TAA runs, empty otherwise
+        Vector<MotionSubmitCmd> MotionList;              // While TAA runs: meshes that moved, skinned ones always
 
         // UI
         bool ShowUI = true;
@@ -276,6 +350,8 @@ namespace Surge
             ParticleList.clear();
             ParticleEmitterList.clear();
             SkinMatrices.clear();
+            PrevSkinMatrices.clear();
+            MotionList.clear();
 
             UISpriteList.clear();
             UITextList.clear();

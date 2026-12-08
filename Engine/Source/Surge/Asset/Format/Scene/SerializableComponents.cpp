@@ -9,6 +9,7 @@
 #include "Surge/Graphics/UISystem/UILayout.hpp"
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
 #include "Surge/ECS/Prefab.hpp"
+#include "Surge/Graphics/Lighting/LightingData.hpp"
 
 namespace Surge
 {
@@ -57,6 +58,7 @@ namespace Surge
             case AssetType::UI_LAYOUT: return am->Load<UILayout>(id);
             case AssetType::PARTICLE_EFFECT: return am->Load<ParticleEffect>(id);
             case AssetType::PREFAB: return am->Load<Prefab>(id);
+            case AssetType::LIGHTING_DATA: return am->Load<LightingData>(id);
             default: return nullptr;
         }
     }

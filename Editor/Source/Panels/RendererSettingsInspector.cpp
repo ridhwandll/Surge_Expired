@@ -26,6 +26,15 @@ namespace Surge
             "Half res, 2 slices x 3 steps",
             "Half res, 3 slices x 4 steps. Desktop default",
             "Full res, 4 slices x 8 steps, wide blur: ~10x the cost of High" };
+        constexpr std::array<const char*, 2> SHADING_NAMES = { "Mobile", "Full PBR" }; // ShadingModel order
+        constexpr std::array<const char*, 2> SHADING_HINTS = {
+            "Energy conserving Blinn-Phong + analytic environment BRDF, the Android model. Cheapest",
+            "GGX + correlated Smith + Fresnel, DFG LUT with multiple scattering, specular anti-aliasing, material AO (packed map red). Desktop only" };
+        constexpr std::array<const char*, 3> TONEMAPPER_NAMES = { "ACES", "PBR Neutral", "AgX" }; // Tonemapper order
+        constexpr std::array<const char*, 3> TONEMAPPER_HINTS = {
+            "Filmic and punchy, shifts saturated colors. What the Mobile shading model uses",
+            "Khronos PBR Neutral: base colors stay as authored, only highlights compress. Best for judging materials",
+            "Soft rolloff toward white, bright saturated lights keep their hue" };
         constexpr std::array<const char*, 4> BLOOM_QUALITY_HINTS = {
             "Fragment path, 3 mips, dual filter, bilinear composite. Mobile default",
             "Fragment path, 5 mips, 13 tap down + 9 tap tent up, anti flicker",
@@ -66,10 +75,14 @@ namespace Surge
 
         RenderSettings& settings = component.GetProfileSettings(Core::GetRenderer()->GetRenderProfile());
         DrawGeneral(settings);
+        DrawAntiAliasing(settings);
         DrawShadows(settings);
+        DrawLocalShadows(settings);
         DrawAmbientOcclusion(settings);
         DrawBloom(settings);
         DrawReflections(settings);
+        DrawProbes(settings);
+        DrawOcclusion(settings);
         DrawPostProcess(settings);
     }
 
@@ -127,8 +140,33 @@ namespace Surge
             settings.RenderScale = mRenderScale;
         EditorUI::THint("Resolution of the 3D scene (main pass, AO, bloom). UI and post-processing stay at full resolution");
 
-        EditorUI::TDragInteger("Max Lights", &settings.Lighting.MaxLights, 0.25f, 1, static_cast<int>(GeometryPass::MAX_LIGHTS));
-        EditorUI::THint("Most relevant lights kept after culling, every lit pixel loops over all of them");
+        // (Rid) Full PBR clusters its point/spot lights (a pixel pays for the ones reaching it), Mobile loops every light per pixel
+        const bool desktop = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP;
+        const bool clustered = desktop && settings.Lighting.Shading == ShadingModel::FULL_PBR;
+        EditorUI::TDragInteger("Max Lights", &settings.Lighting.MaxLights, 0.25f, 1, static_cast<int>(clustered ? GeometryPass::MAX_CLUSTERED_LIGHTS : GeometryPass::MAX_LIGHTS));
+        EditorUI::THint(clustered ? "Most relevant lights kept after culling (directional first, then the nearest). Clustered: each pixel only shades the point/spot lights whose range reaches its cluster"
+                                  : "Most relevant lights kept after culling, every lit pixel loops over all of them (at most 64)");
+
+        // The Mobile profile always renders the mobile model (Renderer::SubmitRenderSettings), its saved value is never used
+        if(desktop)
+        {
+            int shading = settings.Lighting.Shading == ShadingModel::FULL_PBR ? 1 : 0;
+            if(EditorUI::TCombo("Shading", &shading, SHADING_NAMES.data(), static_cast<int>(SHADING_NAMES.size())))
+                settings.Lighting.Shading = static_cast<ShadingModel>(shading);
+            EditorUI::THint(SHADING_HINTS[shading]);
+
+            ImGui::BeginDisabled(!clustered);
+            EditorUI::TDragFloat("Cluster Distance", &settings.Lighting.ClusterDistance, 1.0f, LightingSettings::MIN_CLUSTER_DISTANCE, LightingSettings::MAX_CLUSTER_DISTANCE, "%.0f m");
+            EditorUI::THint(clustered ? "Full PBR: the 24 depth slices of the light clusters cover this far, farther pixels share the last slice. Around the distance your lights reach"
+                                      : "Needs the Full PBR shading model: Mobile has no light clusters");
+            ImGui::EndDisabled();
+        }
+        else
+        {
+            EditorUI::TLabel("Shading");
+            ImGui::TextUnformatted(SHADING_NAMES[0]);
+            EditorUI::THint("Android always renders the Mobile shading model, Full PBR is desktop only");
+        }
 
         ImGui::PopID();
 
@@ -148,6 +186,11 @@ namespace Surge
         EditorUI::TSeparator("Debug", true);
         EditorUI::TCheckbox("Show Cascades", &settings.Shadows.ShowCascades);
         EditorUI::THint("Tints each shadow cascade. Not saved");
+        if(Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP && settings.Lighting.Shading == ShadingModel::FULL_PBR)
+        {
+            EditorUI::TCheckbox("Show Light Clusters", &settings.Lighting.ShowClusters);
+            EditorUI::THint("Tints each pixel by the point/spot lights binned into its cluster: blue 1, green, yellow, red 16+. Not saved");
+        }
         ImGui::BeginDisabled(!settings.AO.Enable);
         EditorUI::TCheckbox("Show AO Only", &settings.PostProcess.ShowAOOnly);
         EditorUI::THint("Outputs the upsampled AO buffer. Not saved");
@@ -345,6 +388,141 @@ namespace Surge
         ImGui::PopID();
     }
 
+    void RendererSettingsInspector::DrawAntiAliasing(RenderSettings& settings)
+    {
+        ImGui::PushID("AntiAliasing");
+        if(!EditorUI::TSection("Anti-Aliasing"))
+        {
+            ImGui::PopID();
+            return;
+        }
+
+        // (Rid) Desktop + Full PBR only: the Mobile profile shows it greyed out with why, its saved value is never read on a phone
+        AntiAliasingSettings& aa = settings.AntiAliasing;
+        const bool desktop = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP;
+        const bool fullPBR = desktop && settings.Lighting.Shading == ShadingModel::FULL_PBR;
+        if(!fullPBR)
+            EditorUI::THint(desktop ? "Needs the Full PBR shading model (General)" : "Desktop only: phones never pay for a history buffer", EditorUI::Colors::Warning);
+
+        ImGui::BeginDisabled(!fullPBR);
+        constexpr std::array<const char*, 2> modeNames = { "Off", "TAA" }; // AntiAliasingMode order
+        EditorUI::TComboEnum("Mode", aa.Mode, modeNames);
+        EditorUI::THint("TAA: every frame samples another sub-pixel position and blends into the previous ones. Smooths edges, specular shimmer and thin geometry. Costs ~0.3 ms at 1080p, 2 RGBA16F history images");
+
+        ImGui::BeginDisabled(aa.Mode != AntiAliasingMode::TAA);
+        EditorUI::TSliderFloat("Sharpness", &aa.Sharpness, 0.0f, 1.0f, "%.2f");
+        EditorUI::THint("Contrast adaptive sharpening after the resolve, gives back the crispness the history blend takes");
+        EditorUI::TSliderFloat("History Feedback", &aa.HistoryFeedback, 0.8f, 0.98f, "%.2f");
+        EditorUI::THint("How much of the history a still pixel keeps. Higher: smoother, slower to react (ghosting). Moving pixels keep less on their own");
+        EditorUI::TSliderFloat("Texture LOD Bias", &aa.TextureLodBias, -1.0f, 0.0f, "%.2f");
+        EditorUI::THint("Sharper material textures while TAA runs (it resolves the extra detail). 0 = as without TAA");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    void RendererSettingsInspector::DrawLocalShadows(RenderSettings& settings)
+    {
+        ImGui::PushID("LocalShadows");
+        if(!EditorUI::TSection("Local Shadows"))
+        {
+            ImGui::PopID();
+            return;
+        }
+
+        LocalShadowSettings& local = settings.LocalShadows;
+        const bool desktop = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP;
+        const bool fullPBR = desktop && settings.Lighting.Shading == ShadingModel::FULL_PBR;
+        if(!fullPBR)
+            EditorUI::THint(desktop ? "Needs the Full PBR shading model (General)" : "Desktop only: point and spot lights stay unshadowed on phones", EditorUI::Colors::Warning);
+
+        ImGui::BeginDisabled(!fullPBR);
+        int maxLights = static_cast<int>(local.MaxShadowedLights);
+        if(EditorUI::TSliderInt("Max Shadowed Lights", &maxLights, 0, static_cast<int>(LocalShadowSettings::MAX_SHADOWED_LIGHTS)))
+            local.MaxShadowedLights = static_cast<Uint>(maxLights);
+        EditorUI::THint("Point/spot lights with Cast Shadows get a shadow, the largest on screen first. A spot light takes one atlas tile, a point light six (a cube)");
+
+        ImGui::BeginDisabled(local.MaxShadowedLights == 0);
+        constexpr std::array<Uint, 4> atlasSizes = { 1024, 2048, 4096, 8192 };
+        constexpr std::array<const char*, 4> atlasNames = { "1024", "2048", "4096", "8192" };
+        static_assert(atlasSizes.front() == LocalShadowSettings::MIN_ATLAS_RESOLUTION && atlasSizes.back() == LocalShadowSettings::MAX_ATLAS_RESOLUTION);
+        EditorUI::TComboValues("Atlas Resolution", local.AtlasResolution, atlasNames, atlasSizes);
+        EditorUI::THint("One D16 atlas for every local shadow: 4096 = 32 MB. Tiles shrink with the light's size on screen");
+        int updates = static_cast<int>(local.UpdatesPerFrame);
+        if(EditorUI::TSliderInt("Updates Per Frame", &updates, 1, 8))
+            local.UpdatesPerFrame = static_cast<Uint>(updates);
+        EditorUI::THint("Shadows are cached: only a light that moved or has a moving object in range is redrawn, at most this many a frame");
+        constexpr std::array<int, 3> filterSizes = { 1, 3, 5 };
+        constexpr std::array<const char*, 3> filterNames = { "Hard (1 tap)", "3x3 tent (4 taps)", "5x5 tent (9 taps)" };
+        EditorUI::TComboValues("Filter", local.FilterSize, filterNames, filterSizes);
+
+        EditorUI::TSeparator("Advanced", true);
+        EditorUI::TDragFloat("Normal Bias", &local.NormalBias, 0.05f, 0.0f, 8.0f, "%.2f");
+        EditorUI::THint("In shadow texels, scaled per light by its Shadow Bias. Raise it when surfaces show acne");
+        EditorUI::TDragFloat("Depth Bias", &local.DepthBiasConstant, 0.05f, 0.0f, 8.0f, "%.2f");
+        EditorUI::TDragFloat("Slope Bias", &local.DepthBiasSlope, 0.05f, 0.0f, 8.0f, "%.2f");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    void RendererSettingsInspector::DrawOcclusion(RenderSettings& settings)
+    {
+        ImGui::PushID("Occlusion");
+        if(!EditorUI::TSection("Occlusion Culling"))
+        {
+            ImGui::PopID();
+            return;
+        }
+
+        OcclusionSettings& occlusion = settings.Occlusion;
+        EditorUI::TCheckbox("Enabled", &occlusion.Enable);
+        EditorUI::THint("The CPU rasterizes the largest occluders (the low poly proxy cooked for every static mesh up to 1024 triangles) into a small depth buffer and skips what is fully behind them. Pays off in interiors and cities, ~0.3 ms on desktop");
+
+        ImGui::BeginDisabled(!occlusion.Enable);
+        constexpr std::array<Uint, 4> widths = { 128, 192, 256, 512 };
+        constexpr std::array<const char*, 4> widthNames = { "128", "192", "256", "512" };
+        static_assert(widths.front() == OcclusionSettings::MIN_BUFFER_WIDTH && widths.back() == OcclusionSettings::MAX_BUFFER_WIDTH);
+        EditorUI::TComboValues("Buffer Width", occlusion.BufferWidth, widthNames, widths);
+        EditorUI::THint("Width of the occlusion depth buffer (height follows the aspect). Larger culls thin gaps better, costs more CPU");
+        int maxOccluders = static_cast<int>(occlusion.MaxOccluders);
+        if(EditorUI::TSliderInt("Max Occluders", &maxOccluders, 8, 256))
+            occlusion.MaxOccluders = static_cast<Uint>(maxOccluders);
+        EditorUI::THint("The ones covering most of the screen are drawn first");
+
+        EditorUI::TSeparator("Debug", true);
+        EditorUI::TCheckbox("Show Buffer", &occlusion.ShowBuffer);
+        EditorUI::THint("Shows the occlusion buffer in the Diagnostics panel (Rendering > Stats)");
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    void RendererSettingsInspector::DrawProbes(RenderSettings& settings)
+    {
+        ImGui::PushID("Probes");
+        if(!EditorUI::TSection("Baked Lighting"))
+        {
+            ImGui::PopID();
+            return;
+        }
+
+        ProbeSettings& probes = settings.Probes;
+        const bool fullPBR = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP && settings.Lighting.Shading == ShadingModel::FULL_PBR;
+        // (Rid) Full PBR only for now: the Mobile shading model never reads the probes
+        ImGui::BeginDisabled(!fullPBR);
+        EditorUI::TCheckbox("Probe Lighting", &probes.Enable);
+        ImGui::EndDisabled();
+        EditorUI::THint(fullPBR ? "Light Probe Volumes (BAKE LIGHTING on the Environment or a volume) light interiors the sky can't reach"
+                                : "Full PBR only: this profile lights with the sky");
+
+        ImGui::BeginDisabled(!fullPBR || !probes.Enable);
+        EditorUI::TDragFloat("Intensity", &probes.Intensity, 0.01f, 0.0f, 4.0f, "%.2f");
+        EditorUI::TSliderFloat("Specular Occlusion", &probes.SpecularOcclusion, 0.0f, 1.0f, "%.2f");
+        EditorUI::THint("Dims the sky's reflections where the probes see less light than the sky (indoors)");
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
     void RendererSettingsInspector::DrawPostProcess(RenderSettings& settings)
     {
         ImGui::PushID("PostProcess");
@@ -360,6 +538,18 @@ namespace Surge
         EditorUI::THint("Width of the vignette falloff");
         EditorUI::TSliderFloat("Grain", &post.Grain, 0.0f, 0.15f, "%.3f");
         EditorUI::THint("Film grain noise strength");
+
+        // PostProcessPBR.glsl only: the Mobile shading model's post process is ACES without exposure
+        const bool fullPBR = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP && settings.Lighting.Shading == ShadingModel::FULL_PBR;
+        EditorUI::TSeparator("Tonemapping (Full PBR)", true);
+        ImGui::BeginDisabled(!fullPBR);
+        int tonemapper = std::clamp(static_cast<int>(post.Tonemap), 0, static_cast<int>(TONEMAPPER_NAMES.size()) - 1);
+        if(EditorUI::TCombo("Tonemapper", &tonemapper, TONEMAPPER_NAMES.data(), static_cast<int>(TONEMAPPER_NAMES.size())))
+            post.Tonemap = static_cast<Tonemapper>(tonemapper);
+        EditorUI::THint(fullPBR ? TONEMAPPER_HINTS[tonemapper] : "Full PBR only: the Mobile shading model always uses ACES");
+        EditorUI::TSliderFloat("Exposure", &post.Exposure, -4.0f, 4.0f, "%+.2f EV");
+        EditorUI::THint("Stops applied before tonemapping: +1 doubles the light, -1 halves it");
+        ImGui::EndDisabled();
         ImGui::PopID();
     }
 

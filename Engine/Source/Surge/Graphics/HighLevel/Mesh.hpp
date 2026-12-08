@@ -42,12 +42,17 @@ namespace Surge
         Skeleton Skeleton_;
         Vector<VertexSkin> Skin;
         Vector<AnimationClip> Clips;
+
+        // (Rid) Occlusion culling proxy (OcclusionBuffer): a low poly copy of the static geometry in model space (submesh transforms applied), made by MeshCooker.
+        // Empty = the mesh never hides anything (skinned meshes, tiny or open models)
+        Vector<glm::vec3> OccluderPositions;
+        Vector<uint32_t> OccluderIndices; // 3 per triangle
     };
 
     class Mesh : public Asset
     {
     public:
-        // assetManager resolves the spec's material overrides
+        // AssetManager resolves the spec's material overrides
         Mesh(Renderer& renderer, AssetManager& assetManager, MeshSpecification&& spec);
         ~Mesh();
         SURGE_ASSET_TYPE(AssetType::MESH);
@@ -70,6 +75,11 @@ namespace Surge
         const Vector<SkinMatrix>& GetRestPalette() const { return mRestPalette; }
         const AABB& GetRestBounds() const { return mRestBounds; } // Model space
         const Vector<VertexSkin>& GetSkin() const { return mSkin; } // Parallel to GetVertices(), skinned meshes only
+
+        bool HasOccluder() const { return !mOccluderIndices.empty(); }
+        const Vector<glm::vec3>& GetOccluderPositions() const { return mOccluderPositions; }
+        const Vector<uint32_t>& GetOccluderIndices() const { return mOccluderIndices; }
+        const AABB& GetOccluderBounds() const { return mOccluderBounds; } // Model space, valid when HasOccluder()
 
         // Model space position of a vertex as drawn without an animator: skinned with the rest palette, or through its submesh node
         glm::vec3 GetRestPosition(const Submesh& submesh, Uint vertexIndex) const;
@@ -110,6 +120,10 @@ namespace Surge
         Vector<Vertex> mVertices; //TODO: Remove, currently used for physics convex hull generation
         Vector<Index> mIndices;
         Vector<VertexSkin> mSkin; // CPU copy like mVertices: picking and colliders skin positions with it
+
+        Vector<glm::vec3> mOccluderPositions;
+        Vector<uint32_t> mOccluderIndices;
+        AABB mOccluderBounds;
 
         Vector<Submesh> mSubmeshes;
         Skeleton mSkeleton;

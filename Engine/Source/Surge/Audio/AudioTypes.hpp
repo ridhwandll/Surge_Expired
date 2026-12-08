@@ -32,7 +32,6 @@ namespace Surge
         EXPONENTIAL_DISTANCE = 3
     };
 
-    // What a sound is doing, as the component/Lua see it
     enum class AudioSoundState : uint8_t
     {
         STOPPED = 0, // Never started, stopped, or reached its end
@@ -41,7 +40,6 @@ namespace Surge
         PAUSED       // Pause() on the sound itself
     };
 
-    // Why a bus is paused. Reasons are independent: the bus resumes once none is left
     enum class AudioPauseReason : uint8_t
     {
         SCRIPT = 1 << 0, // Audio.PauseBus

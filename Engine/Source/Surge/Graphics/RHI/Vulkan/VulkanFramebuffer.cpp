@@ -55,7 +55,8 @@ namespace Surge
 
             // Does this do auto transition? YES
             // tex->Layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            entry.ClearValues[i].color = { {0.0f, 0.0f, 0.0f, 1.0f} }; // TODO: Support for clear color
+            const std::array<float, 4>& clear = desc.ColorAttachments[i].ClearColor;
+            entry.ClearValues[i].color = { { clear[0], clear[1], clear[2], clear[3] } };
             entry.ClearCount++;
         }
         key.ColorCount = desc.ColorAttachmentCount;

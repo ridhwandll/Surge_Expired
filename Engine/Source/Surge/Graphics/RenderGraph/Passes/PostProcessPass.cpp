@@ -2,6 +2,7 @@
 #include "PostProcessPass.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include <imgui.h>
+#include <cmath>
 
 namespace Surge
 {
@@ -56,8 +57,15 @@ namespace Surge
             fsDesc.TargetFramebuffer = blackBoard.PostProcessFramebuffer;
         }
 
-        mFullscreenPipeline = rhi->CreatePipeline(fsDesc);
-        mPostProcessDescriptorSet = mRHI->CreateDescriptorSet(mFullscreenPipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "SceneInputs");
+        mPipeline = rhi->CreatePipeline(fsDesc);
+        if constexpr(FULL_PBR_AVAILABLE)
+        {
+            // Same inputs and push constants (one layout), so the descriptor set below binds with both
+            fsDesc.Shader_ = mContext.Shaders->Get("PostProcessPBR.glsl");
+            fsDesc.DebugName = "PostProcessPBR";
+            mPBRPipeline = rhi->CreatePipeline(fsDesc);
+        }
+        mPostProcessDescriptorSet = mRHI->CreateDescriptorSet(mPipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "SceneInputs");
 
         mImageReads.push_back(blackBoard.MainPassColorImage);
         mImageReads.push_back(blackBoard.MainPassDepthImage);
@@ -70,7 +78,10 @@ namespace Surge
 
     void PostProcessPass::Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard)
     {
-        mRHI->CmdBindPipeline(ctx, mFullscreenPipeline);
+        const bool fullPBR = ResolveShadingModel(blackBoard.Lighting.Shading) == ShadingModel::FULL_PBR;
+        const PipelineHandle pipeline = fullPBR ? mPBRPipeline : mPipeline;
+        SG_ASSERT(!pipeline.IsNull(), "[PostProcessPass] The shading model's post process pipeline was not created");
+        mRHI->CmdBindPipeline(ctx, pipeline);
 
         //TODO: remove this from here!! Never do it every frame
         std::array<DescriptorWrite, 5> writes;
@@ -95,9 +106,9 @@ namespace Surge
         writes[4].Texture = blackBoard.BloomImage;
         writes[4].Sampler = blackBoard.LinearClampSampler;
         mRHI->UpdateDescriptorSet(mPostProcessDescriptorSet, writes.data(), writes.size(), ctx.FrameIndex);
-        mRHI->CmdBindDescriptorSet(ctx, mFullscreenPipeline, mPostProcessDescriptorSet, DescriptorSetSlot::ZERO);
+        mRHI->CmdBindDescriptorSet(ctx, pipeline, mPostProcessDescriptorSet, DescriptorSetSlot::ZERO);
 
-        // Same order as the push_constant block in PostProcess.glsl: vec4s, then vec2s, then scalars, no padding on either side
+        // Same order as the push_constant block in PostProcessCommon.glsli: vec4s, then vec2s, then scalars, no padding on either side
         struct PostProcessPushConstants
         {
             glm::vec4 DepthParams; // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic
@@ -112,8 +123,10 @@ namespace Surge
             int AOMode; // 0 = off, 1 = on, 2 = AO only (debug)
             int BloomMode; // 0 = off, 1 = bilinear, 2 = 9 tap tent
             int SurfaceRotation; // Quarter turns, GraphicsRHI::GetSurfaceRotation() when drawing into the swapchain
+            float Exposure; // Linear multiplier, PostProcessPBR.glsl only
+            int Tonemapper; // Tonemapper enum, PostProcessPBR.glsl only
         };
-        static_assert(sizeof(PostProcessPushConstants) == 88, "PostProcessPushConstants must match the push_constant block in PostProcess.glsl");
+        static_assert(sizeof(PostProcessPushConstants) == 96, "PostProcessPushConstants must match the push_constant block in PostProcessCommon.glsli");
         PostProcessPushConstants pc = {};
         // Size of the scene image, it is smaller than the output with a render scale < 1
         const ImageDesc& sceneDesc = mRHI->GetDesc(blackBoard.MainPassColorImage);
@@ -121,6 +134,8 @@ namespace Surge
         pc.VignetteIntensity = blackBoard.PostProcessSettings_.VignetteIntensity;
         pc.VignetteSoftness = blackBoard.PostProcessSettings_.VignetteSoftness;
         pc.Grain = blackBoard.PostProcessSettings_.Grain;
+        pc.Exposure = std::exp2(blackBoard.PostProcessSettings_.Exposure); // Once here instead of per pixel
+        pc.Tonemapper = static_cast<int>(blackBoard.PostProcessSettings_.Tonemap);
         pc.CameraNearFar = blackBoard.CameraNearFarPlane;
 
         const glm::mat4& proj = blackBoard.ProjectionMatrix;
@@ -135,7 +150,7 @@ namespace Surge
         pc.BloomTint = glm::vec4(bloom.Tint * bloom.Intensity, 0.0f);
         pc.BloomTexelSize = 1.0f / glm::vec2(static_cast<float>(bloomDesc.Width), static_cast<float>(bloomDesc.Height));
         pc.BloomMode = blackBoard.RunsBloom() ? (bloom.HighQualityComposite ? 2 : 1) : 0;
-        mRHI->CmdPushConstants(ctx, mFullscreenPipeline, ShaderType::FRAGMENT | ShaderType::VERTEX, 0, sizeof(PostProcessPushConstants), &pc);
+        mRHI->CmdPushConstants(ctx, pipeline, ShaderType::FRAGMENT | ShaderType::VERTEX, 0, sizeof(PostProcessPushConstants), &pc);
         mRHI->CmdDraw(ctx, 3, 1, 0, 0);
     }
 
@@ -159,6 +174,8 @@ namespace Surge
         }
 
         mRHI->DestroyDescriptorSet(mPostProcessDescriptorSet);
-        mRHI->DestroyPipeline(mFullscreenPipeline);
+        mRHI->DestroyPipeline(mPipeline);
+        if(!mPBRPipeline.IsNull())
+            mRHI->DestroyPipeline(mPBRPipeline);
     }
 }

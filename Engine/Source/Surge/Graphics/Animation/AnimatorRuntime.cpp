@@ -240,7 +240,17 @@ namespace Surge
     {
         if(!mHasPose || !mMesh)
             return;
-        renderer.SubmitSkinnedMesh(transform, mMesh.Raw(), dropShadow, mPalette.data(), static_cast<Uint>(mPalette.size()), mBounds);
+        if(!renderer.WantsMotionVectors())
+        {
+            renderer.SubmitSkinnedMesh(transform, mMesh.Raw(), dropShadow, mPalette.data(), static_cast<Uint>(mPalette.size()), mBounds);
+            return;
+        }
+
+        // (Rid) TAA: the pose this mesh was drawn with last frame, so its velocity includes the animation. First frame: no motion
+        if(mPreviousPalette.size() != mPalette.size())
+            mPreviousPalette = mPalette;
+        renderer.SubmitSkinnedMesh(transform, mMesh.Raw(), dropShadow, mPalette.data(), static_cast<Uint>(mPalette.size()), mBounds, mPreviousPalette.data());
+        std::copy(mPalette.begin(), mPalette.end(), mPreviousPalette.begin()); // The renderer copied both already
     }
 
     bool AnimatorRuntime::Play(const String& clipName, float fadeDuration)

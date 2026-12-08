@@ -37,6 +37,7 @@
 #include "Surge/Utility/Filesystem.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
 #include "Surge/Physics/Physics.hpp"
+#include "Surge/Graphics/Lighting/LightingData.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -99,6 +100,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, MeshComponent>)              return { GizmoIcon::MESH, ToU32(Colors::Component::Mesh) };
             else if constexpr(std::is_same_v<T, LightComponent>)             return { GizmoIcon::POINT_LIGHT, ToU32(Colors::Component::Light) };
             else if constexpr(std::is_same_v<T, EnvironmentComponent>)       return { GizmoIcon::ENVIRONMENT, ToU32(Colors::Component::Environment) };
+            else if constexpr(std::is_same_v<T, LightProbeVolumeComponent>)  return { GizmoIcon::POINT_LIGHT, ToU32(Colors::Component::LightProbes) };
             else if constexpr(std::is_same_v<T, RendererSettingsComponent>)  return { GizmoIcon::CAMERA, ToU32(Colors::Component::RendererSettings) };
             else if constexpr(std::is_same_v<T, TextComponent>)              return { GizmoIcon::TEXT, ToU32(Colors::Component::Text) };
             else if constexpr(std::is_same_v<T, RigidbodyComponent>)         return { GizmoIcon::RIGIDBODY, ToU32(Colors::Component::Physics) };
@@ -151,7 +153,7 @@ namespace Surge
 
         int CountVisibleComponents(Entity e)
         {
-            return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, RendererSettingsComponent,
+            return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, LightProbeVolumeComponent, RendererSettingsComponent,
                                    RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
                                    ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ScriptComponent, TextComponent, UICanvasComponent,
                                    AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent>(e);
@@ -222,6 +224,24 @@ namespace Surge
         constexpr bool HasActiveProperty_v<T, std::void_t<decltype(std::declval<T>().Active)>> = true;
 
         // ------------------------------------------------------------------ Property widgets
+
+        // (Rid) Shared by the Environment and Light Probe Volume sections: one bake for the whole scene, cancellable while it runs
+        void DrawBakeLightingButton()
+        {
+            Editor* editor = static_cast<Editor*>(Core::GetClient());
+            LightBaker& baker = editor->GetLightBaker();
+            EditorUI::TLabel("Bake", "Traces every Light Probe Volume of the scene on the CPU (progress in the status bar), the result goes on the active Environment");
+            if(baker.IsBaking())
+            {
+                if(EditorUI::Button("CANCEL BAKE##BakeLighting", ImVec2(-1.0f, 0.0f)))
+                    baker.Cancel();
+                return;
+            }
+            ImGui::BeginDisabled(editor->IsPlaying());
+            if(EditorUI::Button("BAKE LIGHTING##BakeLighting", ImVec2(-1.0f, 0.0f)) && editor->GetCurrentScene())
+                baker.Start(*editor->GetCurrentScene());
+            ImGui::EndDisabled();
+        }
 
         template <typename T>
         bool DrawAssetDropSlot(const char* label, Ref<Asset>& assetPtr, AssetType expectedType, const char* dropHint)
@@ -744,6 +764,7 @@ namespace Surge
             { "Mesh", "RENDERING", StyleOf<MeshComponent>(), &HasComponentOf<MeshComponent>, &AddDefault<MeshComponent>, nullptr },
             { "Light", "RENDERING", StyleOf<LightComponent>(), &HasComponentOf<LightComponent>, &AddDefault<LightComponent>, nullptr },
             { "Environment", "RENDERING", StyleOf<EnvironmentComponent>(), &HasComponentOf<EnvironmentComponent>, &AddDefault<EnvironmentComponent>, nullptr },
+            { "Light Probe Volume", "RENDERING", StyleOf<LightProbeVolumeComponent>(), &HasComponentOf<LightProbeVolumeComponent>, &AddDefault<LightProbeVolumeComponent>, nullptr },
             { "Renderer Settings", "RENDERING", StyleOf<RendererSettingsComponent>(), &HasComponentOf<RendererSettingsComponent>, &AddDefault<RendererSettingsComponent>, nullptr },
             { "Text", "RENDERING", StyleOf<TextComponent>(), &HasComponentOf<TextComponent>, &AddDefault<TextComponent>, nullptr },
             { "Particle System", "RENDERING", StyleOf<ParticleSystemComponent>(), &HasComponentOf<ParticleSystemComponent>, &AddDefault<ParticleSystemComponent>, nullptr },
@@ -1407,15 +1428,29 @@ namespace Surge
         {
             LightComponent& component = entity.GetComponent<LightComponent>();
             DrawComponent<LightComponent>(entity, "Light", [&component]() {
-                constexpr auto lightTypeStrings = std::array { "DIRECTIONAL", "POINT" };
+                constexpr auto lightTypeStrings = std::array { "DIRECTIONAL", "POINT", "SPOT" };
                 EditorUI::TComboBox("Type", component.Type, lightTypeStrings);
                 EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Color", &component.Color);
                 EditorUI::TProperty<float>("Intensity", &component.Intensity, 0.0f, 1000.0f);
 
-                if(component.Type == LightType::POINT)
+                if(component.Type != LightType::DIRECTIONAL)
                 {
                     EditorUI::TProperty<float>("Radius", &component.Radius, 0.0f, 10000.0f);
                     EditorUI::TSlider<float>("Falloff", &component.Falloff, 0.1f, 2.0f);
+                    if(component.Type == LightType::SPOT)
+                    {
+                        EditorUI::TSlider<float>("Outer Angle", &component.OuterAngle, 1.0f, 89.0f, "%.1f deg");
+                        EditorUI::TSlider<float>("Inner Angle", &component.InnerAngle, 0.0f, component.OuterAngle, "%.1f deg");
+                        EditorUI::THint("Half angles of the cone, it shines along the entity's +Z (blue axis). Full light inside Inner, none past Outer", Colors::TextMuted, 14.0f, "Hint");
+                    }
+
+                    EditorUI::TSeparator("Shadows");
+                    EditorUI::TProperty<bool>("Cast Shadows", &component.CastShadows);
+                    ImGui::BeginDisabled(!component.CastShadows);
+                    EditorUI::TSlider<float>("Shadow Bias", &component.ShadowBias, 0.0f, 4.0f, "%.2f");
+                    ImGui::EndDisabled();
+                    EditorUI::THint("Desktop + Full PBR only (mobile never draws local shadows). Renderer Settings > Local Shadows caps how many lights get one: the largest on screen first. A shadow is only redrawn when the light or an object in its range moves",
+                                    Colors::TextMuted, 14.0f, "Hint");
                 }
                 else
                 {
@@ -1463,6 +1498,30 @@ namespace Surge
                 ImGui::EndDisabled();
                 EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Ground", &component.GroundAmbient);
                 EditorUI::THint("Below the horizon: the ground the sky's environment map fades into");
+
+                EditorUI::TSeparator("Baked Lighting");
+                DrawAssetDropSlot<LightingData>("Probes", component.BakedLighting, AssetType::LIGHTING_DATA, "None (bake below)");
+                DrawBakeLightingButton();
+                EditorUI::THint("Light Probe Volumes baked into probes: inside them, the baked light replaces the sky's (Full PBR, Renderer Settings > Baked Lighting)");
+            });
+        }
+
+        if(entity.HasComponent<LightProbeVolumeComponent>())
+        {
+            LightProbeVolumeComponent& component = entity.GetComponent<LightProbeVolumeComponent>();
+            DrawComponent<LightProbeVolumeComponent>(entity, "Light Probe Volume", [&component]() {
+                EditorUI::TProperty<glm::vec3>("Size", &component.Size);
+                component.Size = glm::max(component.Size, glm::vec3(0.1f));
+                EditorUI::TSlider<float>("Spacing", &component.Spacing, 0.25f, 8.0f, "%.2f m");
+                const glm::uvec3 resolution = component.GetResolution();
+                EditorUI::THint(std::format("{} x {} x {} = {} probes{}", resolution.x, resolution.y, resolution.z, resolution.x * resolution.y * resolution.z,
+                                            resolution.x == 32 || resolution.y == 32 || resolution.z == 32 ? " (32 per axis at most: spacing grows)" : "").c_str());
+
+                EditorUI::TSeparator("Bake");
+                EditorUI::TDragInt("Rays Per Probe", &component.RaysPerProbe, 8.0f, 16, 4096);
+                EditorUI::TSliderInt("Bounces", &component.Bounces, 1, 4);
+                DrawBakeLightingButton();
+                EditorUI::THint("Bakes every volume of the scene onto its Environment. Only static meshes block and bounce light; move a wall: bake again");
             });
         }
 
@@ -1522,13 +1581,17 @@ namespace Surge
                 if(component.Type == RigidbodyType::DYNAMIC)
                 {
                     EditorUI::TSeparator("Freeze Position");
-                    changed |= EditorUI::TProperty<bool>("X Axis##Position", &component.FreezePositionX);
-                    changed |= EditorUI::TProperty<bool>("Y Axis##Position", &component.FreezePositionY);
-                    changed |= EditorUI::TProperty<bool>("Z Axis##Position", &component.FreezePositionZ);
+                    ImGui::PushID("PositionRB");
+                    changed |= EditorUI::TProperty<bool>("X Axis", &component.FreezePositionX);
+                    changed |= EditorUI::TProperty<bool>("Y Axis", &component.FreezePositionY);
+                    changed |= EditorUI::TProperty<bool>("Z Axis", &component.FreezePositionZ);
+                    ImGui::PopID();
+                    ImGui::PushID("RotationRB");
                     EditorUI::TSeparator("Freeze Rotation");
-                    changed |= EditorUI::TProperty<bool>("X Axis##Rotation", &component.FreezeRotationX);
-                    changed |= EditorUI::TProperty<bool>("Y Axis##Rotation", &component.FreezeRotationY);
-                    changed |= EditorUI::TProperty<bool>("Z Axis##Rotation", &component.FreezeRotationZ);
+                    changed |= EditorUI::TProperty<bool>("X Axis", &component.FreezeRotationX);
+                    changed |= EditorUI::TProperty<bool>("Y Axis", &component.FreezeRotationY);
+                    changed |= EditorUI::TProperty<bool>("Z Axis", &component.FreezeRotationZ);
+                    ImGui::PopID();
                 }
 
                 if(changed)
@@ -2026,7 +2089,6 @@ namespace Surge
         {
             AudioSourceComponent& component = entity.GetComponent<AudioSourceComponent>();
             DrawComponent<AudioSourceComponent>(entity, "Audio Source", [&component]() {
-                // Values only: a running scene pushes them to the sound after its scripts (Scene::UpdateAudio)
                 AudioEngine* audioEngine = Core::GetAudioEngine();
                 Editor* editor = static_cast<Editor*>(Core::GetClient());
 
@@ -2061,7 +2123,7 @@ namespace Surge
                 const int busIndex = audioSettings.FindBusByID(static_cast<uint16_t>(std::clamp(component.Bus, 0, 0xFFFF)));
                 EditorUI::TLabel("Bus", "Mixer bus it plays on (Audio Mixer panel)");
                 ImGui::SetNextItemWidth(-1.0f);
-                if(ImGui::BeginCombo("##Bus", busIndex >= 0 ? audioSettings.Buses[static_cast<size_t>(busIndex)].Name.c_str() : "SFX (missing bus)"))
+                if(ImGui::BeginCombo("##Bus", busIndex >= 0 ? audioSettings.Buses[static_cast<size_t>(busIndex)].Name.c_str() : "SFX (MISSING BUS!)"))
                 {
                     for(const AudioBusSettings& bus : audioSettings.Buses)
                         if(ImGui::Selectable(bus.Name.c_str(), bus.ID == component.Bus))
@@ -2090,7 +2152,7 @@ namespace Surge
                     const AudioSoundState state = audioEngine->GetState(component.Runtime.Sound);
                     constexpr std::array<const char*, 4> STATE_NAMES = { "Stopped", "Playing", "Virtual (no voice, keeps time)", "Paused" };
                     const char* stateName = component.Runtime.Sound.IsValid() ? STATE_NAMES[static_cast<size_t>(state)] : (component.Active ? "No sound (clip not decodable?)" : "Inactive");
-                    EditorUI::TString("State", "%s  %.1f / %.1f s", stateName, audioEngine->GetTime(component.Runtime.Sound), audioEngine->GetLength(component.Runtime.Sound));
+                    EditorUI::TString("State", "%s  %.1f / %.1f s", stateName, audioEngine->GetCursor(component.Runtime.Sound), audioEngine->GetLength(component.Runtime.Sound));
                 }
                 EditorUI::THint("Music and long ambience: use OGG with Streaming on. That keeps about 1 MB per minute in memory and no PCM.\n\n"
                         "Short SFX : leave Streaming off.They decode once and every source shares the PCM, so there’s no decoding while playing.\n"
@@ -2101,7 +2163,7 @@ namespace Surge
         if(entity.HasComponent<AudioListenerComponent>())
         {
             DrawComponent<AudioListenerComponent>(entity, "Audio Listener", [&entity]() {
-                // Only the first active one hears: a second one is a silent mistake, say so
+                // Only the first active one hears: a second one is a silent mistake
                 Uint active = 0;
                 for(const auto [listenerEntity, listener] : entity.GetScene()->GetRegistry().view<AudioListenerComponent>().each())
                     active += listener.Active ? 1u : 0u;

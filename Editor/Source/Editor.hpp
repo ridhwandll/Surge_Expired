@@ -12,6 +12,7 @@
 #include "Settings/EditorSettings.hpp"
 #include "Viewport/ViewportManager.hpp"
 #include "Scripting/ScriptChecker.hpp"
+#include "Lighting/LightBaker.hpp"
 
 #include "Asset/AssetDatabase.hpp"
 #include <functional>
@@ -123,6 +124,7 @@ namespace Surge
         void ConfirmDiscardChanges(const char* action, std::function<void()> onConfirm); // Runs onConfirm right away when nothing is unsaved
         const EditorTitleBar& GetTitlebar() { return mTitleBar; }
         const ScriptChecker& GetScriptChecker() const { return mScriptChecker; } // Every script's syntax + project checks: any problem blocks Play
+        LightBaker& GetLightBaker() { return mLightBaker; } // Light Probe Volumes -> the Environment's BakedLighting (Inspector: BAKE LIGHTING)
     private:
         void UpdateGameResolution(); // Runtime cameras follow the Game view's size
         void OnImGuiRender();
@@ -164,6 +166,7 @@ namespace Surge
 
         SceneGizmos mGizmos;
         ScriptChecker mScriptChecker;
+        LightBaker mLightBaker;
         std::function<void(Scene&)> mSceneRenderHook; // View cameras + editor-only debug geometry, runs inside the scene's rendering
 
         struct PrefabStage
@@ -175,7 +178,8 @@ namespace Surge
         };
         PrefabStage mPrefabStage;
 
-        Ref<Scene> mRetiredScene;          // The scene LoadScene() replaced, kept alive until the next OnUpdate()
+        // Scenes replaced or ended from ImGui (LoadScene, OnRuntimeEnd), i.e. inside their own Update(): kept alive until the next OnUpdate()
+        Vector<Ref<Scene>> mRetiredScenes;
         Vector<AssetID> mScenesToUnload;   // Scenes whose unsaved edits were discarded, dropped from the asset cache next OnUpdate()
 
         Path mProjectFilePath;

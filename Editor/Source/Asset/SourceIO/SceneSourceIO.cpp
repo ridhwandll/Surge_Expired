@@ -57,7 +57,8 @@ namespace Surge
 
     // Enum Mappings
     NLOHMANN_JSON_SERIALIZE_ENUM(RuntimeCamera::ProjectionType, { {RuntimeCamera::ProjectionType::Perspective, "Perspective"}, {RuntimeCamera::ProjectionType::Orthographic, "Orthographic"} });
-    NLOHMANN_JSON_SERIALIZE_ENUM(LightType, { {LightType::POINT, "POINT"}, {LightType::DIRECTIONAL, "DIRECTIONAL"} });
+    NLOHMANN_JSON_SERIALIZE_ENUM(LightType, { {LightType::POINT, "POINT"}, {LightType::DIRECTIONAL, "DIRECTIONAL"}, {LightType::SPOT, "SPOT"} });
+    NLOHMANN_JSON_SERIALIZE_ENUM(AntiAliasingMode, { {AntiAliasingMode::OFF, "OFF"}, {AntiAliasingMode::TAA, "TAA"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(RigidbodyType, { {RigidbodyType::STATIC, "STATIC"}, {RigidbodyType::DYNAMIC, "DYNAMIC"}, {RigidbodyType::KINEMATIC, "KINEMATIC"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(TextAlignment, { {TextAlignment::LEFT, "LEFT"}, {TextAlignment::CENTER, "CENTER"}, {TextAlignment::RIGHT, "RIGHT"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(TextVerticalAlignment, { {TextVerticalAlignment::TOP, "TOP"}, {TextVerticalAlignment::CENTER, "CENTER"}, {TextVerticalAlignment::BOTTOM, "BOTTOM"}, {TextVerticalAlignment::BASELINE, "BASELINE"} });
@@ -65,6 +66,8 @@ namespace Surge
     NLOHMANN_JSON_SERIALIZE_ENUM(ShadowQuality, { {ShadowQuality::LOW, "LOW"}, {ShadowQuality::MEDIUM, "MEDIUM"}, {ShadowQuality::HIGH, "HIGH"}, {ShadowQuality::ULTRA, "ULTRA"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(AOQuality, { {AOQuality::LOW, "LOW"}, {AOQuality::MEDIUM, "MEDIUM"}, {AOQuality::HIGH, "HIGH"}, {AOQuality::ULTRA, "ULTRA"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(BloomQuality, { {BloomQuality::LOW, "LOW"}, {BloomQuality::MEDIUM, "MEDIUM"}, {BloomQuality::HIGH, "HIGH"}, {BloomQuality::ULTRA, "ULTRA"} });
+    NLOHMANN_JSON_SERIALIZE_ENUM(ShadingModel, { {ShadingModel::MOBILE, "MOBILE"}, {ShadingModel::FULL_PBR, "FULL_PBR"} });
+    NLOHMANN_JSON_SERIALIZE_ENUM(Tonemapper, { {Tonemapper::ACES, "ACES"}, {Tonemapper::PBR_NEUTRAL, "PBR_NEUTRAL"}, {Tonemapper::AGX, "AGX"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(AttenuationModel, { {AttenuationModel::NONE, "NONE"}, {AttenuationModel::INVERSE_DISTANCE, "INVERSE_DISTANCE"}, {AttenuationModel::LINEAR_DISTANCE, "LINEAR_DISTANCE"}, {AttenuationModel::EXPONENTIAL_DISTANCE, "EXPONENTIAL_DISTANCE"} });
 
     // Inspector values of a script's Properties, only written when there are any (older scenes stay untouched)

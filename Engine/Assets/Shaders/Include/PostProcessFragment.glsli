@@ -1,0 +1,209 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Fragment stage of PostProcess.glsl (Mobile shading: ACES) and PostProcessPBR.glsl (Full PBR: defines SURGE_TONEMAP_OPTIONS for the
+// exposure + tonemapper choice). AO and bloom composite, tonemapping, vignette, grain, gamma
+layout(location = 0) in vec2 inUV_A;
+layout(location = 1) in vec2 inUV_B;
+
+layout(location = 0) out vec4 outColor;
+
+layout(binding = 0, set = 0) uniform sampler2D sceneColor;
+layout(binding = 1, set = 0) uniform sampler2D sceneDepth;
+layout(binding = 2, set = 0) uniform sampler2D aoTexture;     // R8, AO resolution
+layout(binding = 3, set = 0) uniform sampler2D aoLinearDepth; // R32F, AO resolution
+layout(binding = 4, set = 0) uniform sampler2D bloomTexture;  // Half res, top of the bloom upsample chain
+
+#include "Include/PostProcessCommon.glsli"
+
+vec2 gUV; // (inUV_A + inUV_B) / 2, set first thing in main(): every read goes through it, never through a single varying
+
+// Vignette
+float ComputeVignette()
+{
+    // Calculate distance from the center of the screen (0.0 at center, 1.0 at corners)
+    vec2 d = gUV - vec2(0.5);
+    float dist = length(d); // Max distance at extreme corners is ~0.707
+
+    float radius = 0.5;
+    float innerBoundary = radius - (pc.VignetteSoftness * 0.4);
+    float outerBoundary = radius + (pc.VignetteSoftness * 0.4);
+
+    float vignetteResponse = smoothstep(innerBoundary, outerBoundary, dist);
+    vignetteResponse = 1.0 - vignetteResponse;
+    return mix(1.0, vignetteResponse, pc.VignetteIntensity);
+}
+
+// Film grain
+float FilmGrain()
+{
+    float noise = fract(sin(dot(gUV, vec2(12.9898, 78.233))) * 43758.5453);
+    return (noise - 0.5) * pc.Grain;
+}
+
+float LinearizeDepth(float d)
+{
+    if (pc.DepthParams.z > 0.5)
+        return pc.DepthParams.y / (d + pc.DepthParams.x);
+
+    return (pc.DepthParams.y - d) / pc.DepthParams.x;
+}
+
+// Joint bilateral upsample of the (possibly half res) AO buffer: 2 gathers, weights the 4 nearest AO texels
+// by bilinear position and by how close their depth is to this pixel's depth, so AO does not leak across silhouettes
+float SampleAmbientOcclusion()
+{
+    float rawDepth = texture(sceneDepth, gUV).r;
+    if (rawDepth >= 1.0)
+        return 1.0; // Sky
+
+    float depth = LinearizeDepth(rawDepth);
+    vec4 aoQuad = textureGather(aoTexture, gUV, 0);
+    vec4 depthQuad = textureGather(aoLinearDepth, gUV, 0);
+
+    // Gather order: (-,+) (+,+) (+,-) (-,-)
+    vec2 f = fract(gUV * pc.AOResolution - 0.5);
+    vec4 bilinear = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+
+    vec4 relativeDelta = abs(depthQuad - depth) / max(depth, 1e-3);
+    vec4 weights = bilinear * exp2(-relativeDelta * relativeDelta * 1024.0);
+    float totalWeight = dot(weights, vec4(1.0));
+
+    if (totalWeight < 1e-4)
+    {
+        // No texel on this surface (thin feature at a depth edge), take the closest one in depth
+        float best = relativeDelta.x;
+        float ao = aoQuad.x;
+        if (relativeDelta.y < best) { best = relativeDelta.y; ao = aoQuad.y; }
+        if (relativeDelta.z < best) { best = relativeDelta.z; ao = aoQuad.z; }
+        if (relativeDelta.w < best) { ao = aoQuad.w; }
+        return ao;
+    }
+
+    return dot(aoQuad, weights) / totalWeight;
+}
+
+vec3 SampleBloom()
+{
+    if (pc.BloomMode == 1)
+        return textureLod(bloomTexture, gUV, 0.0).rgb;
+
+    // 9 tap tent while upscaling half res -> full res, hides the bilinear diamond pattern on strong highlights
+    vec2 t = pc.BloomTexelSize;
+    vec3 sum = textureLod(bloomTexture, gUV, 0.0).rgb * 4.0;
+    sum += (textureLod(bloomTexture, gUV + vec2( 0.0, -t.y), 0.0).rgb +
+            textureLod(bloomTexture, gUV + vec2(-t.x,  0.0), 0.0).rgb +
+            textureLod(bloomTexture, gUV + vec2( t.x,  0.0), 0.0).rgb +
+            textureLod(bloomTexture, gUV + vec2( 0.0,  t.y), 0.0).rgb) * 2.0;
+    sum += textureLod(bloomTexture, gUV + vec2(-t.x, -t.y), 0.0).rgb +
+           textureLod(bloomTexture, gUV + vec2( t.x, -t.y), 0.0).rgb +
+           textureLod(bloomTexture, gUV + vec2(-t.x,  t.y), 0.0).rgb +
+           textureLod(bloomTexture, gUV + vec2( t.x,  t.y), 0.0).rgb;
+    return sum * (1.0 / 16.0);
+}
+
+vec3 ACESFilmic(vec3 x)
+{
+    float a = 2.51;
+    float b = 0.03;
+    float c = 2.43;
+    float d = 0.59;
+    float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+#ifdef SURGE_TONEMAP_OPTIONS
+// Khronos PBR Neutral (https://github.com/KhronosGroup/ToneMapping): base colors stay as authored below ~0.8, highlights compress toward white
+vec3 PBRNeutral(vec3 color)
+{
+    const float startCompression = 0.8 - 0.04;
+    const float desaturation = 0.15;
+
+    float x = min(color.r, min(color.g, color.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    color -= offset;
+
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak < startCompression)
+        return color;
+
+    const float d = 1.0 - startCompression;
+    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+    color *= newPeak / peak;
+
+    float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+    return mix(color, vec3(newPeak), g);
+}
+
+// AgX (Benjamin Wrensch's polynomial fit of Troy Sobotka's curve), returns linear light like the other curves
+vec3 AgX(vec3 color)
+{
+    const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+                            0.0784335999999992, 0.878468636469772, 0.0784336,
+                            0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+    const mat3 outset = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+                             -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+                             -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+    const float minEV = -12.47393;
+    const float maxEV = 4.026069;
+
+    vec3 x = clamp(log2(max(inset * color, vec3(1e-10))), minEV, maxEV);
+    x = (x - minEV) / (maxEV - minEV);
+
+    // Sigmoid contrast curve (6th order fit)
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+
+    return pow(max(outset * x, vec3(0.0)), vec3(2.2)); // The curve outputs display encoded values, back to linear for the gamma below
+}
+#endif
+
+// HDR -> [0, 1] display linear. The Mobile post process always runs ACES, PostProcessPBR.glsl applies the exposure and the chosen curve
+vec3 Tonemap(vec3 color)
+{
+#ifdef SURGE_TONEMAP_OPTIONS
+    color *= pc.Exposure;
+    if (pc.Tonemapper == 1)
+        return clamp(PBRNeutral(color), 0.0, 1.0);
+    if (pc.Tonemapper == 2)
+        return clamp(AgX(color), 0.0, 1.0);
+#endif
+    return ACESFilmic(color);
+}
+
+// TODO: Depth-Driven Atmospheric Fog
+// TODO: Screen-Space God Rays
+// TODO: Chromatic Aberration
+
+void main()
+{
+    gUV = (inUV_A + inUV_B) * 0.5;
+
+    // (Rid) Runs on every output pixel (full resolution, not render scale): the effects that are off are skipped (uniform branches)
+    vec3 HDRColor = texture(sceneColor, gUV).rgb;
+
+    if (pc.AOMode != 0)
+    {
+        float ao = SampleAmbientOcclusion();
+        if (pc.AOMode == 2) // AO Only (visualization)
+        {
+            outColor = vec4(vec3(ao), 1.0);
+            return;
+        }
+        HDRColor *= ao; // Applied in linear HDR, before tonemapping
+    }
+
+    if (pc.BloomMode != 0)
+        HDRColor += SampleBloom() * pc.BloomTint.rgb; // After AO, emitted glow should not be occluded
+
+    vec3 LDRColor = Tonemap(HDRColor);
+
+    if (pc.VignetteIntensity > 0.0)
+        LDRColor *= ComputeVignette();
+    if (pc.Grain > 0.0)
+        LDRColor += FilmGrain();
+    LDRColor = clamp(LDRColor, 0.0, 1.0); // (Rid) Stops negative grain values from breaking the pow() function below
+
+    LDRColor = pow(LDRColor, vec3(1.0 / 2.2)); // Gamma
+
+    outColor = vec4(LDRColor, 1.0);
+}

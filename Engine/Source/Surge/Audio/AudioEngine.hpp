@@ -43,9 +43,8 @@ namespace Surge
         bool Paused = false;      // Itself or a bus above it
     };
 
-    // miniaudio behind a small mixer: every bus is an ma_sound_group (pausing one stops its node, which freezes everything under it for
-    // free), sounds live in a pool and are addressed by generational handles, at most MaxVoices of them mix at once (the rest wait as
-    // virtual voices). Knows nothing about entities: the scene's audio loop drives the AudioSourceComponents' sounds, Lua the rest.
+    // miniaudio behind a small mixer: every bus is an ma_sound_group (pausing one stops its node, which freezes everything under it for free), sounds live
+    // in a pool and are addressed by generational handles, at most MaxVoices of them mix at once (the rest wait as virtual voices).
     // Main thread only
     class AudioEngine
     {
@@ -88,7 +87,7 @@ namespace Surge
         void SetPosition(AudioHandle sound, const glm::vec3& position);
         AudioSoundState GetState(AudioHandle sound) const;
         bool IsValid(AudioHandle sound) const;
-        float GetTime(AudioHandle sound) const;   // Seconds into the clip
+        float GetCursor(AudioHandle sound) const;   // Seconds into the clip
         float GetLength(AudioHandle sound) const; // Seconds, 0 when unknown
         const Audio* GetClip(AudioHandle sound) const;
 

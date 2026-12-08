@@ -61,6 +61,7 @@ namespace Surge
 
         void DrawCameraFrustum(const glm::mat4& cameraWorld, const RuntimeCamera& camera, ImU32 color, float thickness);
         void DrawDirectionalLight(const glm::vec3& origin, const glm::vec3& direction, ImU32 color, float thickness);
+        void DrawSpotLight(const glm::vec3& apex, const glm::vec3& direction, float range, float innerAngle, float outerAngle, ImU32 color, float thickness);
         void DrawParticleShapes(const ParticleSystemComponent& particles, const glm::mat4& world, ImU32 color, float thickness);
         void DrawSkeleton(const AnimatorRuntime& runtime, ImU32 color, float thickness);
         void DrawCapsule(const glm::vec3& center, float radius, float height, ImU32 color, float thickness); // Standing along Y

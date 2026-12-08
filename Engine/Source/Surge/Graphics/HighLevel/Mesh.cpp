@@ -62,6 +62,17 @@ namespace Surge
 
         mSkeleton = std::move(spec.Skeleton_);
         mClips = std::move(spec.Clips);
+        if(!mSkeleton.IsValid())
+        {
+            mOccluderPositions = std::move(spec.OccluderPositions);
+            mOccluderIndices = std::move(spec.OccluderIndices);
+            mOccluderBounds.Reset();
+            for(const glm::vec3& p : mOccluderPositions)
+            {
+                mOccluderBounds.Min = glm::min(mOccluderBounds.Min, p);
+                mOccluderBounds.Max = glm::max(mOccluderBounds.Max, p);
+            }
+        }
         if(mSkeleton.IsValid())
         {
             // Drawn with this palette while no animator drives the mesh

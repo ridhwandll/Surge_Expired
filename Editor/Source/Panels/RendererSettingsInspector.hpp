@@ -22,6 +22,10 @@ namespace Surge
         void DrawBloom(RenderSettings& settings);
         void DrawReflections(RenderSettings& settings);
         void DrawPostProcess(RenderSettings& settings);
+        void DrawAntiAliasing(RenderSettings& settings);
+        void DrawLocalShadows(RenderSettings& settings);
+        void DrawOcclusion(RenderSettings& settings);
+        void DrawProbes(RenderSettings& settings);
 
     private:
         bool mShowAdvanced = false;    // Knobs the quality presets set, saved like the rest

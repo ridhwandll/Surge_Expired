@@ -367,6 +367,8 @@ namespace Surge
         item("Environment", CreateKind::ENVIRONMENT);
         item("Directional Light", CreateKind::DIRECTIONAL_LIGHT);
         item("Point Light", CreateKind::POINT_LIGHT);
+        item("Spot Light", CreateKind::SPOT_LIGHT);
+        item("Light Probe Volume", CreateKind::LIGHT_PROBE_VOLUME);
         item("Text", CreateKind::TEXT);
         item("UI Canvas", CreateKind::UI_CANVAS);
         item("Audio Source", CreateKind::AUDIO_SOURCE);
@@ -816,6 +818,22 @@ namespace Surge
             case CreateKind::POINT_LIGHT:
                 mSceneContext->CreateEntity(entity, "Point Light");
                 entity.AddComponent<LightComponent>().Type = LightType::POINT;
+                break;
+            case CreateKind::SPOT_LIGHT:
+            {
+                mSceneContext->CreateEntity(entity, "Spot Light");
+                LightComponent& light = entity.AddComponent<LightComponent>();
+                light.Type = LightType::SPOT;
+                light.Radius = 10.0f;
+                light.Intensity = 20.0f;
+                entity.GetComponent<TransformComponent>().Rotation = { 90.0f, 0.0f, 0.0f }; // +Z down: a ceiling lamp
+                break;
+            }
+            case CreateKind::LIGHT_PROBE_VOLUME:
+                // (Rid) Raised by half its height, so a volume created at the origin sits on the floor instead of half below it
+                mSceneContext->CreateEntity(entity, "Light Probe Volume");
+                entity.AddComponent<LightProbeVolumeComponent>();
+                entity.GetComponent<TransformComponent>().Position.y += entity.GetComponent<LightProbeVolumeComponent>().Size.y * 0.5f;
                 break;
             case CreateKind::TEXT:
                 mSceneContext->CreateEntity(entity, "Text");

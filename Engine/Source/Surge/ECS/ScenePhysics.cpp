@@ -123,11 +123,18 @@ namespace Surge
         mSeenShapeDirtyCount = physics->GetShapeDirtyCount();
         mPhysicsRunning = true;
 
-        // Bodies first (their joints are created as soon as both ends exist), then the characters
+        // Every body first, then every joint in one pass (per body, each would search all joint components), then the characters
         auto bodies = mRegistry.view<RigidbodyComponent>();
         mPhysicsScratch.assign(bodies.begin(), bodies.end());
         for(const entt::entity entity : mPhysicsScratch)
-            CreateBody(entity);
+            CreateBody(entity, false);
+        for(auto [owner, joints] : mRegistry.view<JointComponent>().each())
+        {
+            if(!joints.Active)
+                continue;
+            for(JointEntry& joint : joints.Joints)
+                CreateJoint(owner, joint);
+        }
         auto characters = mRegistry.view<CharacterControllerComponent>();
         mPhysicsScratch.assign(characters.begin(), characters.end());
         for(const entt::entity entity : mPhysicsScratch)
@@ -150,6 +157,7 @@ namespace Surge
         mRegistry.on_construct<CharacterControllerComponent>().connect<&Scene::OnCharacterAdded>(this);
         mRegistry.on_destroy<CharacterControllerComponent>().connect<&Scene::OnCharacterDestroyed>(this);
         mRegistry.on_destroy<JointComponent>().connect<&Scene::OnJointComponentDestroyed>(this);
+        mRegistry.on_construct<ScriptComponent>().connect<&Scene::OnScriptAddedToBody>(this);
 
         physics->OptimizeBroadPhase();
 
@@ -168,6 +176,8 @@ namespace Surge
 
         Physics* physics = mContext.Physics_;
         physics->ClearStepCallbacks(this);
+        // Nobody reads this session's events anymore: dropped first, so no body below searches the contacts for the exits it would queue
+        physics->ResetEvents();
 
         mRegistry.on_construct<RigidbodyComponent>().disconnect<&Scene::OnColliderAdded>(this);
         mRegistry.on_construct<BoxColliderComponent>().disconnect<&Scene::OnColliderAdded>(this);
@@ -186,6 +196,7 @@ namespace Surge
         mRegistry.on_construct<CharacterControllerComponent>().disconnect<&Scene::OnCharacterAdded>(this);
         mRegistry.on_destroy<CharacterControllerComponent>().disconnect<&Scene::OnCharacterDestroyed>(this);
         mRegistry.on_destroy<JointComponent>().disconnect<&Scene::OnJointComponentDestroyed>(this);
+        mRegistry.on_construct<ScriptComponent>().disconnect<&Scene::OnScriptAddedToBody>(this);
 
         // Joints before the bodies they hold
         for(auto [entity, joints] : mRegistry.view<JointComponent>().each())
@@ -256,7 +267,7 @@ namespace Surge
         return count;
     }
 
-    bool Scene::CreateBody(entt::entity entity)
+    bool Scene::CreateBody(entt::entity entity, bool createJoints)
     {
         RigidbodyComponent& rb = mRegistry.get<RigidbodyComponent>(entity);
         SG_ASSERT(rb.RuntimeBodyID == INVALID_RIGIDBODY_ID, "[Scene] CreateBody on an entity that has a body");
@@ -285,7 +296,13 @@ namespace Surge
         rb.HasKinematicTarget = false;
         rb.NeedsRecreate = false;
 
-        CreateJoints(entity);
+        // Collision/trigger events are only built for pairs a script can receive
+        if(mRegistry.all_of<ScriptComponent>(entity))
+            physics->SetContactReporting(rb.RuntimeBodyID, true);
+
+        if(createJoints)
+            CreateJoints(entity);
+
         return true;
     }
 
@@ -380,9 +397,10 @@ namespace Surge
                 continue;
             const RigidbodyComponent* rb = mRegistry.try_get<RigidbodyComponent>(entity);
             if(rb && rb->RuntimeBodyID == INVALID_RIGIDBODY_ID)
-                CreateBody(entity);
+                CreateBody(entity, false);
             CreateCharacter(entity);
         }
+        CreateJointsOfBatch(mDeferredBodies);
         mDeferredBodies.clear();
     }
 
@@ -450,10 +468,16 @@ namespace Surge
             return false;
         }
 
+        Physics* physics = mContext.Physics_;
         const WorldPose pose = GetWorldPose(*this, mRegistry, entity);
-        if(!mContext.Physics_->CreateCharacter(*cc, pose.Position, ToUserData(entity)))
+        if(!physics->CreateCharacter(*cc, pose.Position, ToUserData(entity)))
             return false;
         cc->Runtime.SyncedPosition = mRegistry.get<TransformComponent>(entity).Position;
+
+        // Its inner body's trigger contacts reach the character's scripts
+        const RigidBodyID innerBody = physics->GetCharacterInnerBody(cc->Runtime);
+        if(innerBody != INVALID_RIGIDBODY_ID && mRegistry.all_of<ScriptComponent>(entity))
+            physics->SetContactReporting(innerBody, true);
         return true;
     }
 
@@ -553,10 +577,40 @@ namespace Surge
         }
     }
 
+    void Scene::CreateJointsOfBatch(const Vector<entt::entity>& created)
+    {
+        // One pass over the joint components for a batch of new bodies (a spawned tree): the batch's own joints + others' joints waiting for them
+        auto view = mRegistry.view<JointComponent>();
+        if(created.empty() || view.size() == 0)
+            return;
+
+        mJointBatchIDs.clear();
+        for(const entt::entity entity : created)
+        {
+            if(mRegistry.valid(entity))
+                mJointBatchIDs.push_back(mRegistry.get<IDComponent>(entity).ID.Get());
+        }
+        std::sort(mJointBatchIDs.begin(), mJointBatchIDs.end());
+        const auto inBatch = [this](uint64_t id) { return std::binary_search(mJointBatchIDs.begin(), mJointBatchIDs.end(), id); };
+
+        for(auto [owner, joints] : view.each())
+        {
+            if(!joints.Active)
+                continue;
+            const bool ownerInBatch = inBatch(mRegistry.get<IDComponent>(owner).ID.Get());
+            for(JointEntry& joint : joints.Joints)
+            {
+                if(ownerInBatch || (joint.ConnectedEntity.Get() != 0 && inBatch(joint.ConnectedEntity.Get())))
+                    CreateJoint(owner, joint);
+            }
+        }
+    }
+
     void Scene::DestroyJointsOfBody(RigidBodyID bodyID)
     {
+        // Physics counts the joints per body: most bodies have none and skip the search
         Physics* physics = mContext.Physics_;
-        if(physics->GetJointCount() == 0)
+        if(physics->GetBodyJointCount(bodyID) == 0)
             return;
         for(auto [owner, joints] : mRegistry.view<JointComponent>().each())
         {
@@ -565,6 +619,23 @@ namespace Surge
                 if(joint.Runtime.IsValid() && (joint.Runtime.BodyA == bodyID || joint.Runtime.BodyB == bodyID))
                     physics->DestroyJoint(joint.Runtime);
             }
+            if(physics->GetBodyJointCount(bodyID) == 0)
+                return;
+        }
+    }
+
+    void Scene::OnScriptAddedToBody(entt::registry& registry, entt::entity entity)
+    {
+        // A script added at runtime receives its body's next contacts (one already touching reports no Enter). Removing scripts leaves
+        // reporting on: the dispatch skips entities without scripts, it only costs the events
+        Physics* physics = mContext.Physics_;
+        if(const RigidbodyComponent* rb = registry.try_get<RigidbodyComponent>(entity); rb && rb->RuntimeBodyID != INVALID_RIGIDBODY_ID)
+            physics->SetContactReporting(rb->RuntimeBodyID, true);
+        if(const CharacterControllerComponent* cc = registry.try_get<CharacterControllerComponent>(entity))
+        {
+            const RigidBodyID innerBody = physics->GetCharacterInnerBody(cc->Runtime);
+            if(innerBody != INVALID_RIGIDBODY_ID)
+                physics->SetContactReporting(innerBody, true);
         }
     }
 

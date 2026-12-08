@@ -12,6 +12,7 @@ namespace Surge
     {
         SHADOW,
         MAIN_SCENE,
+        TEMPORAL,          // Desktop TAA: VelocityPass + TAAPass, between the main pass and everything that reads its color
         AMBIENT_OCCLUSION,
         BLOOM,
         POST_PROCESS,

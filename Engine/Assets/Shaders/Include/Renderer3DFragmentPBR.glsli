@@ -1,0 +1,433 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Fragment stage of Renderer3DPBR.glsl and Renderer3DSkinnedPBR.glsl, the desktop Full PBR shading model (Filament's standard model):
+// GGX + height-correlated Smith + Schlick per light, split sum image based lighting from a DFG LUT with multiple scattering energy
+// compensation, material + specular occlusion and geometric specular anti-aliasing. Same inputs, lights and light units as the Mobile
+// model (Renderer3DFragment.glsli), so a scene keeps its look and only gains accuracy. Desktop only: everything stays fp32
+#include "Include/Renderer3DCommon.glsli"
+
+// DFG LUT (DFGLut.cpp), u = NdotV, v = perceptual roughness: x = integral of V * Fc, y = integral of V over the GGX lobe
+layout(set = 2, binding = 4) uniform sampler2D uDFGLut;
+
+// (Rid) Spot + point light shadows (LocalShadowPass): one D16 atlas, a grid of 8x8 tiles. Shadowed light k owns tiles k * 6 .. k * 6 + 5
+// (cube faces +X -X +Y -Y +Z -Z, a spot light only uses the first). Mirrors LocalShadowUBO in FrameBlackboard.hpp
+const int MAX_LOCAL_SHADOWS = 8;
+struct LocalShadowData
+{
+    mat4 Faces[6];     // World -> clip of the face, as its tile was drawn
+    vec4 PositionTile; // xyz: light position when drawn, w: first tile
+    vec4 Params;       // x: 1 = point (cube), y: normal offset per unit of distance to the light
+};
+layout(set = 2, binding = 5) uniform sampler2DShadow uLocalShadowAtlas;
+layout(std140, set = 2, binding = 6) uniform LocalShadowUBO
+{
+    LocalShadowData Shadows[MAX_LOCAL_SHADOWS];
+    vec4 Atlas; // x: 1 / tiles per row, y: 1 / atlas size, z: tile border in tile UV, w: filter size (1, 3 or 5)
+} uLocalShadows;
+
+// (Rid) Baked light probes (LightingData, the Editor's LightBaker): up to 8 boxes of probes on a grid, each probe an L1 SH of irradiance / pi
+// (rgb = a + dot(b, n) per channel). Mirrors ProbeBufferHeader + ProbeSH in LightingData.hpp. Without baked lighting binding 7 is a header
+// with 0 volumes and uProbeParams.Params.x is 0, so the branch below is never taken
+const int MAX_PROBE_VOLUMES = 8;
+struct ProbeVolume
+{
+    mat4 WorldToVolume;     // World -> [0, 1]^3 inside the box
+    uvec4 ResolutionOffset; // xyz: probes per axis, w: first probe
+};
+struct ProbeSH
+{
+    vec4 R; // x: a, yzw: b
+    vec4 G;
+    vec4 B;
+};
+layout(std430, set = 2, binding = 7) readonly buffer ProbeBuffer
+{
+    uvec4 Counts; // x: volumes
+    ProbeVolume Volumes[MAX_PROBE_VOLUMES];
+    ProbeSH Probes[];
+} uProbes;
+layout(std140, set = 2, binding = 8) uniform ProbeParamsUBO
+{
+    vec4 Params; // x: 1 = sample the probes, y: intensity, z: specular occlusion
+} uProbeParams;
+
+// (Rid) Clustered Forward+ (LightClusters.cpp): the view is cut into Grid.x * Grid.y screen tiles x Grid.z exponential depth slices, the CPU
+// bins every point/spot light into the clusters its bounding sphere touches. A pixel loops only its cluster's run of light indices. The
+// set 0 Lights UBO holds the directional lights only under Full PBR (uMesh.LightCount of them)
+layout(std430, set = 2, binding = 9) readonly buffer ClusterLightBuffer
+{
+    Light Lights[]; // Nearest first, same 64 byte struct as the UBO
+} uClusterLights;
+layout(std430, set = 2, binding = 10) readonly buffer ClusterGridBuffer
+{
+    uvec2 Cells[]; // x: first index, y: count
+} uClusterGrid;
+layout(std430, set = 2, binding = 11) readonly buffer ClusterIndexBuffer
+{
+    uint Indices[]; // Two 16 bit light indices per uint, low half first
+} uClusterIndices;
+layout(std140, set = 2, binding = 12) uniform ClusterUBO
+{
+    vec2 InvTileSize; // 1 / tile size in render target pixels
+    float SliceScale; // slice = log2(viewDepth) * SliceScale + SliceBias
+    float SliceBias;
+    uvec4 Grid;       // xyz: tiles x, tiles y, slices. w: 1 = heat map of the lights per cluster
+} uCluster;
+
+const float PI = 3.14159265;
+const float MIN_PERCEPTUAL_ROUGHNESS = 0.045; // GGX alpha 0.002: a perfect mirror would make D infinite
+const float SPECULAR_AA_VARIANCE = 0.15;     // Screen space filter width (sigma^2) of the normal variance, Filament's defaults
+const float SPECULAR_AA_THRESHOLD = 0.2;      // Most roughness^2 the filter may add
+
+// Everything the lights share, computed once per pixel (PreparePixel) instead of once per light
+struct PixelParams
+{
+    vec3 N;                  // Shading normal (normal map applied)
+    vec3 GeometricNormal;    // Interpolated vertex normal
+    vec3 V;
+    float NdotV;
+    vec3 DiffuseColor;       // albedo * (1 - metallic)
+    vec3 F0;
+    float F90;               // < 1 for F0 below ~2%: such low reflectance is micro occlusion, it can't reach full Fresnel either
+    float PerceptualRoughness;
+    float Alpha2;            // GGX alpha^2 (alpha = PerceptualRoughness^2)
+    float SmithV;            // View half of the correlated Smith term, sqrt(NdotV^2 (1 - a2) + a2)
+    vec3 SpecularColor;      // Split sum: F0 * (DFG.y - DFG.x) + F90 * DFG.x, the directional albedo of the specular lobe
+    vec3 EnergyCompensation; // 1 + F0 (1 / DFG.y - 1): single scattering GGX loses the light bouncing between microfacets (rough metals)
+    float Occlusion;         // Material AO, indirect light only
+};
+PixelParams gPixel;
+
+// Geometric specular anti-aliasing (Tokuyoshi & Kaplanyan 2019): curvature changing fast across the pixel widens the lobe instead of
+// shimmering. (Rid) Only from the geometric normal, like Filament: the normal map is already filtered by its mips, and its sharp steps
+// (scratches) would make single 2x2 quads rough enough to catch the sun from far off the reflection, glints that flash as the camera moves
+float FilterRoughness(float perceptualRoughness, vec3 geometricNormal)
+{
+    vec3 du = dFdx(geometricNormal);
+    vec3 dv = dFdy(geometricNormal);
+    float variance = SPECULAR_AA_VARIANCE * (dot(du, du) + dot(dv, dv));
+    float alpha = perceptualRoughness * perceptualRoughness;
+    float kernel = min(2.0 * variance, SPECULAR_AA_THRESHOLD);
+    return sqrt(sqrt(clamp(alpha * alpha + kernel, 0.0, 1.0)));
+}
+
+void PreparePixel(vec3 albedo, float metallic, float perceptualRoughness, float materialOcclusion)
+{
+    gPixel.NdotV = max(dot(gPixel.N, gPixel.V), 1e-4);
+
+    // Reflectance 0.5 = 4% at normal incidence (Filament's remap, 0.16 * reflectance^2), metals reflect their albedo
+    float dielectricF0 = 0.16 * uMaterial.Reflectance * uMaterial.Reflectance;
+    gPixel.F0 = mix(vec3(dielectricF0), albedo, metallic);
+    gPixel.F90 = clamp(dot(gPixel.F0, vec3(50.0 * 0.33)), 0.0, 1.0);
+    gPixel.DiffuseColor = albedo * (1.0 - metallic);
+
+    gPixel.PerceptualRoughness = clamp(FilterRoughness(perceptualRoughness, gPixel.GeometricNormal), MIN_PERCEPTUAL_ROUGHNESS, 1.0);
+    float alpha = gPixel.PerceptualRoughness * gPixel.PerceptualRoughness;
+    gPixel.Alpha2 = alpha * alpha;
+    gPixel.SmithV = sqrt((gPixel.NdotV - gPixel.Alpha2 * gPixel.NdotV) * gPixel.NdotV + gPixel.Alpha2);
+
+    vec2 dfg = textureLod(uDFGLut, vec2(gPixel.NdotV, gPixel.PerceptualRoughness), 0.0).xy;
+    gPixel.SpecularColor = gPixel.F0 * (dfg.y - dfg.x) + gPixel.F90 * dfg.x;
+    gPixel.EnergyCompensation = 1.0 + gPixel.F0 * (1.0 / max(dfg.y, 1e-4) - 1.0);
+    gPixel.Occlusion = mix(1.0, materialOcclusion, clamp(uMaterial.OcclusionStrength, 0.0, 1.0));
+}
+
+// Lambert diffuse + GGX specular of one light per unit of its color * intensity, L points toward the light
+vec3 SurfaceShading(vec3 L)
+{
+    vec3 H = normalize(gPixel.V + L);
+    float NdotL = clamp(dot(gPixel.N, L), 0.0, 1.0);
+    float NdotH = clamp(dot(gPixel.N, H), 0.0, 1.0);
+    float LdotH = clamp(dot(L, H), 0.0, 1.0);
+
+    // GGX distribution, written as (alpha / (1 - NdotH^2 + (NdotH alpha)^2))^2 / PI
+    float alpha = gPixel.PerceptualRoughness * gPixel.PerceptualRoughness;
+    float a = NdotH * alpha;
+    float k = alpha / (1.0 - NdotH * NdotH + a * a);
+    float D = k * k * (1.0 / PI);
+
+    // Height-correlated Smith visibility (Heitz 2014), the view half comes from PreparePixel. Never 0: SmithV >= alpha^2 > 0
+    float smithL = sqrt((NdotL - gPixel.Alpha2 * NdotL) * NdotL + gPixel.Alpha2);
+    float visibility = 0.5 / (NdotL * gPixel.SmithV + gPixel.NdotV * smithL);
+
+    // Schlick Fresnel
+    float fc = 1.0 - LdotH;
+    float fc2 = fc * fc;
+    vec3 F = gPixel.F0 + (gPixel.F90 - gPixel.F0) * (fc2 * fc2 * fc);
+
+    vec3 specular = (D * visibility) * F * gPixel.EnergyCompensation;
+    return (gPixel.DiffuseColor * (1.0 / PI) + specular) * NdotL;
+}
+
+// Lagarde's specular occlusion: how much of the reflection lobe the material AO hides, from the cone it leaves open
+float SpecularOcclusion()
+{
+    float alpha = gPixel.PerceptualRoughness * gPixel.PerceptualRoughness;
+    return clamp(pow(gPixel.NdotV + gPixel.Occlusion, exp2(-16.0 * alpha - 1.0)) - 1.0 + gPixel.Occlusion, 0.0, 1.0);
+}
+
+// (Rid) Irradiance / pi from the baked probes around the pixel along N: the first volume holding it, the 8 probes of its grid cell blended
+// trilinearly (LightingData::Sample is the CPU twin). Returns the weight: 0 outside every volume, fading to 1 past the outer 10% of the box
+const float PROBE_EDGE_FADE = 0.1;
+const float PROBE_NORMAL_OFFSET = 0.25; // Meters along the geometric normal: the probes behind a wall the pixel sits on weigh less
+
+float SampleProbes(vec3 N, out vec3 irradiance)
+{
+    irradiance = vec3(0.0);
+    vec3 position = vInput.WorldPos + gPixel.GeometricNormal * PROBE_NORMAL_OFFSET;
+    uint volumeCount = min(uProbes.Counts.x, uint(MAX_PROBE_VOLUMES));
+    for (uint v = 0u; v < volumeCount; v++)
+    {
+        vec3 uvw = (uProbes.Volumes[v].WorldToVolume * vec4(position, 1.0)).xyz;
+        if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0))))
+            continue;
+
+        uvec3 resolution = uProbes.Volumes[v].ResolutionOffset.xyz;
+        uint first = uProbes.Volumes[v].ResolutionOffset.w;
+        vec3 grid = uvw * vec3(resolution - 1u);
+        uvec3 base = min(uvec3(grid), resolution - 2u);
+        vec3 f = grid - vec3(base);
+
+        vec4 r = vec4(0.0), g = vec4(0.0), b = vec4(0.0);
+        for (uint corner = 0u; corner < 8u; corner++)
+        {
+            uvec3 offset = uvec3(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
+            uvec3 p = base + offset;
+            vec3 w3 = mix(vec3(1.0) - f, f, vec3(offset));
+            float w = w3.x * w3.y * w3.z;
+            uint index = first + p.x + resolution.x * (p.y + resolution.y * p.z);
+            r += uProbes.Probes[index].R * w;
+            g += uProbes.Probes[index].G * w;
+            b += uProbes.Probes[index].B * w;
+        }
+
+        irradiance = max(vec3(r.x + dot(r.yzw, N), g.x + dot(g.yzw, N), b.x + dot(b.yzw, N)), vec3(0.0));
+        vec3 edge = min(uvw, vec3(1.0) - uvw);
+        return clamp(min(min(edge.x, edge.y), edge.z) / PROBE_EDGE_FADE, 0.0, 1.0);
+    }
+    return 0.0;
+}
+
+// Ambient light: diffuse from the irradiance map (or the ambient colors), reflections from the prefiltered environment map
+vec3 EvaluateIBL()
+{
+    vec3 N = gPixel.N;
+
+    // A branch on a uniform: the map is only sampled when it lights the scene
+    vec3 irradiance;
+    if (uLights.DiffuseFromEnvironment >= 0.0)
+        irradiance = textureLod(uIrradianceMap, N, 0.0).rgb * uLights.DiffuseFromEnvironment;
+    else
+        irradiance = HemisphereAmbient(N);
+
+    // (Rid) Inside a probe volume the baked light replaces the sky's (it already holds the sky, minus what walls block, plus the bounces).
+    // Where it is darker than the sky, the room is enclosed: the sky's reflections dim by the same ratio (specular occlusion), or every
+    // interior would mirror a bright sky
+    float reflectionScale = 1.0;
+    if (uProbeParams.Params.x > 0.5)
+    {
+        vec3 baked;
+        float weight = SampleProbes(N, baked);
+        if (weight > 0.0)
+        {
+            baked *= uProbeParams.Params.y;
+            const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+            float ratio = clamp(dot(baked, LUMA) / max(dot(irradiance, LUMA), 0.0001), 0.0, 1.0);
+            reflectionScale = mix(1.0, ratio, weight * uProbeParams.Params.z);
+            irradiance = mix(irradiance, baked, weight);
+        }
+    }
+
+    // What the specular lobe reflects does not enter the surface (1 - E), metals have no diffuse at all
+    vec3 diffuse = irradiance * gPixel.DiffuseColor * (1.0 - gPixel.SpecularColor) * gPixel.Occlusion;
+
+    vec3 R = reflect(-gPixel.V, N);
+    vec3 reflected;
+    if (uLights.EnvironmentMaxLod < 0.0)
+    {
+        // No environment map (reflections off): the gradient around R, blurred toward the diffuse ambient with roughness
+        float smoothness = 1.0 - gPixel.PerceptualRoughness;
+        reflected = mix(HemisphereAmbient(N), HemisphereAmbient(R), smoothness * smoothness);
+    }
+    else
+    {
+        // Rough lobes lean toward the normal (the dominant direction, Lagarde), the map's mips are linear in perceptual roughness
+        vec3 dominant = mix(R, N, gPixel.Alpha2);
+        reflected = textureLod(uEnvironmentMap, dominant, gPixel.PerceptualRoughness * uLights.EnvironmentMaxLod).rgb * uLights.EnvironmentIntensity;
+
+        // A normal map can bend R below the surface, where it would reflect the inside of the mesh: fade it out (horizon occlusion)
+        float horizon = min(1.0 + dot(R, gPixel.GeometricNormal), 1.0);
+        reflected *= horizon * horizon;
+    }
+    vec3 specular = reflected * gPixel.SpecularColor * gPixel.EnergyCompensation * (SpecularOcclusion() * reflectionScale);
+    return diffuse + specular;
+}
+
+// Tent PCF like SampleShadowPCF (TentTap from Renderer3DCommon.glsli), on the local atlas. Filter 1 = one hardware 2x2 comparison
+float SampleLocalShadowPCF(vec2 atlasUV, float depth)
+{
+    int size = int(uLocalShadows.Atlas.w);
+    if (size <= 1)
+        return texture(uLocalShadowAtlas, vec3(atlasUV, depth));
+
+    float texel = uLocalShadows.Atlas.y;
+    vec2 uv = atlasUV / texel;
+    vec2 baseUV = floor(uv + 0.5);
+    float s = uv.x + 0.5 - baseUV.x;
+    float t = uv.y + 0.5 - baseUV.y;
+    baseUV = (baseUV - 0.5) * texel;
+
+    int taps = (size + 1) / 2;
+    float sum = 0.0;
+    for (int y = 0; y < taps; y++)
+    {
+        vec2 tapV = TentTap(size, y, t);
+        for (int x = 0; x < taps; x++)
+        {
+            vec2 tapU = TentTap(size, x, s);
+            sum += tapU.x * tapV.x * texture(uLocalShadowAtlas, vec3(baseUV + vec2(tapU.y, tapV.y) * texel, depth));
+        }
+    }
+    return sum / (size == 3 ? 16.0 : 144.0);
+}
+
+// Visibility of light 'index' (its ShadowIndex) at this pixel. N: geometric normal, the receiver is pushed along it by a texel's world size
+float SampleLocalShadow(int index, vec3 N)
+{
+    vec3 toPixel = vInput.WorldPos - uLocalShadows.Shadows[index].PositionTile.xyz;
+    int face = 0;
+    if (uLocalShadows.Shadows[index].Params.x > 0.5)
+    {
+        // The cube face this direction falls into: the major axis, positive faces first
+        vec3 a = abs(toPixel);
+        if (a.x >= a.y && a.x >= a.z)
+            face = toPixel.x > 0.0 ? 0 : 1;
+        else if (a.y >= a.z)
+            face = toPixel.y > 0.0 ? 2 : 3;
+        else
+            face = toPixel.z > 0.0 ? 4 : 5;
+    }
+
+    // A texel grows with the distance to the light, so does the offset that keeps the surface out of its own shadow
+    vec3 offsetPos = vInput.WorldPos + N * (uLocalShadows.Shadows[index].Params.y * length(toPixel));
+    vec4 clip = uLocalShadows.Shadows[index].Faces[face] * vec4(offsetPos, 1.0);
+    if (clip.w <= 0.0)
+        return 1.0;
+    vec3 ndc = clip.xyz / clip.w;
+    if (ndc.z >= 1.0)
+        return 1.0;
+
+    // Into the tile, clamped inside its border so the filter never reads a neighbour tile
+    float border = uLocalShadows.Atlas.z;
+    vec2 local = clamp(ndc.xy * 0.5 + 0.5, vec2(border), vec2(1.0 - border));
+    float tile = uLocalShadows.Shadows[index].PositionTile.w + float(face);
+    vec2 tileOrigin = vec2(mod(tile, 8.0), floor(tile / 8.0));
+    return SampleLocalShadowPCF((tileOrigin + local) * uLocalShadows.Atlas.x, max(ndc.z, 0.0));
+}
+
+// Cluster of this pixel: its tile from the render target pixel, its slice from the view depth. Mirrors LightClusters::Build
+uint GetClusterIndex()
+{
+    uvec2 tile = min(uvec2(gl_FragCoord.xy * uCluster.InvTileSize), uCluster.Grid.xy - 1u);
+    float slice = log2(max(vInput.ViewDepth, 0.0001)) * uCluster.SliceScale + uCluster.SliceBias;
+    uint s = min(uint(max(slice, 0.0)), uCluster.Grid.z - 1u);
+    return (s * uCluster.Grid.y + tile.y) * uCluster.Grid.x + tile.x;
+}
+
+// One point or spot light: windowed inverse square falloff, Filament's smooth cone, the local shadow
+vec3 ShadeLocalLight(Light light)
+{
+    vec3 dir = light.PositionType.xyz - vInput.WorldPos;
+    float distanceSquare = dot(dir, dir);
+    float radiusSquare = light.Radius * light.Radius;
+    if (distanceSquare >= radiusSquare)
+        return vec3(0.0); // The window function below is 0 past the radius, skip the BRDF entirely
+    vec3 L = dir * inversesqrt(max(distanceSquare, 0.00000001));
+
+    float factor2 = distanceSquare / radiusSquare; // (dist / radius)^2
+    float window = clamp(1.0 - factor2 * factor2, 0.0, 1.0);
+    window *= window;
+    float attenuation = pow(window / max(distanceSquare, 0.0001), light.Falloff);
+    if (light.PositionType.w == 2.0)
+    {
+        float cone = clamp(dot(-L, light.DirectionScale.xyz) * light.DirectionScale.w + light.ConeOffset, 0.0, 1.0);
+        attenuation *= cone * cone;
+    }
+
+    if (light.ShadowIndex >= 0 && attenuation > 0.0)
+        attenuation *= SampleLocalShadow(light.ShadowIndex, gPixel.GeometricNormal);
+    return SurfaceShading(L) * light.Color * (light.Intensity * attenuation);
+}
+
+// (Rid) Debug (LightingSettings::ShowClusters): lights in the pixel's cluster, blue (1) -> green -> yellow -> red (16+), nothing for 0
+vec3 ClusterHeat(uint count)
+{
+    if (count == 0u)
+        return vec3(0.0);
+    float t = clamp(float(count - 1u) / 15.0, 0.0, 1.0);
+    vec3 heat = t < 0.33 ? mix(vec3(0.0, 0.2, 1.0), vec3(0.0, 1.0, 0.2), t / 0.33)
+              : t < 0.66 ? mix(vec3(0.0, 1.0, 0.2), vec3(1.0, 0.9, 0.0), (t - 0.33) / 0.33)
+                         : mix(vec3(1.0, 0.9, 0.0), vec3(1.0, 0.0, 0.0), (t - 0.66) / 0.34);
+    return heat * 2.0; // Survives the tonemapper
+}
+
+void main()
+{
+    vec2 uv = vInput.TexCoord;
+    vec3 albedo = uMaterial.Albedo;
+    if (uMaterial.UseAlbedoMap == 1)
+        albedo *= texture(AlbedoMap, uv, uFrame.TextureLodBias).rgb; // (Rid) Negative bias under TAA: it resolves the extra detail, 0 otherwise
+
+    // glTF ORM packing: occlusion (R), roughness (G), metallic (B). The white texture when no map is assigned
+    vec3 packedMap = texture(RoughnessMetallicMap, uv, uFrame.TextureLodBias).rgb;
+    float metallic = uMaterial.UseMetallicMap == 1 ? packedMap.b * uMaterial.Metallic : uMaterial.Metallic;
+    float roughness = uMaterial.Roughness;
+    if (uMaterial.UseRoughnessMap != 0)
+        roughness *= uMaterial.UseRoughnessMap == 2 ? 1.0 - packedMap.g : packedMap.g;
+
+    gPixel.N = CalculateNormal();
+    gPixel.GeometricNormal = normalize(vInput.Normal);
+    gPixel.V = normalize(uFrame.CameraPos - vInput.WorldPos);
+    PreparePixel(albedo, metallic, roughness, packedMap.r);
+
+    // Environment lighting plus emission first: the one accumulator the lights add to (same structure as the Mobile model)
+    vec3 emission = uMaterial.Emission * uMaterial.EmissionIntensity;
+    if (uMaterial.UseEmissionMap == 1)
+        emission *= texture(EmissionMap, uv, uFrame.TextureLodBias).rgb;
+    vec3 HDRColor = EvaluateIBL() + emission;
+
+    // Direct lighting. GeometryPass uploads directional lights first, so Lights[0] is the sun when there is one: shaded outside the
+    // loop together with its shadow, which the extra directional lights share
+    float shadow = 1.0;
+    uint firstLoopLight = 0u;
+    if (uMesh.LightCount > 0u && uLights.Lights[0].PositionType.w == 0.0)
+    {
+        vec3 L = normalize(-uLights.Lights[0].PositionType.xyz);
+        vec3 sun = SurfaceShading(L) * uLights.Lights[0].Color * uLights.Lights[0].Intensity;
+        if (any(greaterThan(sun, vec3(0.0))))
+            shadow = CalculateDirectionalShadow(L);
+        HDRColor += sun * shadow;
+        firstLoopLight = 1u;
+    }
+
+    // Extra directional lights share the sun's shadow (the UBO holds nothing else under Full PBR)
+    for (uint i = firstLoopLight; i < uMesh.LightCount; i++)
+    {
+        vec3 L = normalize(-uLights.Lights[i].PositionType.xyz);
+        HDRColor += SurfaceShading(L) * uLights.Lights[i].Color * (uLights.Lights[i].Intensity * shadow);
+    }
+
+    // Point + spot lights: only the ones binned into this pixel's cluster
+    uvec2 cell = uClusterGrid.Cells[GetClusterIndex()];
+    for (uint i = 0u; i < cell.y; i++)
+    {
+        uint slot = cell.x + i;
+        uint packedIndices = uClusterIndices.Indices[slot >> 1u];
+        uint lightIndex = (slot & 1u) != 0u ? (packedIndices >> 16u) : (packedIndices & 0xFFFFu);
+        HDRColor += ShadeLocalLight(uClusterLights.Lights[lightIndex]);
+    }
+
+    if (uCluster.Grid.w != 0u)
+        HDRColor = HDRColor * 0.25 + ClusterHeat(cell.y);
+
+    FinalColor = vec4(VisualizeCascades(HDRColor, gCascadeIndex), 1.0);
+}

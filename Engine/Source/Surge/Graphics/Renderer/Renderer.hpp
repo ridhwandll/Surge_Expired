@@ -63,13 +63,28 @@ namespace Surge
             if(mesh->IsSkinned()) // Skinned vertex layout: without an animator it shows its rest pose
                 SubmitSkinnedMesh(transform, mesh, dropShadow, mesh->GetRestPalette().data(), static_cast<Uint>(mesh->GetRestPalette().size()), mesh->GetRestBounds());
             else
-                mMainRenderGraph.GetBlackboard().MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow });
+            {
+                FrameBlackboard& bb = mMainRenderGraph.GetBlackboard();
+                mLastMeshIndex = static_cast<Uint>(bb.MeshList.size());
+                bb.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow });
+            }
         }
         // A skinned mesh drawn with a palette (one SkinMatrix per palette entry of its skeleton) and the model space bounds of that pose.
         // Returns the palette's offset in the frame's skin matrices, INVALID_SKIN_OFFSET when the frame's budget (FrameBlackboard::Animation)
         // is used up: nothing is drawn then
-        Uint SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds);
-        FORCEINLINE void SubmitLight(const Light& light)
+        // previousPalette: last frame's pose (same size), read only while WantsMotionVectors(); null = it didn't move
+        Uint SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds, const SkinMatrix* previousPalette = nullptr);
+
+        // (Rid) Desktop TAA (ResolveTemporalAA of the applied settings, never on Android): the scene then reports what moved with
+        // SubmitMotion and the animators pass their previous palette. Nothing of this runs while it is false
+        bool WantsMotionVectors() const { return mWantsMotionVectors; }
+        // The previous transform of the mesh submitted last (no-op when that submission was dropped): it gets a velocity draw
+        void SubmitMotion(const glm::mat4& previousTransform);
+        // Camera cut: every graph starts its TAA history over next frame, a teleport would otherwise drag the old view in for a few frames
+        void ResetTemporalHistory();
+        // id: stable across frames (the entity), keys the cached local shadow tiles. castShadows: point/spot lights that may get a local shadow
+        FORCEINLINE void SubmitLight(const Light& light) { SubmitLight(light, 0, false, 1.0f); }
+        FORCEINLINE void SubmitLight(const Light& light, Uint id, bool castShadows, float shadowBias)
         {
             FrameBlackboard& bb = mMainRenderGraph.GetBlackboard();
             if(light.PositionType.w == (float)LightType::DIRECTIONAL)
@@ -77,7 +92,7 @@ namespace Surge
                 bb.HasDirectionalLight = true;
                 bb.DirectionalLightDir = glm::vec3(light.PositionType);
             }
-            bb.LightList.emplace_back(light);
+            bb.LightList.emplace_back(LightSubmitCmd { light, id, castShadows, shadowBias });
         }
         // Reserves 'count' records for one emitter (ParticleRuntime::Submit packs into them). view: an isolated Editor view (previews),
         // INVALID_RENDER_VIEW = the frame's scene. Records = null when nothing could be reserved
@@ -92,6 +107,9 @@ namespace Surge
             env.HasEnvironment = true;
             mMainRenderGraph.GetBlackboard().Env = std::move(env);
         }
+        // (Rid) The Environment's baked probes, every frame with SubmitEnvironment (null = none). The caller keeps the asset alive (a Ref
+        // in the EnvironmentComponent) until the frame ends
+        FORCEINLINE void SubmitBakedLighting(const LightingData* data) { mMainRenderGraph.GetBlackboard().BakedLighting = data; }
 
         void OnWindowResize(Uint width, Uint height);
         void OnSurfaceDestroyed() { mRHI->OnSurfaceDestroyed(); }
@@ -102,7 +120,7 @@ namespace Surge
         // Views copy them from there. The profile is the platform's, the Editor previews the other one by switching it
         void SubmitRenderSettings(const RenderSettings& settings);
         RenderProfile GetRenderProfile() const { return mRenderProfile; }
-        void SetRenderProfile(RenderProfile profile) { mRenderProfile = profile; }
+        void SetRenderProfile(RenderProfile profile) { mRenderProfile = profile; mHasAppliedSettings = false; } // Re-applied: the profile decides the shading model
 
         // Scene resolution relative to the output (0.5 - 1.0), UI and post-processing stay at full resolution
         void SetRenderScale(float scale);
@@ -217,6 +235,10 @@ namespace Surge
         void DestroySkinBuffers(FrameBlackboard& blackBoard);
         void UploadSkinMatrices(FrameBlackboard& blackBoard);
 
+        // TAA, per graph: jitter + history state before its FrameUBO upload, bookkeeping after it executed. allowed = false: off for this graph
+        void PrepareTemporal(FrameBlackboard& blackBoard, FrameUBO& frameData, bool allowed);
+        void FinishTemporal(FrameBlackboard& blackBoard);
+
     private:
         FrameContext mCurrentFrameCtx;
 
@@ -238,6 +260,9 @@ namespace Surge
         RendererFrameCounts mLastFrameCounts;
         double mEndFrameCPUSeconds = 0.0;
         bool mCPUTiming = false;
+        bool mWantsMotionVectors = false;
+        Uint mLastMeshIndex = UINT32_MAX; // MeshList index of the last submission, UINT32_MAX when it was dropped (SubmitMotion)
+        uint64_t mFrameNumber = 0;        // EndFrames so far, TAA histories check they ran the frame before
         Ref<Font> mEngineFont;
         bool mEngineFontLoaded = false;
 

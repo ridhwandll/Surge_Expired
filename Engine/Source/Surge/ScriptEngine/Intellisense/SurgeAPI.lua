@@ -209,7 +209,8 @@ function Scene.Instantiate(prefabPath, position, rotation, parent) end
 ---@return boolean
 function Scene.Load(scenePath) end
 
---- Result of Physics.Raycast, RaycastAll and the shape casts.
+--- Result of Physics.Raycast, RaycastAll and the shape casts. A table passed as 'out' is refilled in place, its Point/Normal
+--- vectors too: copy the vectors you keep past the next query (Math.Vec3.new(hit.Point.x, hit.Point.y, hit.Point.z)).
 ---@class RaycastHit
 ---@field Entity Entity|nil The entity owning the hit body (a character's inner body reports the character), nil if it no longer exists
 ---@field Point Vec3 World position of the hit
@@ -337,17 +338,19 @@ function Audio.GetMaxVoices() end
 
 --- Queries see the bodies of the running scene (Play mode). layerMask: only bodies on these layers (Physics.GetLayerMask), every
 --- layer when omitted or nil. ignore: an entity whose body (or character) is skipped, e.g. the caster itself.
---- Functions taking 'out' fill that table (cleared first) instead of creating one: reuse it in per-frame queries.
+--- Functions taking 'out' fill that table instead of creating one: reuse it in per-frame queries (no garbage for the GC).
 ---@class Physics
 Physics = {}
 --- Closest body along a ray (sensors included).
+---   local hit = Physics.Raycast(eye, forward, 50, nil, entity, hitCache)
 ---@param origin Vec3
 ---@param direction Vec3 Does not need to be normalized
 ---@param maxDistance number
 ---@param layerMask? integer
 ---@param ignore? Entity
+---@param out? table Filled and returned on a hit (untouched on a miss)
 ---@return RaycastHit|nil
-function Physics.Raycast(origin, direction, maxDistance, layerMask, ignore) end
+function Physics.Raycast(origin, direction, maxDistance, layerMask, ignore, out) end
 --- Every body along a ray, nearest first, one hit per body.
 ---   local hits = Physics.RaycastAll(eye, forward, 50, nil, entity, hitsCache)
 ---@param origin Vec3
@@ -355,7 +358,7 @@ function Physics.Raycast(origin, direction, maxDistance, layerMask, ignore) end
 ---@param maxDistance number
 ---@param layerMask? integer
 ---@param ignore? Entity
----@param out? table Filled and returned instead of a new table
+---@param out? table Filled and returned instead of a new table: its hit tables are reused, entries past the hits removed
 ---@return RaycastHit[]
 function Physics.RaycastAll(origin, direction, maxDistance, layerMask, ignore, out) end
 --- Sweeps a sphere along a direction: the first body it would touch (thick rays: aim assist, ground probes).
@@ -365,8 +368,9 @@ function Physics.RaycastAll(origin, direction, maxDistance, layerMask, ignore, o
 ---@param maxDistance number
 ---@param layerMask? integer
 ---@param ignore? Entity
+---@param out? table Filled and returned on a hit (untouched on a miss)
 ---@return RaycastHit|nil
-function Physics.SphereCast(origin, radius, direction, maxDistance, layerMask, ignore) end
+function Physics.SphereCast(origin, radius, direction, maxDistance, layerMask, ignore, out) end
 --- Sweeps a box along a direction.
 ---@param origin Vec3 Box center at the start
 ---@param halfExtents Vec3
@@ -375,8 +379,9 @@ function Physics.SphereCast(origin, radius, direction, maxDistance, layerMask, i
 ---@param maxDistance number
 ---@param layerMask? integer
 ---@param ignore? Entity
+---@param out? table Filled and returned on a hit (untouched on a miss)
 ---@return RaycastHit|nil
-function Physics.BoxCast(origin, halfExtents, rotation, direction, maxDistance, layerMask, ignore) end
+function Physics.BoxCast(origin, halfExtents, rotation, direction, maxDistance, layerMask, ignore, out) end
 --- Sweeps a capsule (standing along Y before rotation) along a direction: will a character fit through there?
 ---@param origin Vec3 Capsule center at the start
 ---@param radius number
@@ -386,8 +391,9 @@ function Physics.BoxCast(origin, halfExtents, rotation, direction, maxDistance, 
 ---@param maxDistance number
 ---@param layerMask? integer
 ---@param ignore? Entity
+---@param out? table Filled and returned on a hit (untouched on a miss)
 ---@return RaycastHit|nil
-function Physics.CapsuleCast(origin, radius, height, rotation, direction, maxDistance, layerMask, ignore) end
+function Physics.CapsuleCast(origin, radius, height, rotation, direction, maxDistance, layerMask, ignore, out) end
 --- Every entity whose body overlaps a sphere (explosions, pickups in range).
 ---@param center Vec3
 ---@param radius number
@@ -1042,7 +1048,8 @@ CharacterGroundState = {
 --- LightComponent.Type.
 LightType = {
     DIRECTIONAL = 0, -- Sun-like: parallel rays set by the entity's rotation (or the sun with FollowSun), casts the cascaded shadows
-    POINT = 1        -- Shines in every direction from the entity's position, up to Radius
+    POINT = 1,       -- Shines in every direction from the entity's position, up to Radius
+    SPOT = 2         -- A cone along the entity's +Z from its position, up to Radius (InnerAngle/OuterAngle)
 }
 
 --- The two profiles of a RendererSettingsComponent (Windows renders DESKTOP, Android MOBILE).
@@ -1073,6 +1080,25 @@ BloomQuality = {
     MEDIUM = 1,
     HIGH = 2,
     ULTRA = 3
+}
+
+--- RenderSettings.Shading values. Full PBR exists only on desktop: the Mobile profile and Android always render MOBILE.
+ShadingModel = {
+    MOBILE = 0,
+    FULL_PBR = 1
+}
+
+--- AntiAliasingSettings.Mode values (TAA renders on desktop with Full PBR only).
+AntiAliasingMode = {
+    OFF = 0,
+    TAA = 1
+}
+
+--- PostProcessSettings.Tonemapper values (Full PBR only, the Mobile shading model always uses ACES).
+Tonemapper = {
+    ACES = 0,
+    PBR_NEUTRAL = 1,
+    AGX = 2
 }
 
 --- Horizontal text alignment (TextComponent.Alignment, UIText.TextAlignment).
@@ -2702,6 +2728,10 @@ local SpriteRendererComponent = {}
 ---@field FieldOfView number Perspective vertical field of view in degrees (clamped to 1-170)
 local CameraComponent = {}
 
+--- Tells the renderer the camera jumped (a cut or a teleport): temporal anti-aliasing starts over next frame instead of
+--- blending the old view in. Costs nothing without TAA (mobile).
+function CameraComponent:Cut() end
+
 --- Draws a mesh asset at the entity's transform. Skinned meshes need an AnimatorC to move.
 ---@class MeshComponent
 ---@field Active boolean Inactive meshes are not drawn
@@ -2731,7 +2761,8 @@ function MeshComponent:ClearMaterialOverride(index) end
 function MeshComponent:HasOverride(index) end
 
 --- A light. Each frame the Renderer uses every directional light, then the nearest point lights touching the view,
---- up to MaxLights (8 on Android, 64 on desktop). Every pixel pays for every used light: keep point lights few on mobile.
+--- up to MaxLights (8 on Android, 256 on desktop). Mobile: every pixel pays for every used light, keep point lights few.
+--- Full PBR (desktop) clusters point/spot lights: a pixel only pays for the lights whose range reaches it.
 ---@class LightComponent
 ---@field Active boolean
 ---@field Color Vec3 Linear r, g, b
@@ -2740,6 +2771,10 @@ function MeshComponent:HasOverride(index) end
 ---@field Falloff number Point: how fast the light fades towards Radius (higher = faster)
 ---@field Type number LightType
 ---@field FollowSun boolean Directional: shines from the active Environment's sun instead of the entity's rotation
+---@field InnerAngle number Spot: half angle in degrees of the full intensity core
+---@field OuterAngle number Spot: half angle in degrees where the light reaches 0
+---@field CastShadows boolean Point/spot: may get a local shadow (desktop Full PBR, RenderSettings.LocalShadows.MaxShadowedLights)
+---@field ShadowBias number Scales the local shadow normal bias of this light
 local LightComponent = {}
 
 --- Procedural sky (Preetham), sun position and ambient light of the scene. The first active one is used.
@@ -2824,6 +2859,8 @@ function BloomSettings:ApplyQualityPreset(quality) end
 ---@field VignetteIntensity number Darkening towards the screen edges, 0 = off
 ---@field VignetteSoftness number Width of the vignette's gradient
 ---@field Grain number Film grain amount, 0 = off
+---@field Tonemapper number Tonemapper: HDR -> display curve. Full PBR only (the Mobile shading model always uses ACES)
+---@field Exposure number Stops (EV) applied before tonemapping, +1 doubles the light. Full PBR only
 ---@field ShowAOOnly boolean Debug view, not saved
 local PostProcessSettings = {}
 
@@ -2836,11 +2873,47 @@ local PostProcessSettings = {}
 ---@field TimeSliced boolean Spreads a rebuild over 8 frames (a moving sun costs a slice per frame) instead of one
 local ReflectionSettings = {}
 
+--- Temporal anti-aliasing (desktop + Full PBR only, ignored on phones).
+---@class AntiAliasingSettings
+---@field Mode number AntiAliasingMode
+---@field Sharpness number 0 - 1, contrast adaptive sharpening after the resolve
+---@field HistoryFeedback number 0.8 - 0.98, history weight of a still pixel (higher = smoother, more ghosting)
+---@field TextureLodBias number -1 - 0, sharper material textures while TAA runs
+local AntiAliasingSettings = {}
+
+--- Shadows of point and spot lights with CastShadows (desktop + Full PBR only).
+---@class LocalShadowSettings
+---@field MaxShadowedLights integer 0 - 8, the largest lights on screen first
+---@field AtlasResolution integer 1024, 2048, 4096 or 8192
+---@field UpdatesPerFrame integer Cached shadows redrawn per frame at most (only lights that moved or have moving objects in range)
+---@field FilterSize integer 1 (hard), 3 or 5 (tent PCF)
+---@field NormalBias number In shadow texels
+---@field DepthBiasConstant number
+---@field DepthBiasSlope number
+local LocalShadowSettings = {}
+
+--- CPU occlusion culling against the meshes marked Occluder.
+---@class OcclusionSettings
+---@field Enable boolean
+---@field BufferWidth integer 128 - 512, width of the occlusion depth buffer
+---@field MaxOccluders integer Occluders rasterized per frame, the largest on screen first
+---@field ShowBuffer boolean Debug: shows the buffer in the Editor's Diagnostics panel (not saved)
+local OcclusionSettings = {}
+
+--- Baked indirect light from light probe volumes (baked in the Editor, Full PBR only).
+---@class ProbeSettings
+---@field Enable boolean Light with the Environment's baked probes inside their volumes
+---@field Intensity number Scales the baked light
+---@field SpecularOcclusion number 0 - 1: dims the sky's reflections where the probes are darker than the sky (interiors)
+local ProbeSettings = {}
+
 --- One profile of a RendererSettingsComponent. Nested settings are references: profile.Bloom.Intensity = 2 edits the component,
 --- the Renderer applies the change the next frame
 ---@class RenderSettings
 ---@field RenderScale number 0.5 - 1, resolution of the 3D scene (UI and post-processing stay at full resolution)
----@field MaxLights integer Lights used per frame (directional first, then the nearest point lights), at most 64
+---@field MaxLights integer Lights used per frame (directional first, then the nearest point/spot lights): at most 64 under Mobile shading, 1024 under Full PBR (clustered)
+---@field ClusterDistance number Full PBR: meters the light clusters' depth slices cover (10 - 2000, default 150), farther pixels share the last slice
+---@field Shading number ShadingModel of the main pass. FULL_PBR (Desktop default) only renders on desktop, the Mobile profile always uses MOBILE
 ---@field MaxParticles integer Live particle budget of the whole scene
 ---@field EmissionQuality number 0.1 - 1, scales every emission rate and burst count (fewer particles on weak devices)
 ---@field MaxSkinMatrices integer Joint budget of every animated mesh in a frame
@@ -2848,6 +2921,10 @@ local ReflectionSettings = {}
 ---@field AO AmbientOcclusionSettings
 ---@field Bloom BloomSettings
 ---@field PostProcess PostProcessSettings
+---@field AntiAliasing AntiAliasingSettings
+---@field LocalShadows LocalShadowSettings
+---@field Occlusion OcclusionSettings
+---@field Probes ProbeSettings
 ---@field Reflections ReflectionSettings
 local RenderSettings = {}
 
@@ -3436,8 +3513,10 @@ function Entity:GetPrefab() end
 ---@return Entity
 function Entity:CreateEntity(name) end
 
---- Reparents this entity under the given parent entity: its Transform becomes relative to the parent.
----@param parent Entity
+--- Reparents this entity under the given parent entity (appended as its last child): its Transform becomes relative to the parent.
+--- nil moves it to the root level. The local Position/Rotation/Scale are kept, so the entity moves on screen when the parent's transform
+--- isn't identity. Refused with a warning under its own descendant, or with a destroyed parent or one from another scene.
+---@param parent Entity|nil
 function Entity:SetParent(parent) end
 
 --- The environment of one of this entity's scripts: its global variables, functions and Properties.

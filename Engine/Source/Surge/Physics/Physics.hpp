@@ -97,7 +97,8 @@ namespace Surge
     {
     public:
         void Initialize();
-        void Update(float deltaTime);
+        // Runs the fixed steps the frame owes. A frame catches up at most MAX_CATCH_UP_SECONDS of real time (Physics.cpp), the rest is dropped
+        void Update(float realDeltaTime, float timeScale);
         void Shutdown();
 
         void OptimizeBroadPhase();
@@ -132,8 +133,11 @@ namespace Surge
         bool IsBodyActive(RigidBodyID rbID) const;
         void Sleep(RigidBodyID rbID);
         void WakeUp(RigidBodyID rbID);
-        bool IsInValid(RigidBodyID rbID) const { return rbID == INVALID_RIGIDBODY_ID; }
+        bool IsInvalid(RigidBodyID rbID) const { return rbID == INVALID_RIGIDBODY_ID; }
         uint64_t GetBodyUserData(RigidBodyID rbID) const; // The entt handle of its entity
+
+        // Collision/trigger events are only produced for pairs where one body reports (Scene: bodies of entities with scripts). Off for new bodies
+        void SetContactReporting(RigidBodyID rbID, bool report) { mContactListener.SetReportsContacts(rbID, report); }
 
         void AddForce(RigidBodyID rbID, const glm::vec3& force);
         void AddForceAtPosition(RigidBodyID rbID, const glm::vec3& force, const glm::vec3& point);
@@ -178,6 +182,7 @@ namespace Surge
         bool IsJointOverloaded(const JointEntry& joint, float deltaTime) const; // Force/torque of the last step above BreakForce/BreakTorque
         float GetJointValue(const JointEntry& joint) const; // HINGE angle (degrees), SLIDER position, DISTANCE length (m), 0 otherwise
         Uint GetJointCount() const { return mJointCount; }
+        Uint GetBodyJointCount(RigidBodyID rbID) const; // Live joints holding this body: 0 lets Scene skip the joint search when it goes
 
         // One owner at a time, Clear only removes the callbacks when they still belong to that owner
         void SetStepCallbacks(const void* owner, PhysicsStepCallbacks callbacks) { mStepOwner = owner; mStepCallbacks = std::move(callbacks); }
@@ -207,7 +212,7 @@ namespace Surge
         bool IsPaused() const { return mPaused; }
         void RequestStep() { mStepRequested = true; }
 
-        JPH::DebugRenderer* GetDebugRenderer() { return mDebugRenderer; }
+        JPH::DebugRenderer* GetDebugRenderer(); // Created on first use (Editor gizmos): the Player never builds Jolt's debug geometry
     private:
         enum class MeshShapeType : uint8_t
         {
@@ -248,6 +253,7 @@ namespace Surge
         Vector<CharacterHit> mCharacterHits;     // Filled by the character listener during the steps
         Vector<CharacterHit> mFlushedCharacterHits;
         mutable Vector<uint64_t> mQueryBodies;   // Query scratch (no allocation once warm)
+        Vector<uint32_t> mBodyJointCounts;       // By body index (sized with the world): joints holding each body
 
         PhysicsSettings mSettings;
         int mSystemMaxBodies = 0;
@@ -260,6 +266,7 @@ namespace Surge
         bool mPaused = false;
         bool mStepRequested = false;
         bool mStepTiming = false;
+        uint32_t mReportedUpdateErrors = 0; // JPH::EPhysicsUpdateError bits already logged (once per world)
         mutable PhysicsStats mStats; // Queries are counted from const query functions
 
         void* mBPLayerInterface = nullptr;

@@ -1,0 +1,27 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Vertex stage of PostProcess.glsl and PostProcessPBR.glsl: fullscreen triangle, pre-rotated for the swapchain
+// (Rid) Adreno 610 (2020 driver) fails vkCreateGraphicsPipelines (KGSL GPUOBJ_ALLOC EINVAL) when the fragment shader's only varying
+// read is the texture coordinate. Two varyings at +/- a texel, averaged in the fragment shader (== the UV, the compiler can't know it)
+layout(location = 0) out vec2 outUV_A;
+layout(location = 1) out vec2 outUV_B;
+
+#include "Include/PostProcessCommon.glsli"
+
+void main()
+{
+    vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+
+    // Pre-rotation: the swapchain image is in the display's native orientation, the UVs keep sampling the scene upright
+    vec2 position = uv * 2.0 - 1.0;
+    if (pc.SurfaceRotation == 1)
+        position = vec2(-position.y, position.x);
+    else if (pc.SurfaceRotation == 2)
+        position = -position;
+    else if (pc.SurfaceRotation == 3)
+        position = vec2(position.y, -position.x);
+    gl_Position = vec4(position, 0.0, 1.0);
+
+    vec2 offset = vec2(0.0, 1.0 / pc.ScreenResolution.y);
+    outUV_A = uv + offset;
+    outUV_B = uv - offset;
+}

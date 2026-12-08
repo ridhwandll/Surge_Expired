@@ -68,6 +68,7 @@ namespace Surge
         D16_UNORM,
         D24_UNORM_S8_UINT,
         R16G16B16A16_SFLOAT,
+        R16G16_SFLOAT,      // Motion vectors (VelocityPass)
         B10G11R11_UFLOAT_PACK32,
 
         ASTC4x4_SRGB,
@@ -144,6 +145,7 @@ namespace Surge
         StoreOp Store = StoreOp::STORE;
         LoadOp StencilLoad = LoadOp::DONT_CARE;
         StoreOp StencilStore = StoreOp::DONT_CARE;
+        std::array<float, 4> ClearColor = { 0.0f, 0.0f, 0.0f, 1.0f }; // Color attachments with LoadOp::CLEAR
 
         // Subresource rendered into when the image has several layers/mips (cube faces, mip levels): the framebuffer gets a view of it,
         // its size must be that mip's. The image's tracked layout stays whole-image, see CmdTransitionImageLayout

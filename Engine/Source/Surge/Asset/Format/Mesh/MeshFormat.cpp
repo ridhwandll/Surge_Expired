@@ -3,6 +3,7 @@
 #include "Surge/Asset/AssetContext.hpp"
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Material/MaterialFormat.hpp"
+#include <algorithm>
 
 namespace Surge
 {
@@ -99,6 +100,7 @@ namespace Surge::MeshBinary
         writer.Write(hasSkeleton);
         if(hasSkeleton)
             writer.Write(spec.Skeleton_, spec.Skin, spec.Clips);
+        writer.Write(spec.OccluderPositions, spec.OccluderIndices);
     }
 
     bool Read(const AssetContext& context, Rapt0R::Reader& reader, MeshSpecification& outSpec)
@@ -129,6 +131,19 @@ namespace Surge::MeshBinary
         {
             Log<Severity::Error>("[MeshBinary] Corrupted animation section!");
             return false;
+        }
+
+        // (Rid) The occlusion rasterizer trusts these: indices are checked once here, not per frame
+        if(reader.Read(outSpec.OccluderPositions, outSpec.OccluderIndices))
+        {
+            const size_t positionCount = outSpec.OccluderPositions.size();
+            const bool valid = outSpec.OccluderIndices.size() % 3 == 0 &&
+                               std::all_of(outSpec.OccluderIndices.begin(), outSpec.OccluderIndices.end(), [positionCount](uint32_t i) { return i < positionCount; });
+            if(!valid)
+            {
+                Log<Severity::Error>("[MeshBinary] Corrupted occluder section!");
+                return false;
+            }
         }
         return !reader.HasError();
     }
@@ -169,6 +184,18 @@ namespace Surge
         }
         submesh.BoundingBox.Min = minBound;
         submesh.BoundingBox.Max = maxBound;
+
+        // (Rid) Built-in shapes are their own occluder when they are cheap enough (cube, plane: a few triangles)
+        constexpr size_t MAX_BUILTIN_OCCLUDER_TRIANGLES = 256;
+        if(outSpec.Indices.size() <= MAX_BUILTIN_OCCLUDER_TRIANGLES)
+        {
+            outSpec.OccluderPositions.reserve(outSpec.Vertices.size());
+            for(const Vertex& v : outSpec.Vertices)
+                outSpec.OccluderPositions.push_back(v.Position);
+            outSpec.OccluderIndices.reserve(outSpec.Indices.size() * 3);
+            for(const Index& index : outSpec.Indices)
+                outSpec.OccluderIndices.insert(outSpec.OccluderIndices.end(), { index.V1, index.V2, index.V3 });
+        }
 
         outSpec.Materials.emplace_back(Material::Create(renderer, "DefaultMaterial"));
         outSpec.Materials[0]->SetName("DefaultMaterial");

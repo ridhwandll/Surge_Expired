@@ -51,6 +51,8 @@ namespace Surge
             ENVIRONMENT,
             DIRECTIONAL_LIGHT,
             POINT_LIGHT,
+            SPOT_LIGHT,
+            LIGHT_PROBE_VOLUME,
             TEXT,
             UI_CANVAS,
             AUDIO_SOURCE,

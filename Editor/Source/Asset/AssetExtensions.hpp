@@ -17,6 +17,7 @@ namespace Surge
         if(strcmp(str, ".sui") == 0) return AssetType::UI_LAYOUT;
         if(strcmp(str, ".spfx") == 0) return AssetType::PARTICLE_EFFECT;
         if(strcmp(str, ".sprefab") == 0) return AssetType::PREFAB;
+        if(strcmp(str, ".slighting") == 0) return AssetType::LIGHTING_DATA;
         return AssetType::NONE;
     }
 
@@ -31,6 +32,7 @@ namespace Surge
             case AssetType::UI_LAYOUT: return ".sui";
             case AssetType::PARTICLE_EFFECT: return ".spfx";
             case AssetType::PREFAB: return ".sprefab";
+            case AssetType::LIGHTING_DATA: return ".slighting";
             default:
                 SG_ASSERT_INTERNAL("GetExtensionFromAssetType: Invalid asset type");
                 return "";

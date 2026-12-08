@@ -8,6 +8,9 @@ namespace Surge
     * PostProcessPass:
     * Reads : Blackboard.MainPassColorImage, BlackBoard.MainPassDepthImage, BlackBoard.AOImage, BlackBoard.AOLinearDepth, BlackBoard.BloomImage
     * Writes: Blackboard.FinalImage
+    *
+    * Two pipelines with the same layout: PostProcess.glsl (ACES, the Mobile shading model) and PostProcessPBR.glsl (exposure + the
+    * tonemapper choice, Full PBR, desktop only), picked per frame from FrameBlackboard::Lighting.Shading
     */
 
     class GraphicsRHI;
@@ -26,6 +29,7 @@ namespace Surge
     private:
         GraphicsRHI* mRHI;
         DescriptorSetHandle mPostProcessDescriptorSet;
-        PipelineHandle mFullscreenPipeline;
+        PipelineHandle mPipeline;    // PostProcess.glsl
+        PipelineHandle mPBRPipeline; // PostProcessPBR.glsl, null where !FULL_PBR_AVAILABLE
     };
 }

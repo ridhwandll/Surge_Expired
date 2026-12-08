@@ -31,20 +31,14 @@ namespace Surge
             desc.Position = position;
             return desc;
         }
-    } // namespace
 
-    glm::vec3 Scene::GetWorldPosition(entt::entity entity) const
-    {
-        // Root entities (most sources) read their transform as is
-        if(mRegistry.get<RelationshipComponent>(entity).Parent == RELATIONSHIP_NULL)
-            return mRegistry.get<TransformComponent>(entity).Position;
-        return glm::vec3(GetWorldMatrix(entity)[3]);
-    }
+    } // namespace
 
     void Scene::UpdateAudio()
     {
         if(!mIsRunning)
             return;
+
         SURGE_PROFILE_FUNC("Scene::UpdateAudio");
         AudioEngine* audioEngine = mContext.AudioEngine_;
         SG_ASSERT(audioEngine, "[Scene] A running scene needs the AudioEngine in its SceneContext");
@@ -127,6 +121,8 @@ namespace Surge
                 runtime.Started = true;
             }
 
+            // (Rid) Maybe not set them every frame and figure out a proper way to handle dirty sounds
+            // For now this costs nothing but will and can cause performance issues when we have Too much audio(rare case)
             const AudioHandle sound = runtime.Sound;
             audioEngine->SetVolume(sound, source.Volume);
             audioEngine->SetPitch(sound, source.Pitch);

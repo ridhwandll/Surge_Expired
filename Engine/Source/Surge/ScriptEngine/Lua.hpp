@@ -5,7 +5,10 @@
 #define SOL_USING_CXX_LUA   0    // Lua compiled as C, not C++
 #define SOL_PRINT_ERRORS    0
 
-#ifdef SURGE_DEBUG
+// Debug builds and the Editor's engine library (SurgeEditor: SURGE_LUA_SAFETY, Engine/CMakeLists.txt) check every Lua call's
+// arguments, a bad one is a Lua error with a traceback. The runtime's Release (Player, exports, Android) compiles the checks out:
+// there a wrong argument (nil for a Vec3, ...) is undefined behavior, usually a crash.
+#if defined(SURGE_DEBUG) || defined(SURGE_LUA_SAFETY)
 #define SOL_ALL_SAFETIES_ON 1
 #else
 #define SOL_SAFE_NUMERICS        0

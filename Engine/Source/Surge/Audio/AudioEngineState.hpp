@@ -10,22 +10,22 @@
 #include <miniaudio/miniaudio.h>
 #include <cstdint>
 #include <algorithm>
+#include <array>
 #include <glm/geometric.hpp>
-
 
 namespace Surge
 {
     namespace
     {
         constexpr uint32_t INVALID_SLOT = AudioHandle::INVALID_INDEX;
-        constexpr float INAUDIBLE = 1.0e-4f;    // A looping source quieter than this gives its voice up...
+        constexpr float INAUDIBLE = 1.0e-4f;     // A looping source quieter than this gives its voice up...
         constexpr float AUDIBLE_AGAIN = 2.0e-4f; // ...and takes one back above this (hysteresis: no flapping at the edge)
         constexpr ma_uint64 STEAL_FADE_MS = 10;  // Voices taken away fade out this fast: no click
         constexpr ma_uint64 REVIVE_FADE_MS = 20;
-        constexpr uint32_t SMOOTHING_DIVISOR = 200; // Sound/bus volume changes ramp over sampleRate / 200 frames (5 ms): no zipper noise
+        constexpr uint32_t SMOOTHING_DIVISOR = 200;     // Sound/bus volume changes ramp over sampleRate / 200 frames (5 ms): no zipper noise
         constexpr Uint IDLE_ONESHOTS_ABOVE_VOICES = 16; // Finished one-shot sounds kept for reuse: MaxVoices + this
-        constexpr float MAX_DELTA = 0.25f;           // A hitch doesn't jump fades/virtual playheads further than this
-        constexpr float MIN_LOW_PASS_CHANGE = 0.005f; // Relative cutoff change worth recomputing the filter for
+        constexpr float MAX_DELTA = 0.25f;              // A hitch doesn't jump fades/virtual playheads further than this
+        constexpr float MIN_LOW_PASS_CHANGE = 0.005f;   // Relative cutoff change worth recomputing the filter for
 
         enum class SlotKind : uint8_t
         {
@@ -118,6 +118,8 @@ namespace Surge
             Scope<SoundData> Data;
             uint32_t Generation = 1;
             uint32_t StartOrder = 0; // When it last started: oldest instance / oldest idle sound
+            uint32_t IdlePrev = INVALID_SLOT; // IDLE: neighbors in its clip's list of finished sounds (Audio::mIdleSlot is the head)
+            uint32_t IdleNext = INVALID_SLOT;
             SlotKind Kind = SlotKind::FREE;
             AudioSoundState State = AudioSoundState::STOPPED;
             uint8_t Priority = 128;
@@ -182,6 +184,8 @@ namespace Surge
     struct AudioStats;
     struct AudioEngineState
     {
+        ma_resource_manager ResourceManager; // (Rid) Without default job threads of miniaudio (look at AudioEngine::Initialize)
+        bool ResourceManagerReady = false;
         ma_engine Engine;
         bool Ready = false;
         ma_uint32 SampleRate = 0;
@@ -209,7 +213,7 @@ namespace Surge
         bool Metering = false;
         bool AnySolo = false;
 
-        double Time = 0.0; // Real seconds (D12: audio ignores the time scale)
+        double Time = 0.0; // Real seconds (Audio ignores the time scale)
         uint32_t StartCounter = 0;
         uint32_t RandomState = 0x9E3779B9u;
         Uint Voices = 0;
@@ -268,6 +272,42 @@ namespace Surge
             }
         }
 
+        uint32_t IndexOf(const Slot& slot) const
+        {
+            SG_ASSERT(&slot >= Slots.data() && &slot < Slots.data() + Slots.size(), "[Audio] IndexOf takes a slot of the pool");
+            return static_cast<uint32_t>(&slot - Slots.data());
+        }
+
+        // IDLE slots of one clip form a doubly linked list headed by Audio::mIdleSlot: the next shot of that clip finds one in O(1), any slot leaves in O(1)
+        void LinkIdle(uint32_t index)
+        {
+            Slot& slot = Slots[index];
+            SG_ASSERT(slot.Kind == SlotKind::IDLE && slot.Clip, "[Audio] LinkIdle takes an idle slot with its clip");
+            const Audio& clip = *slot.Clip;
+            slot.IdlePrev = INVALID_SLOT;
+            slot.IdleNext = clip.mIdleSlot;
+            if(clip.mIdleSlot != INVALID_SLOT)
+                Slots[clip.mIdleSlot].IdlePrev = index;
+            clip.mIdleSlot = index;
+        }
+
+        void UnlinkIdle(uint32_t index)
+        {
+            Slot& slot = Slots[index];
+            SG_ASSERT(slot.Kind == SlotKind::IDLE && slot.Clip, "[Audio] UnlinkIdle takes an idle slot with its clip");
+            if(slot.IdlePrev != INVALID_SLOT)
+                Slots[slot.IdlePrev].IdleNext = slot.IdleNext;
+            else
+            {
+                SG_ASSERT(slot.Clip->mIdleSlot == index, "[Audio] An idle slot without a previous one heads its clip's list");
+                slot.Clip->mIdleSlot = slot.IdleNext;
+            }
+            if(slot.IdleNext != INVALID_SLOT)
+                Slots[slot.IdleNext].IdlePrev = slot.IdlePrev;
+            slot.IdlePrev = INVALID_SLOT;
+            slot.IdleNext = INVALID_SLOT;
+        }
+
         uint32_t AllocateSlot()
         {
             if(!FreeSlots.empty())
@@ -296,44 +336,54 @@ namespace Surge
             ma_uint32 channels = 0;
             ma_uint32 sampleRate = 0;
             ma_decoder_get_data_format(&decoder, &format, &channels, &sampleRate, nullptr, 0);
+            if(channels == 0 || sampleRate == 0)
+            {
+                ma_decoder_uninit(&decoder);
+                return false;
+            }
 
-            ma_uint64 lengthInFrames = 0;
-            if(ma_decoder_get_length_in_pcm_frames(&decoder, &lengthInFrames) == MA_SUCCESS && lengthInFrames > 0)
-                clip.mDecodedFrames.reserve(static_cast<size_t>(lengthInFrames * channels));
+            // The whole estimated length in one read: a right estimate costs exactly one allocation of the PCM's size. Past it a stack probe
+            // reads on (the length is only an estimate for some formats, mp3), so a stream that really ended never grows the buffer
+            Vector<int16_t>& frames = clip.mDecodedFrames;
+            ma_uint64 estimatedFrames = 0;
+            if(ma_decoder_get_length_in_pcm_frames(&decoder, &estimatedFrames) == MA_SUCCESS && estimatedFrames > 0)
+            {
+                frames.resize(static_cast<size_t>(estimatedFrames * channels));
+                ma_uint64 framesRead = 0;
+                ma_decoder_read_pcm_frames(&decoder, frames.data(), estimatedFrames, &framesRead);
+                frames.resize(static_cast<size_t>(framesRead * channels)); // Shrinking keeps the allocation
+            }
 
-            // Chunked: the length is only an estimate for some formats (mp3)
-            constexpr ma_uint64 CHUNK_FRAMES = 4096;
+            std::array<int16_t, 4096> probe;
+            const ma_uint64 probeFrames = probe.size() / channels;
+            SG_ASSERT(probeFrames > 0, "[Audio] miniaudio caps the channel count far below the probe size");
             for EVER
             {
-                const size_t offset = clip.mDecodedFrames.size();
-                clip.mDecodedFrames.resize(offset + static_cast<size_t>(CHUNK_FRAMES * channels));
-
                 ma_uint64 framesRead = 0;
-                const ma_result result = ma_decoder_read_pcm_frames(&decoder, clip.mDecodedFrames.data() + offset, CHUNK_FRAMES, &framesRead);
-                clip.mDecodedFrames.resize(offset + static_cast<size_t>(framesRead * channels));
-                if(result != MA_SUCCESS || framesRead < CHUNK_FRAMES)
+                const ma_result result = ma_decoder_read_pcm_frames(&decoder, probe.data(), probeFrames, &framesRead);
+                frames.insert(frames.end(), probe.begin(), probe.begin() + static_cast<std::ptrdiff_t>(framesRead * channels));
+                if(result != MA_SUCCESS || framesRead < probeFrames)
                     break;
             }
             ma_decoder_uninit(&decoder);
 
-            if(clip.mDecodedFrames.empty() || channels == 0 || sampleRate == 0)
-            {
-                clip.mDecodedFrames.clear();
+            // Only reallocates when the estimate was wrong: growing past it (or reading less) left spare capacity, which would stay for the clip's lifetime
+            frames.shrink_to_fit();
+            if(frames.empty())
                 return false;
-            }
 
             String name = std::format("surge-audio:{}", ++ClipCounter);
-            const ma_uint64 frameCount = clip.mDecodedFrames.size() / channels;
-            if(ma_resource_manager_register_decoded_data(ma_engine_get_resource_manager(&Engine), name.c_str(), clip.mDecodedFrames.data(), frameCount, ma_format_s16, channels, sampleRate) != MA_SUCCESS)
+            const ma_uint64 frameCount = frames.size() / channels;
+            if(ma_resource_manager_register_decoded_data(ma_engine_get_resource_manager(&Engine), name.c_str(), frames.data(), frameCount, ma_format_s16, channels, sampleRate) != MA_SUCCESS)
             {
-                clip.mDecodedFrames.clear();
+                frames = Vector<int16_t>(); // Frees the memory, clear() would keep it
                 return false;
             }
 
             clip.mRegisteredName = std::move(name);
             clip.mDecodedSeconds = static_cast<float>(static_cast<double>(frameCount) / sampleRate);
             Counters.DecodedClips++;
-            Counters.DecodedBytes += clip.mDecodedFrames.size() * sizeof(int16_t);
+            Counters.DecodedBytes += frames.size() * sizeof(int16_t);
             return true;
         }
 
@@ -406,7 +456,10 @@ namespace Surge
                 return;
 
             if(slot.Kind == SlotKind::IDLE)
+            {
                 IdleOneShots--;
+                UnlinkIdle(index);
+            }
             else if(slot.Kind == SlotKind::ONESHOT)
             {
                 OneShots--;
@@ -511,6 +564,7 @@ namespace Surge
             RefreshVoice(slot);
             OneShots--;
             IdleOneShots++;
+            LinkIdle(IndexOf(slot));
 
             const Uint cap = static_cast<Uint>(Settings.GetMaxVoices()) + IDLE_ONESHOTS_ABOVE_VOICES;
             if(IdleOneShots <= cap)

@@ -42,6 +42,7 @@ namespace Surge
             {
                 case PassGroup::SHADOW:            return ToU32(Colors::PassGroup::Shadow);
                 case PassGroup::MAIN_SCENE:        return ToU32(Colors::PassGroup::MainScene);
+                case PassGroup::TEMPORAL:          return ToU32(Colors::PassGroup::Temporal);
                 case PassGroup::AMBIENT_OCCLUSION: return ToU32(Colors::PassGroup::AmbientOcclusion);
                 case PassGroup::BLOOM:             return ToU32(Colors::PassGroup::Bloom);
                 case PassGroup::POST_PROCESS:      return ToU32(Colors::PassGroup::PostProcess);

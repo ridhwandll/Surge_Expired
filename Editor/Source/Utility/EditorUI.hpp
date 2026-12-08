@@ -185,6 +185,7 @@ namespace Surge::EditorUI
             constexpr ImVec4 Mesh = Rgba8(150, 160, 255);
             constexpr ImVec4 Light = Rgba8(255, 205, 90);
             constexpr ImVec4 Environment = Rgba8(255, 170, 100);
+            constexpr ImVec4 LightProbes = Rgba8(255, 225, 140);
             constexpr ImVec4 RendererSettings = Rgba8(120, 200, 230);
             constexpr ImVec4 Text = Rgba8(225, 225, 225);
             constexpr ImVec4 Physics = Rgba8(255, 125, 120);
@@ -204,6 +205,7 @@ namespace Surge::EditorUI
         {
             constexpr ImVec4 Shadow = Rgba8(146, 112, 202);
             constexpr ImVec4 MainScene = Rgba8(91, 143, 249);
+            constexpr ImVec4 Temporal = Rgba8(214, 92, 168);
             constexpr ImVec4 AmbientOcclusion = Rgba8(90, 216, 166);
             constexpr ImVec4 Bloom = Rgba8(246, 189, 22);
             constexpr ImVec4 PostProcess = Rgba8(232, 104, 74);
@@ -226,6 +228,7 @@ namespace Surge::EditorUI
             constexpr ImVec4 UILayout = ImVec4(0.42f, 0.58f, 1.0f, 1.0f);
             constexpr ImVec4 ParticleEffect = ImVec4(0.35f, 0.86f, 0.96f, 1.0f);
             constexpr ImVec4 Prefab = ImVec4(0.66f, 0.56f, 1.0f, 1.0f); // Also prefab instances in the Hierarchy/Inspector
+            constexpr ImVec4 LightingData = ImVec4(1.0f, 0.86f, 0.52f, 1.0f); // Baked light probes
             constexpr ImVec4 Unknown = Gray(0.45f);
             constexpr ImVec4 Folder = ImVec4(0.86f, 0.7f, 0.36f, 1.0f);
         } // namespace Asset

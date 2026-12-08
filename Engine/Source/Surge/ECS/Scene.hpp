@@ -30,7 +30,6 @@ namespace Surge
     class Scene final : public Asset
     {
     public:
-        // addStartupEntities: a new scene's camera, cube, floor, light and environment (prefab templates start empty)
         Scene(const String& name, const SceneContext& context, bool addStartupEntities = true);
         ~Scene();
         SURGE_ASSET_TYPE(AssetType::SCENE);
@@ -38,54 +37,54 @@ namespace Surge
 
         const String& GetName() { return mName; }
         const SceneContext& GetContext() const { return mContext; } // The engine systems this scene drives
+        entt::registry& GetRegistry() { return mRegistry; }
+        const entt::registry& GetRegistry() const { return mRegistry; }
+
+        // ---- Frame update ---------------------------------------------------------------------------------------------------
         void OnRuntimeStart();
-        void Update(); // Runtime Update
-        // EditorView Update, editorDraw runs after the scene was submitted and before the frame ends (editor-only debug geometry)
-        void Update(EditorCamera& camera, const std::function<void(Scene&)>& editorDraw = nullptr);
         void OnRuntimeEnd();
+        void SetRunning(bool isRunning) { mIsRunning = isRunning; }
+        bool IsRunning() const { return mIsRunning; }
 
+        void SetPaused(bool paused) { mIsPaused = paused; mStepFrames = 0; }
+        bool IsPaused() const { return mIsPaused; }
+        void Step(Uint frames = 1) { mStepFrames = frames; }
+
+        void Update(); // Runtime Update
+        void Update(EditorCamera& camera, const std::function<void(Scene&)>& editorDraw = nullptr);
+        void OnResize(float width, float height);
+
+        // ---- Entities -------------------------------------------------------------------------------------------------------------------
+        void CreateEntity(Entity& outEntity, const String& name = "New Entity");
+        void CreateEntityWithID(Entity& outEntity, const UUID& id, const String& name = "New Entity");
+        void DestroyEntity(Entity entity);
+        void DestroyEntityImmediate(Entity entity);
+
+        Entity FindEntityByUUID(UUID id); // Hash lookup kept up to date on create/destroy, rebuilt on a miss after entities were created
+        Entity GetEntityByName(const String& name);
+        // Gives an entity another UUID, references to the old one are not updated (Editor: building a prefab template)
+        void SetEntityID(Entity entity, UUID id);
+        Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity(); // Camera - CameraTransform(view = glm::inverse(CameraTransform))
+
+        // ---- Hierarchy and transforms ---------------------------------------------------------------------------------------------------
+        // Appends 'entity' as the last child of 'newParent' (null: root level) and marks its transform dirty. Refused (warning) under its own descendant
+        void SetParent(Entity entity, Entity newParent);
+        // World matrix from the local transforms up the parent chain, without touching their caches (valid before UpdateTransforms ran).
+        // Defined in ScenePhysics.cpp
+        glm::mat4 GetWorldMatrix(entt::entity entity) const;
+        glm::vec3 GetWorldPosition(entt::entity entity) const; // Roots read their transform, children walk the parent chain
+
+        // ---- Copies and prefabs (SceneCopy.cpp) -----------------------------------------------------------------------------------------
         void CopyTo(Scene* other);
-        Entity FindEntityByUUID(UUID id); // Hash lookup, rebuilt lazily after entities were created/destroyed
-
-        // Prefabs
         // A copy of the prefab under 'parent' (root level when null), position/rotation (degrees) replace the root's when given. In a running scene
         // the copy's bodies start at the final pose and its scripts start right away: OnCreate + OnEnable ran when this returns
         Entity Instantiate(const Prefab& prefab, Entity parent, const glm::vec3* position = nullptr, const glm::vec3* rotation = nullptr);
         // Copies 'root' and its descendants (from any scene, this one included) under 'parent' with new UUIDs. Entity references inside the tree
         // follow the copy, prefab instance links stay intact. A running scene starts its bodies and scripts like Instantiate
         Entity CopyEntityTree(Entity root, Entity parent);
-        // Gives an entity another UUID, references to the old one are not updated (Editor: building a prefab template)
-        void SetEntityID(Entity entity, UUID id);
-
-        // Entity manipulation
-        void CreateEntity(Entity& outEntity, const String& name = "New Entity");
-        void CreateEntityWithID(Entity& outEntity, const UUID& id, const String& name = "New Entity");
-        void DestroyEntity(Entity entity);
-        void DestroyEntityImmediate(Entity entity);
-        void SetParent(Entity entity, Entity newParent);
         Entity DuplicateEntity(Entity entity); // Children included, appended to the same parent, "Name (1)"
 
-        void OnResize(float width, float height);
-
-        void SetRunning(bool isRunning) { mIsRunning = isRunning; }
-        bool IsRunning() const { return mIsRunning; }
-
-        // A paused scene keeps rendering but skips audio/physics sync/scripts, Step() simulates that many frames while paused (Editor)
-        void SetPaused(bool paused) { mIsPaused = paused; mStepFrames = 0; }
-        bool IsPaused() const { return mIsPaused; }
-        void Step(Uint frames = 1) { mStepFrames = frames; }
-
-        Entity GetEntityByName(const String& name);
-
-        entt::registry& GetRegistry() { return mRegistry; }
-        const entt::registry& GetRegistry() const { return mRegistry; }
-
-        Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity(); // Camera - CameraTransform(view = glm::inverse(CameraTransform))
-
-        // Physics (ScenePhysics.cpp)
-        // World matrix from the local transforms up the parent chain, without touching their caches (valid before UpdateTransforms ran)
-        glm::mat4 GetWorldMatrix(entt::entity entity) const;
-        glm::vec3 GetWorldPosition(entt::entity entity) const; // Roots read their transform, children walk the parent chain
+        // ---- ScenePhysics.cpp -------------------------------------------------------------------------------------------------
         // The entity's active colliders as shape descriptions (outDescs: room for MAX_COLLIDERS_PER_BODY), clearDirty resets their ShapeDirty flags
         Uint BuildColliderDescs(entt::entity entity, ColliderShapeDesc* outDescs, bool clearDirty = false);
         // Running scene: moves the body (and the transform) there now, no interpolation from the old place. False without a body
@@ -97,59 +96,69 @@ namespace Surge
         void BreakJoint(entt::entity entity, size_t index);
 
     private:
-        void CreateEntityEmpty(Entity& outEntity, const String& name); // Without TransformComponent
-
+        // ---- Scene.cpp ------------------------------------------------------------------------------------------------------------------
+        void AddStartupEntities();
+        void ProcessPendingEntityDestructions();
+        void RebuildEntityMap();
         void UpdateTransforms();
         float UpdateSimulation(); // Audio, physics sync and scripts, honors the pause/step state. Returns the time it advanced (particles)
+        void OnEntityIDCreated(entt::registry& registry, entt::entity entity);
+        void OnEntityIDDestroyed(entt::registry& registry, entt::entity entity);
+
+        // ---- SceneScripts.cpp -------------------------------------------------------------------------------------------------
+        void LoadScriptAssets(); // Reloads every script and canvas script asset (runtime start)
         void UpdateScripts();
         void FixedUpdateScripts(float fixedDeltaTime); // Physics fixed step callback while running
-        void DispatchPhysicsEvents();                  // OnCollision*/OnTrigger*, OnControllerHit, OnJointBreak
-        void UpdatePhysics();                          // Bodies/characters -> transforms (before the scripts)
-        void PushPhysicsChanges();                     // Transforms and edited components -> bodies (after the scripts)
-        // Audio (SceneAudio.cpp)
-        void UpdateAudio();  // Listener + every AudioSourceComponent's sound (after the scripts)
-        void ReleaseAudio(); // Every source's sound (runtime end)
-        void UpdateRendering(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, float scaledDeltaTime,
-                             bool cull, const std::function<void(Scene&)>* editorDraw = nullptr);
+        void StartScripts(Entity root);                // Instantiates the tree's new scripts, then OnCreate + OnEnable (running scene)
+        void ReleaseScripts();                         // OnDisable + OnDestroy of every script and canvas (runtime end, before physics/audio go)
+        void OnScriptDestroyed(entt::registry& registry, entt::entity entity);
+        void OnUICanvasDestroyed(entt::registry& registry, entt::entity entity);
+
+        // ---- SceneRendering.cpp ---------------------------------------------------------------------------------------------
+        void UpdateRendering(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw = nullptr);
         // Simulates every ParticleSystemComponent, submits the visible ones (right after Renderer::BeginFrame). frustum = null: no culling
         void UpdateParticles(float deltaTime, const Frustum* frustum, bool submit);
         // Advances + evaluates every AnimatorComponent, the mesh loop submits their poses. frustum = null: no culling
         void UpdateAnimation(float deltaTime, const Frustum* frustum);
-        void ProcessPendingEntityDestructions();
 
-        Entity CopyTree(Entity sourceRoot, Entity parent, const Prefab* prefab); // prefab: sourceRoot is its template root, the copy becomes an instance
-        void FlushDeferredBodies();
+        // ---- SceneAudio.cpp -----------------------------------------------------------------------------------------------------
+        void UpdateAudio();  // Listener + every AudioSourceComponent's sound (after the scripts)
+        void ReleaseAudio(); // Every source's sound (runtime end)
+        void OnAudioSourceDestroyed(entt::registry& registry, entt::entity entity);
 
-        // Physics (ScenePhysics.cpp)
+        // ---- SceneCopy.cpp -----------------------------------------------------------------------------------------------------
+        Entity CopyTree(Entity sourceRoot, Entity parent, const Prefab* prefab); // prefab: sourceRoot is its template scenes root
+
+        // ---- ScenePhysics.cpp -------------------------------------------------------------------------------------------------
         void StartPhysics(); // Bodies, characters and joints of every component, hooks, step callbacks
         void StopPhysics();  // Releases all of them (idempotent)
         void PhysicsPreStep(float fixedDeltaTime);  // Kinematic targets, characters, interpolation snapshot
         void PhysicsPostStep(float fixedDeltaTime); // Overloaded joints break
-        bool CreateBody(entt::entity entity);
+        void UpdatePhysics();         // Bodies/characters -> transforms (before the scripts)
+        void PushPhysicsChanges();    // Transforms and edited components -> bodies (after the scripts)
+        void DispatchPhysicsEvents(); // OnCollision*/OnTrigger*, OnControllerHit, OnJointBreak
+        void SetTransformFromWorld(entt::entity entity, const glm::vec3& worldPosition, const glm::quat* worldRotation);
+        // Bodies
+        bool CreateBody(entt::entity entity, bool createJoints = true); // false: the caller creates the batch's joints in one pass
         void DestroyBody(entt::entity entity); // Its joints too (recreated with the body)
-        void RebuildShape(entt::entity entity);
         void RecreateBody(entt::entity entity);
+        void RebuildShape(entt::entity entity);
         void QueueShapeRebuild(entt::entity entity);
+        void FlushDeferredBodies();
+        // Characters and joints
         bool CreateCharacter(entt::entity entity);
         bool CreateJoint(entt::entity owner, JointEntry& joint);
         void CreateJoints(entt::entity entity); // Its own + others' joints waiting for its body
+        void CreateJointsOfBatch(const Vector<entt::entity>& created); // CreateJoints of many bodies in one pass
         void DestroyJointsOfBody(Uint bodyID);
-        void SetTransformFromWorld(entt::entity entity, const glm::vec3& worldPosition, const glm::quat* worldRotation);
-        void StartScripts(Entity root); // Instantiates the tree's new scripts, then OnCreate + OnEnable (running scene)
-        void RebuildEntityMap();
-
-    private:
-        void AddStartupEntities();
-        void OnEntityIDChanged(entt::registry& registry, entt::entity entity);
+        // Registry hooks (connected by StartPhysics)
         void OnColliderAdded(entt::registry& registry, entt::entity entity);
         void OnColliderRemoved(entt::registry& registry, entt::entity entity);
         void OnRigidbodyDestroyed(entt::registry& registry, entt::entity entity);
         void OnCharacterAdded(entt::registry& registry, entt::entity entity);
         void OnCharacterDestroyed(entt::registry& registry, entt::entity entity);
         void OnJointComponentDestroyed(entt::registry& registry, entt::entity entity);
-        void OnScriptDestroyed(entt::registry& registry, entt::entity entity);
-        void OnUICanvasDestroyed(entt::registry& registry, entt::entity entity);
-        void OnAudioSourceDestroyed(entt::registry& registry, entt::entity entity);
+        void OnScriptAddedToBody(entt::registry& registry, entt::entity entity); // Turns on its body's contact reporting
 
     private:
         String mName;
@@ -158,17 +167,19 @@ namespace Surge
         bool mIsPaused = false;
         Uint mStepFrames = 0;
         entt::registry mRegistry;
-        Vector<entt::entity> mEntitiesToDestroy;
+
+        // Entities
+        Vector<entt::entity> mDestroyScratch; // ProcessPendingEntityDestructions() snapshot of the tagged entities, reused every frame
+        std::unordered_map<UUID, entt::entity> mEntityMap; // FindEntityByUUID: kept by the IDComponent hooks, hits are checked against the IDComponent
+        bool mEntityMapDirty = true; // An entity was created since the last rebuild (its ID may have been rewritten in place): a miss rebuilds
+
+        // Scripts (SceneScripts.cpp)
         Vector<entt::entity> mScriptEntities;      // UpdateScripts() scratch, reused every frame
         Vector<entt::entity> mFixedScriptEntities; // FixedUpdateScripts() scratch
         Vector<std::pair<entt::entity, Uint>> mCreatedScripts; // (entity, script index) instantiated this frame
 
-        std::unordered_map<UUID, entt::entity> mEntityMap; // FindEntityByUUID, valid while !mEntityMapDirty (hits are checked against the IDComponent)
-        bool mEntityMapDirty = true;
-
-        // (Rid) While a tree is copied aka Prefab instantiated: Physibodies are created once its transforms are final
-        bool mDeferBodies = false;
-        Vector<entt::entity> mDeferredBodies;
+        // Rendering (SceneRendering.cpp)
+        Uint mRenderFrame = 0; // UpdateRendering calls so far: motion history skips a mesh's velocity after a frame it wasn't drawn
 
         // Physics (ScenePhysics.cpp)
         struct JointBreakEvent
@@ -177,10 +188,14 @@ namespace Surge
             String Name;
             UUID Connected;
         };
+        // (Rid) While a tree is copied aka Prefab instantiated: Physibodies are created once its transforms are final
+        bool mDeferBodies = false;
+        Vector<entt::entity> mDeferredBodies;
         bool mPhysicsRunning = false;
         Uint mSeenShapeDirtyCount = 0;               // Physics::GetShapeDirtyCount() at the last collider walk
         Vector<entt::entity> mShapeRebuilds;         // Bodies whose shape changes in the next push pass
         Vector<entt::entity> mPhysicsScratch;        // StartPhysics() snapshot
+        Vector<uint64_t> mJointBatchIDs;             // CreateJointsOfBatch() scratch: the batch's UUIDs, sorted
         Vector<JointBreakEvent> mJointBreaks;        // Waiting for the next event dispatch
         Vector<JointBreakEvent> mDispatchedJointBreaks;
     };

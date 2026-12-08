@@ -8,6 +8,9 @@
 
 namespace Surge
 {
+    struct ProbeVolume;
+    struct ProbeSH;
+
     // The authoring side of the asset pipeline (Editor only): the project's sources, the text registry (Assets/AssetRegistry.surge),
     // import settings, cooking and saving. It's the only code that writes into a project's Assets folder. The engine's AssetManager
     // only reads cooked files: this keeps its in-memory registry in sync (Register/SetPath/Unregister) and its cache fresh (Invalidate,
@@ -72,6 +75,8 @@ namespace Surge
         // Script Editor: writes a script's source text as is (line endings included), then re-cooks it. A script that doesn't compile keeps
         // its old cooked file (the ScriptCooker logs the error). @return false if id is not a registered script or the write failed
         bool SaveScriptSource(AssetID id, const String& source);
+        // Writes a LightBaker result to relativePath (.slighting) and cooks it, registering it the first time. UUID::INVALID on failure
+        AssetID SaveLightingData(const String& relativePath, const Vector<ProbeVolume>& volumes, const Vector<ProbeSH>& probes);
 
         // SetPath
         // Its source was renamed/moved. Scripts are re-cooked (their chunk name is their path)

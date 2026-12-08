@@ -622,6 +622,7 @@ namespace Surge
             sliderRow("Metallic", "Metallic", "Multiplied by the packed map's blue channel");
             sliderRow("Roughness", "Roughness", "Multiplied by the packed map's green channel (1 - green with Green is Smoothness)");
             sliderRow("Reflectance", "Reflectance", "Specular strength of non-metals, 0.5 = 4% (most materials)");
+            sliderRow("Occlusion (R)", "OcclusionStrength", "Ambient occlusion from the packed map's red channel (glTF ORM), dims indirect light only. Full PBR only, 0 = off");
             DrawTextureSlot("Packed Map", PACKED_SLOT);
             EndSection();
         }

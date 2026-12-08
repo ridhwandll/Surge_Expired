@@ -258,7 +258,7 @@ namespace Surge::ScriptBinding
                     return c.Runtime.PendingPlay || state == AudioSoundState::PLAYING || state == AudioSoundState::VIRTUAL;
                 }),
                 "IsVirtual", sol::property([](AudioSourceComponent& c) { return Engine().GetState(c.Runtime.Sound) == AudioSoundState::VIRTUAL; }),
-                "Time", sol::property([](AudioSourceComponent& c) { return Engine().GetTime(c.Runtime.Sound); }),
+                "Time", sol::property([](AudioSourceComponent& c) { return Engine().GetCursor(c.Runtime.Sound); }),
                 "Length", sol::property([](AudioSourceComponent& c) { return Engine().GetLength(c.Runtime.Sound); }),
                 "Play", [](AudioSourceComponent& c, sol::optional<float> fade) {
                     if(!c.Active)

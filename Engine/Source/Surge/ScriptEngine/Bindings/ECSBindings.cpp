@@ -12,11 +12,10 @@
 #include "Surge/ScriptEngine/ScriptAsset.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 #include <glm/glm.hpp>
+
 // TODO: REMOVE following includes
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Utility/Platform.hpp"
-
-
 
 namespace Surge::ScriptBinding
 {
@@ -106,11 +105,24 @@ namespace Surge::ScriptBinding
             }
             return result;
         };
-        entityType["SetParent"] = [](Entity& child, Entity& parent) {
-            if(child && parent)
-                child.GetScene()->SetParent(child, parent);
-            else
-                Log<Severity::Warn>("ECSBindings: Cannot set parent. Invalid child or parent entity.");
+        // nil moves the entity to the root level. A destroyed parent or one from another scene is refused, not taken as nil
+        entityType["SetParent"] = [](Entity& child, sol::optional<Entity> parent) {
+            if(!child)
+            {
+                Log<Severity::Warn>("[Lua] Entity:SetParent: the entity is not valid (destroyed?)");
+                return;
+            }
+            if(!parent)
+            {
+                child.GetScene()->SetParent(child, Entity {});
+                return;
+            }
+            if(!*parent || parent->GetScene() != child.GetScene())
+            {
+                Log<Severity::Warn>("[Lua] Entity:SetParent: the parent is not valid (destroyed or from another scene)");
+                return;
+            }
+            child.GetScene()->SetParent(child, *parent);
         };
 
         //BindComponentToEntity<IDComponent>(entityType, "IDC");
@@ -155,7 +167,8 @@ namespace Surge::ScriptBinding
 
         lua.new_enum("LightType",
                      "DIRECTIONAL", LightType::DIRECTIONAL,
-                     "POINT", LightType::POINT
+                     "POINT", LightType::POINT,
+                     "SPOT", LightType::SPOT
         );
 
         lua.new_enum("RenderProfile",
@@ -182,6 +195,22 @@ namespace Surge::ScriptBinding
                      "MEDIUM", BloomQuality::MEDIUM,
                      "HIGH", BloomQuality::HIGH,
                      "ULTRA", BloomQuality::ULTRA
+        );
+
+        lua.new_enum("ShadingModel",
+                     "MOBILE", ShadingModel::MOBILE,
+                     "FULL_PBR", ShadingModel::FULL_PBR
+        );
+
+        lua.new_enum("AntiAliasingMode",
+                     "OFF", AntiAliasingMode::OFF,
+                     "TAA", AntiAliasingMode::TAA
+        );
+
+        lua.new_enum("Tonemapper",
+                     "ACES", Tonemapper::ACES,
+                     "PBR_NEUTRAL", Tonemapper::PBR_NEUTRAL,
+                     "AGX", Tonemapper::AGX
         );
 
         lua.new_enum("TextAlignment",
@@ -259,6 +288,8 @@ namespace Surge::ScriptBinding
                                               [](CameraComponent& c) { return c.Camera.GetPerspectiveVerticalFOV(); },
                                               [](CameraComponent& c, float degrees) { c.Camera.SetPerspectiveVerticalFOV(glm::clamp(degrees, 1.0f, 170.0f)); }
                                           ),
+                                          // (Rid) A camera cut: TAA forgets its history, else the old view smears into the new one for a few frames
+                                          "Cut", [](CameraComponent&) { if(Renderer* renderer = Core::GetRenderer()) renderer->ResetTemporalHistory(); },
                                           STRICT_READ(CameraComponent));
 
         // Material Asset
@@ -367,6 +398,10 @@ namespace Surge::ScriptBinding
                                          "Falloff", BIND_PROP(LightComponent, Falloff),
                                          "Type", BIND_PROP(LightComponent, Type),
                                          "FollowSun", BIND_PROP(LightComponent, FollowSun),
+                                         "InnerAngle", BIND_PROP(LightComponent, InnerAngle),
+                                         "OuterAngle", BIND_PROP(LightComponent, OuterAngle),
+                                         "CastShadows", BIND_PROP(LightComponent, CastShadows),
+                                         "ShadowBias", BIND_PROP(LightComponent, ShadowBias),
                                          STRICT_READ(LightComponent));
 
         lua.new_usertype<EnvironmentComponent>("EnvironmentComponent", sol::no_constructor,
@@ -443,6 +478,8 @@ namespace Surge::ScriptBinding
                                               "VignetteIntensity", BIND_PROP(PostProcessSettings, VignetteIntensity),
                                               "VignetteSoftness", BIND_PROP(PostProcessSettings, VignetteSoftness),
                                               "Grain", BIND_PROP(PostProcessSettings, Grain),
+                                              "Tonemapper", BIND_PROP(PostProcessSettings, Tonemap),
+                                              "Exposure", BIND_PROP(PostProcessSettings, Exposure),
                                               "ShowAOOnly", BIND_PROP(PostProcessSettings, ShowAOOnly),
                                               STRICT_READ(PostProcessSettings));
 
@@ -453,9 +490,41 @@ namespace Surge::ScriptBinding
                                              "TimeSliced", BIND_PROP(ReflectionSettings, TimeSliced),
                                              STRICT_READ(ReflectionSettings));
 
+        lua.new_usertype<AntiAliasingSettings>("AntiAliasingSettings", sol::no_constructor,
+                                               "Mode", BIND_PROP(AntiAliasingSettings, Mode),
+                                               "Sharpness", BIND_PROP(AntiAliasingSettings, Sharpness),
+                                               "HistoryFeedback", BIND_PROP(AntiAliasingSettings, HistoryFeedback),
+                                               "TextureLodBias", BIND_PROP(AntiAliasingSettings, TextureLodBias),
+                                               STRICT_READ(AntiAliasingSettings));
+
+        lua.new_usertype<LocalShadowSettings>("LocalShadowSettings", sol::no_constructor,
+                                              "MaxShadowedLights", BIND_PROP(LocalShadowSettings, MaxShadowedLights),
+                                              "AtlasResolution", BIND_PROP(LocalShadowSettings, AtlasResolution),
+                                              "UpdatesPerFrame", BIND_PROP(LocalShadowSettings, UpdatesPerFrame),
+                                              "FilterSize", BIND_PROP(LocalShadowSettings, FilterSize),
+                                              "NormalBias", BIND_PROP(LocalShadowSettings, NormalBias),
+                                              "DepthBiasConstant", BIND_PROP(LocalShadowSettings, DepthBiasConstant),
+                                              "DepthBiasSlope", BIND_PROP(LocalShadowSettings, DepthBiasSlope),
+                                              STRICT_READ(LocalShadowSettings));
+
+        lua.new_usertype<OcclusionSettings>("OcclusionSettings", sol::no_constructor,
+                                            "Enable", BIND_PROP(OcclusionSettings, Enable),
+                                            "BufferWidth", BIND_PROP(OcclusionSettings, BufferWidth),
+                                            "MaxOccluders", BIND_PROP(OcclusionSettings, MaxOccluders),
+                                            "ShowBuffer", BIND_PROP(OcclusionSettings, ShowBuffer),
+                                            STRICT_READ(OcclusionSettings));
+
+        lua.new_usertype<ProbeSettings>("ProbeSettings", sol::no_constructor,
+                                        "Enable", BIND_PROP(ProbeSettings, Enable),
+                                        "Intensity", BIND_PROP(ProbeSettings, Intensity),
+                                        "SpecularOcclusion", BIND_PROP(ProbeSettings, SpecularOcclusion),
+                                        STRICT_READ(ProbeSettings));
+
         lua.new_usertype<RenderSettings>("RenderSettings", sol::no_constructor,
                                          "RenderScale", BIND_PROP(RenderSettings, RenderScale),
                                          "MaxLights", sol::property([](RenderSettings& s) { return s.Lighting.MaxLights; }, [](RenderSettings& s, Uint v) { s.Lighting.MaxLights = v; }),
+                                         "Shading", sol::property([](RenderSettings& s) { return s.Lighting.Shading; }, [](RenderSettings& s, ShadingModel v) { s.Lighting.Shading = v; }),
+                                         "ClusterDistance", sol::property([](RenderSettings& s) { return s.Lighting.ClusterDistance; }, [](RenderSettings& s, float v) { s.Lighting.ClusterDistance = v; }),
                                          "MaxParticles", sol::property([](RenderSettings& s) { return s.Particles.MaxParticles; }, [](RenderSettings& s, Uint v) { s.Particles.MaxParticles = v; }),
                                          "EmissionQuality", sol::property([](RenderSettings& s) { return s.Particles.EmissionQuality; }, [](RenderSettings& s, float v) { s.Particles.EmissionQuality = v; }),
                                          "MaxSkinMatrices", sol::property([](RenderSettings& s) { return s.Animation.MaxSkinMatrices; }, [](RenderSettings& s, Uint v) { s.Animation.MaxSkinMatrices = v; }),
@@ -464,6 +533,10 @@ namespace Surge::ScriptBinding
                                          "Bloom", sol::readonly_property([](RenderSettings& s) -> BloomSettings* { return &s.Bloom; }),
                                          "PostProcess", sol::readonly_property([](RenderSettings& s) -> PostProcessSettings* { return &s.PostProcess; }),
                                          "Reflections", sol::readonly_property([](RenderSettings& s) -> ReflectionSettings* { return &s.Reflections; }),
+                                         "AntiAliasing", sol::readonly_property([](RenderSettings& s) -> AntiAliasingSettings* { return &s.AntiAliasing; }),
+                                         "LocalShadows", sol::readonly_property([](RenderSettings& s) -> LocalShadowSettings* { return &s.LocalShadows; }),
+                                         "Occlusion", sol::readonly_property([](RenderSettings& s) -> OcclusionSettings* { return &s.Occlusion; }),
+                                         "Probes", sol::readonly_property([](RenderSettings& s) -> ProbeSettings* { return &s.Probes; }),
                                          STRICT_READ(RenderSettings));
 
         lua.new_usertype<RendererSettingsComponent>("RendererSettingsComponent", sol::no_constructor,
