@@ -12,12 +12,14 @@
 #include "Surge/Graphics/Animation/AnimatorRuntime.hpp"
 
 #include "Surge/Physics/RigidbodyID.hpp"
+#include "Surge/Physics/PhysicsRuntime.hpp"
+#include "Surge/Audio/AudioRuntime.hpp"
+#include "Surge/Audio/AudioSettings.hpp"
 #include "Surge/Asset/Asset.hpp"
 #include "SurgeReflect/SurgeReflect.hpp"
 
 #include <glm/glm.hpp>
 #include <glm/gtx/quaternion.hpp>
-#include <Surge/Audio/AudioID.hpp>
 
 namespace Surge
 {
@@ -192,7 +194,6 @@ namespace Surge
     struct RigidbodyComponent
     {
         bool Active = true;
-        RigidBodyID RuntimeBodyID; // Jolt's internal handle under the hood
         RigidbodyType Type = RigidbodyType::DYNAMIC;
         int Layer = 0; // PhysicsSettings layer, the collision matrix decides what it hits
         float Mass = 1.0f;
@@ -211,18 +212,46 @@ namespace Surge
         float Friction = 0.2f;
         float Bounciness = 0.0f;
 
-        //NotSerialized (For interpolation in runtime)
-        glm::vec3 PreviousPosition = { 0.0f, 0.0f, 0.0f };
-        glm::vec3 PreviousRotation = { 0.0f, 0.0f, 0.0f };
+        float GravityScale = 1.0f; // Multiplied with UseGravity
+        bool FreezePositionX = false;
+        bool FreezePositionY = false;
+        bool FreezePositionZ = false;
+        bool AllowSleeping = true;
+        float MaxLinearVelocity = 500.0f;       // m/s
+        float MaxAngularVelocity = 47.1238898f; // rad/s, Jolt's default (0.25 * PI * 60)
+
+        // Runtime, not saved (ResetRuntime: a copy gets its own body)
+        RigidBodyID RuntimeBodyID = INVALID_RIGIDBODY_ID;
+        glm::vec3 PreviousPosition = glm::vec3(0.0f); // World pose before the last fixed step, interpolation blends from it
+        glm::quat PreviousRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        glm::vec3 SyncedPosition = glm::vec3(0.0f); // The transform's (local) values the body was last synced with: a difference means
+        glm::vec3 SyncedRotation = glm::vec3(0.0f); // scripts or the Editor moved the entity (the push pass sends it to the body)
+        glm::vec3 SyncedScale = glm::vec3(1.0f);
+        glm::vec3 KinematicTargetPosition = glm::vec3(0.0f); // World pose a kinematic body moves to with MoveKinematic, one step at a time
+        glm::quat KinematicTargetRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        bool HasKinematicTarget = false;
+        bool NeedsRecreate = false; // Turned from static to moving: Jolt can't convert a static body, the push pass rebuilds it
+
+        void ResetRuntime()
+        {
+            RuntimeBodyID = INVALID_RIGIDBODY_ID;
+            HasKinematicTarget = false;
+            NeedsRecreate = false;
+        }
 
         SURGE_REFLECTION_ENABLE;
     };
 
+    // Collider sizes are scaled by the entity's world scale. Every collider of an entity forms one body (two or more: a compound shape).
+    // ShapeDirty (runtime): set by a live edit with Physics::MarkShapesDirty, the push pass rebuilds the body's shape
     struct BoxColliderComponent
     {
         bool Active = true;
         bool ShowCollider = true;
         glm::vec3 HalfExtents = { 0.5f, 0.5f, 0.5f }; // A 1x1x1 meter cube
+        glm::vec3 Offset = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 Rotation = { 0.0f, 0.0f, 0.0f }; // Degrees
+        bool ShapeDirty = false;
         SURGE_REFLECTION_ENABLE;
     };
 
@@ -231,6 +260,8 @@ namespace Surge
         bool Active = true;
         bool ShowCollider = true;
         float Radius = 0.5f;
+        glm::vec3 Offset = { 0.0f, 0.0f, 0.0f };
+        bool ShapeDirty = false;
         SURGE_REFLECTION_ENABLE;
     };
 
@@ -238,8 +269,11 @@ namespace Surge
     {
         bool Active = true;
         bool ShowCollider = true;
-        float Height = 1.0f;
+        float Height = 1.0f; // Total, caps included
         float Radius = 0.25f;
+        glm::vec3 Offset = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 Rotation = { 0.0f, 0.0f, 0.0f }; // Degrees, the capsule stands along Y
+        bool ShapeDirty = false;
         SURGE_REFLECTION_ENABLE;
     };
 
@@ -249,6 +283,9 @@ namespace Surge
         bool ShowCollider = true;
         float Height = 1.0f;
         float Radius = 0.5f;
+        glm::vec3 Offset = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 Rotation = { 0.0f, 0.0f, 0.0f }; // Degrees, the cylinder stands along Y
+        bool ShapeDirty = false;
         SURGE_REFLECTION_ENABLE;
     };
 
@@ -261,7 +298,8 @@ namespace Surge
 
         // Internal usage, not serialized
         bool ShowCollider = false;
-        bool IsDirty = true;
+        bool IsDirty = true; // Editor gizmo cache
+        bool ShapeDirty = false;
 
         SURGE_REFLECTION_ENABLE;
     };
@@ -274,6 +312,84 @@ namespace Surge
 
         // Internal usage, not serialized
         bool ShowCollider = false;
+        bool ShapeDirty = false;
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // A capsule moved by Jolt's CharacterVirtual: walks slopes and stairs, sticks to the ground, rides moving platforms and pushes bodies.
+    // Scripts drive it with Move/Jump (CharacterControllerC). Can't share an entity with a RigidbodyComponent
+    struct CharacterControllerComponent
+    {
+        bool Active = true;
+        float Radius = 0.3f;
+        float Height = 1.8f;                     // Total, caps included
+        glm::vec3 Center = { 0.0f, 0.9f, 0.0f }; // Capsule center from the entity origin: the default puts the origin at the feet
+        int Layer = 0;
+        float MaxSlopeAngle = 45.0f;             // Degrees, steeper ground is STEEP: the character slides down
+        float StepHeight = 0.3f;                 // Stairs up to this height are walked up
+        float StickToGround = 0.5f;              // Snaps down this far when walking off a slope or a step
+        float SkinWidth = 0.02f;                 // Distance kept from geometry (Jolt's character padding)
+        float Mass = 70.0f;                      // kg, pushes down on what it stands on
+        float PushStrength = 100.0f;             // Max force (N) it pushes dynamic bodies with
+        float GravityScale = 1.0f;
+        bool Interpolate = true;
+        bool InnerBody = true;                   // A kinematic body follows it: raycasts, triggers and other characters see it
+
+        // Runtime, not saved
+        bool ShowCollider = true;
+        CharacterRuntime Runtime; // A copy starts empty
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    enum class JointType : uint8_t { FIXED, HINGE, DISTANCE, POINT, SLIDER, COUNT };
+    enum class JointMotorMode : uint8_t { OFF, VELOCITY, POSITION, COUNT };
+
+    // One constraint between the owning entity's body and ConnectedEntity's (0 = the world). Anchor/Axis are in the owning entity's local space,
+    // turned into world space from both bodies' poses when the joint is created: place the parts, the joint holds them there
+    struct JointEntry
+    {
+        String Name = "Joint";
+        JointType Type = JointType::HINGE;
+        UUID ConnectedEntity = UUID(0); // 0: fixed to the world
+        bool Enabled = true;
+        glm::vec3 Anchor = { 0.0f, 0.0f, 0.0f };
+        glm::vec3 ConnectedAnchor = { 0.0f, 0.0f, 0.0f }; // DISTANCE: the other end, in the connected entity's local space (world space without one)
+        glm::vec3 Axis = { 0.0f, 1.0f, 0.0f };            // HINGE: rotation axis, SLIDER: sliding axis
+
+        bool LimitsEnabled = false;
+        float LimitMin = -45.0f; // HINGE: degrees, SLIDER/DISTANCE: meters
+        float LimitMax = 45.0f;
+        float SpringFrequency = 0.0f; // Hz, 0 = rigid (DISTANCE/SLIDER limits, motors)
+        float SpringDamping = 0.5f;   // Damping ratio
+
+        JointMotorMode Motor = JointMotorMode::OFF;
+        float MotorTarget = 0.0f;      // VELOCITY: deg/s (HINGE) or m/s (SLIDER), POSITION: degrees or meters
+        float MaxMotorForce = 1000.0f; // N, N*m for a hinge
+
+        float BreakForce = 0.0f;  // N, 0 = never breaks
+        float BreakTorque = 0.0f; // N*m, 0 = never breaks
+        bool CollideConnected = false;
+
+        // Runtime, not saved
+        JointRuntime Runtime; // A copy starts empty
+    };
+
+    struct JointComponent
+    {
+        bool Active = true;
+        Vector<JointEntry> Joints; // Saved by hand (SceneSourceIO "Joints", SceneBinary), like ScriptComponent's list
+
+        int FindJoint(std::string_view name) const
+        {
+            for(size_t i = 0; i < Joints.size(); i++)
+            {
+                if(Joints[i].Name == name)
+                    return static_cast<int>(i);
+            }
+            return -1;
+        }
 
         SURGE_REFLECTION_ENABLE;
     };
@@ -306,12 +422,14 @@ namespace Surge
         SURGE_REFLECTION_ENABLE;
     };
 
+    // The ears of the scene: the first active one (its world position + orientation) is the listener, the primary camera otherwise
     struct AudioListenerComponent
     {
         bool Active = true;
         SURGE_REFLECTION_ENABLE;
     };
 
+    // Plays an Audio clip, driven by Scene::UpdateAudio (ECS/SceneAudio.cpp) in running scenes
     struct AudioSourceComponent
     {
         bool Active = true;
@@ -322,15 +440,16 @@ namespace Surge
         bool Loop = false;
         bool PlayOnAwake = false;
         bool IsSpatialized = false;
-        bool IsStreaming = false;
+        bool IsStreaming = false; // Decodes while playing (music, long ambience): no decoded copy of the clip in memory
         float MinDistance = 1.0f;
         float MaxDistance = 100.0f;
         AttenuationModel Attenuation = AttenuationModel::INVERSE_DISTANCE;
+        int Bus = AudioSettings::SFX; // Mixer bus ID (AudioSettings::Buses), stable across renames
+        int Priority = 128;           // 0-255: at the voice limit, higher priorities keep playing
+        float FadeInSeconds = 0.0f;   // PlayOnAwake / Play() without a fade argument
+        float Pan = 0.0f;             // 2D sources: -1 left, 1 right
 
-        // Runtime State
-        AudioID RuntimeID = nullptr;
-        bool IsInitialized = false;
-        bool IsPlaying = false;
+        AudioSourceRuntime Runtime; // Not saved, a copy starts empty
 
         SURGE_REFLECTION_ENABLE;
     };

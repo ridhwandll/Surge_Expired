@@ -227,6 +227,88 @@ namespace Surge
         }
     }
 
+    static constexpr const char* JOINT_TYPE_NAMES[] = { "FIXED", "HINGE", "DISTANCE", "POINT", "SLIDER" };
+    static constexpr const char* JOINT_MOTOR_NAMES[] = { "OFF", "VELOCITY", "POSITION" };
+    static_assert(std::size(JOINT_TYPE_NAMES) == static_cast<size_t>(JointType::COUNT) && std::size(JOINT_MOTOR_NAMES) == static_cast<size_t>(JointMotorMode::COUNT));
+
+    template <typename E, size_t N>
+    static E EnumFromName(const nlohmann::json& in, const char* key, const char* const (&names)[N], E fallback)
+    {
+        if(!in.contains(key) || !in[key].is_string())
+            return fallback;
+        const String& name = in[key].get_ref<const String&>();
+        for(size_t i = 0; i < N; i++)
+        {
+            if(name == names[i])
+                return static_cast<E>(i);
+        }
+        Log<Severity::Warn>("[SceneSourceIO] Unknown {} '{}', using the default", key, name);
+        return fallback;
+    }
+
+    // "Joints": [ { "Name", "Type", "ConnectedEntity", ... }, ... ]. A missing key keeps the default (fields added later load into older scenes)
+    static void SerializeJointList(nlohmann::json& out, const JointComponent& component)
+    {
+        nlohmann::json& joints = out["Joints"];
+        joints = nlohmann::json::array();
+        for(const JointEntry& joint : component.Joints)
+        {
+            nlohmann::json item;
+            item["Name"] = joint.Name;
+            item["Type"] = JOINT_TYPE_NAMES[static_cast<size_t>(joint.Type)];
+            item["ConnectedEntity"] = joint.ConnectedEntity.Get();
+            item["Enabled"] = joint.Enabled;
+            item["Anchor"] = joint.Anchor;
+            item["ConnectedAnchor"] = joint.ConnectedAnchor;
+            item["Axis"] = joint.Axis;
+            item["LimitsEnabled"] = joint.LimitsEnabled;
+            item["LimitMin"] = joint.LimitMin;
+            item["LimitMax"] = joint.LimitMax;
+            item["SpringFrequency"] = joint.SpringFrequency;
+            item["SpringDamping"] = joint.SpringDamping;
+            item["Motor"] = JOINT_MOTOR_NAMES[static_cast<size_t>(joint.Motor)];
+            item["MotorTarget"] = joint.MotorTarget;
+            item["MaxMotorForce"] = joint.MaxMotorForce;
+            item["BreakForce"] = joint.BreakForce;
+            item["BreakTorque"] = joint.BreakTorque;
+            item["CollideConnected"] = joint.CollideConnected;
+            joints.push_back(std::move(item));
+        }
+    }
+
+    static void DeserializeJointList(const nlohmann::json& in, JointComponent& component)
+    {
+        component.Joints.clear();
+        if(!in.contains("Joints") || !in["Joints"].is_array())
+            return;
+
+        const JointEntry defaults;
+        for(const nlohmann::json& item : in["Joints"])
+        {
+            if(!item.is_object())
+                continue;
+            JointEntry& joint = component.Joints.emplace_back();
+            joint.Name = item.value("Name", defaults.Name);
+            joint.Type = EnumFromName(item, "Type", JOINT_TYPE_NAMES, defaults.Type);
+            joint.ConnectedEntity = UUID(item.value("ConnectedEntity", 0ULL));
+            joint.Enabled = item.value("Enabled", defaults.Enabled);
+            joint.Anchor = item.value("Anchor", defaults.Anchor);
+            joint.ConnectedAnchor = item.value("ConnectedAnchor", defaults.ConnectedAnchor);
+            joint.Axis = item.value("Axis", defaults.Axis);
+            joint.LimitsEnabled = item.value("LimitsEnabled", defaults.LimitsEnabled);
+            joint.LimitMin = item.value("LimitMin", defaults.LimitMin);
+            joint.LimitMax = item.value("LimitMax", defaults.LimitMax);
+            joint.SpringFrequency = item.value("SpringFrequency", defaults.SpringFrequency);
+            joint.SpringDamping = item.value("SpringDamping", defaults.SpringDamping);
+            joint.Motor = EnumFromName(item, "Motor", JOINT_MOTOR_NAMES, defaults.Motor);
+            joint.MotorTarget = item.value("MotorTarget", defaults.MotorTarget);
+            joint.MaxMotorForce = item.value("MaxMotorForce", defaults.MaxMotorForce);
+            joint.BreakForce = item.value("BreakForce", defaults.BreakForce);
+            joint.BreakTorque = item.value("BreakTorque", defaults.BreakTorque);
+            joint.CollideConnected = item.value("CollideConnected", defaults.CollideConnected);
+        }
+    }
+
     // Prefab instance root: "ContentHash" and "Overrides": [ { "Source", "Path" }, ... ] next to the reflected "Prefab" ID
     static void SerializePrefabLink(nlohmann::json& out, const PrefabInstanceComponent& component)
     {
@@ -348,6 +430,8 @@ namespace Surge
                 SerializeScriptFields(out, comp.Fields);
             else if constexpr(std::is_same_v<XComponent, PrefabInstanceComponent>)
                 SerializePrefabLink(out, comp);
+            else if constexpr(std::is_same_v<XComponent, JointComponent>)
+                SerializeJointList(out, comp);
         }
     }
 
@@ -412,6 +496,8 @@ namespace Surge
             DeserializeScriptFields(inJson, comp.Fields);
         else if constexpr(std::is_same_v<XComponent, PrefabInstanceComponent>)
             DeserializePrefabLink(inJson, comp);
+        else if constexpr(std::is_same_v<XComponent, JointComponent>)
+            DeserializeJointList(inJson, comp);
 
         for(const auto& [name, var] : clazz->GetVariables())
         {
@@ -420,7 +506,8 @@ namespace Surge
 
             if(!inJson.contains(name))
             {
-                Log<Severity::Warn>("DeserializeComponent: Missing field '{}', skipping", name);
+                // Fields added after the scene was saved keep their defaults (the next save writes them)
+                Log<Severity::Trace>("DeserializeComponent: Missing field '{}', using its default", name);
                 continue;
             }
 

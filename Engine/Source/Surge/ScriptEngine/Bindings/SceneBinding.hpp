@@ -3,5 +3,5 @@
 
 namespace Surge::ScriptBinding
 {
-    void BindScene(void* luaState); // Time.*, Scene.*, Physics.Raycast
+    void BindScene(void* luaState); // Time.*, Scene.*
 }

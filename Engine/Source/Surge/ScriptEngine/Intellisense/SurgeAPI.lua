@@ -20,11 +20,13 @@
 --   function OnUpdate(entity, deltaTime) end         -- every frame
 --   function OnLateUpdate(entity, deltaTime) end     -- every frame, after every OnUpdate (cameras, follow logic)
 --   function OnDestroy(entity) end                   -- entity destroyed, scene unloaded or Play stopped
---   function OnCollisionEnter(entity, other) end     -- physics contact begins / ends
---   function OnCollisionExit(entity, other) end
---   function OnTriggerEnter(entity, other) end       -- same, when one of the bodies is a sensor (IsSensor)
---   function OnTriggerExit(entity, other) end        -- 'other' may be destroyed already: check other:IsValid()
--- Frame order: fixed steps (OnFixedUpdate) -> contact events -> OnUpdate -> new scripts' OnCreate/OnEnable
+--   function OnCollisionEnter(entity, other, hit) end -- physics contact begins / ends (hit: ContactHit)
+--   function OnCollisionExit(entity, other, hit) end
+--   function OnTriggerEnter(entity, other, hit) end   -- same, when one of the bodies is a sensor (IsSensor)
+--   function OnTriggerExit(entity, other, hit) end    -- 'other' may be destroyed already: check other:IsValid()
+--   function OnControllerHit(entity, other, hit) end  -- a Character Controller touched something (runs on both)
+--   function OnJointBreak(entity, jointName, other) end -- one of the entity's joints broke ('other' nil for the world)
+-- Frame order: fixed steps (OnFixedUpdate) -> contact, character and joint events -> OnUpdate -> new scripts' OnCreate/OnEnable
 --              -> UI canvas scripts -> OnLateUpdate.
 -- An entity can have any number of scripts (Script Component), each with its own globals and Properties;
 -- they never leak into other scripts. Toggle one with entity.ScriptC:SetScriptActive("Name", false).
@@ -207,23 +209,219 @@ function Scene.Instantiate(prefabPath, position, rotation, parent) end
 ---@return boolean
 function Scene.Load(scenePath) end
 
---- Result of Physics.Raycast.
+--- Result of Physics.Raycast, RaycastAll and the shape casts.
 ---@class RaycastHit
----@field Entity Entity|nil The entity owning the hit body, nil if it no longer exists
+---@field Entity Entity|nil The entity owning the hit body (a character's inner body reports the character), nil if it no longer exists
 ---@field Point Vec3 World position of the hit
 ---@field Normal Vec3 Surface normal at the hit point
----@field Distance number From the ray origin to Point
+---@field Distance number From the origin to the hit (along the cast for shape casts)
 
+--- Third parameter of OnCollisionEnter/Exit, OnTriggerEnter/Exit and OnControllerHit. One table shared by every call:
+--- read it inside the callback, copy the vectors you keep (Math.Vec3.new(hit.Point.x, hit.Point.y, hit.Point.z)).
+---@class ContactHit
+---@field Point Vec3 World position of the contact
+---@field Normal Vec3 Contact normal pointing toward this entity (away from 'other')
+---@field Speed number Closing speed along the normal (m/s) when the contact began, 0 on exits: impact sounds, damage
+
+--- Sounds without an entity (one-shots, music) and the project's mixer (Audio Mixer panel: buses, ducking, snapshots).
+--- Clips are Assets-relative paths ("Audio/Jump.wav"), resolved through a small cache: calling these every frame costs no allocation.
+--- A sound handle is an integer; a stale one (the sound ended, its slot was reused) is ignored by every function taking it.
+---   Audio.PlayOneShot("Audio/Coin.wav")                                      -- 2D, on the SFX bus
+---   Audio.PlayOneShot("Audio/Hit.wav", entity.TransformC.Position, HitOpts)  -- 3D at a position, reused options table
+---   Audio.PlayMusic("Audio/Theme.ogg", 2)                                    -- crossfades from the current track over 2 s
+---   Audio.SetSnapshot("Underwater", 0.5)                                     -- blend the mixer to a saved snapshot
+---@class Audio
+Audio = {}
+
+--- Options of Audio.PlayOneShot. Keep the table and reuse it: reading it allocates nothing.
+---@class AudioOneShotOptions
+---@field Bus? string Mixer bus name, "SFX" by default
+---@field Volume? number 1 = the clip's own volume
+---@field Pitch? number 1 = normal
+---@field VolumeVariance? number 0..1, each shot picks a volume in Volume * (1 +- VolumeVariance)
+---@field PitchVariance? number 0..1, each shot picks a pitch in Pitch * (1 +- PitchVariance): footsteps that don't repeat
+---@field Priority? integer 0..255, 128 default. At the voice limit the lowest priority (then the quietest) sound gives its voice up
+---@field MinDistance? number 3D: full volume closer than this
+---@field MaxDistance? number 3D: no further attenuation beyond this
+---@field Attenuation? integer AttenuationModel value, INVERSE_DISTANCE default
+---@field Clips? string[] One of these clips at random per shot (the path argument is the fallback)
+
+--- Options of Audio.PlayMusic.
+---@class AudioMusicOptions
+---@field Volume? number
+---@field Loop? boolean true by default
+---@field StartTime? number Seconds into the track
+---@field Bus? string "Music" by default
+
+--- Plays a clip once, fire and forget. With a position it is a 3D sound there, without one a 2D sound.
+--- At most "Instances per Clip" shots of one clip play at once (the oldest is replaced) and a shot of a clip that started less than
+--- "Repeat Guard" ago is dropped (Project Settings > Audio). Finished shots keep their sound for the clip's next shot: no allocation.
+---@param path string Assets-relative audio clip
+---@param position? Vec3|AudioOneShotOptions World position (3D), or the options of a 2D shot
+---@param options? AudioOneShotOptions
+---@return integer|nil handle nil when the shot was dropped or the clip could not be loaded
+function Audio.PlayOneShot(path, position, options) end
+--- Stops a one-shot.
+---@param handle integer
+---@param fadeSeconds? number 0 = at once
+function Audio.Stop(handle, fadeSeconds) end
+--- True while the one-shot plays (false once it ended, was stopped or lost its voice).
+---@param handle integer
+---@return boolean
+function Audio.IsPlaying(handle) end
+--- Changes a one-shot's volume, over fadeSeconds.
+---@param handle integer
+---@param volume number
+---@param fadeSeconds? number
+function Audio.SetVolume(handle, volume, fadeSeconds) end
+--- Loads and decodes a clip now (a loading screen), so its first PlayOneShot doesn't decode on the spot.
+---@param path string
+---@return boolean loaded
+function Audio.Preload(path) end
+
+--- Plays a music track (streamed, on the Music bus), crossfading from the current one. The same track already playing keeps playing.
+--- Music takes no voice and survives Scene.Load.
+---@param path string
+---@param fadeSeconds? number Crossfade, 1 s by default
+---@param options? AudioMusicOptions
+function Audio.PlayMusic(path, fadeSeconds, options) end
+--- Fades the music out.
+---@param fadeSeconds? number 1 s by default
+function Audio.StopMusic(fadeSeconds) end
+--- Path of the track playing (or fading in), nil without one.
+---@return string|nil
+function Audio.GetMusic() end
+
+--- Sets a bus' runtime volume (on top of the mixer's saved volume, not saved): settings menu sliders.
+---   Audio.SetBusVolume("Music", 0.5)
+---@param bus string Bus name: Master, Music, SFX, UI, Voice or one added in the Audio Mixer
+---@param volume number Linear, 1 = the mixer's volume
+---@param fadeSeconds? number
+function Audio.SetBusVolume(bus, volume, fadeSeconds) end
+---@param bus string
+---@return number
+function Audio.GetBusVolume(bus) end
+---@param bus string
+---@param muted boolean
+function Audio.SetBusMuted(bus, muted) end
+---@param bus string
+---@return boolean
+function Audio.IsBusMuted(bus) end
+--- Pauses everything on a bus and the buses under it (sounds resume where they stopped).
+---@param bus string
+---@param paused? boolean true by default
+function Audio.PauseBus(bus, paused) end
+--- True when the bus or a bus above it is paused (by a script, the game pause or the Editor).
+---@param bus string
+---@return boolean
+function Audio.IsBusPaused(bus) end
+--- Game pause: pauses every bus flagged "Game pause" in the mixer (SFX and Voice by default), so the UI and music keep playing.
+---@param paused boolean
+function Audio.SetPaused(paused) end
+---@return boolean
+function Audio.IsPaused() end
+--- Blends the mixer to a snapshot (saved volumes + low-pass per bus): "Underwater", "PauseMenu". "Default" = the mixer's own settings.
+---@param name string
+---@param seconds? number 0.5 s by default
+---@return boolean found false (and a warning) for an unknown name
+function Audio.SetSnapshot(name, seconds) end
+--- Name of the snapshot the mixer is at or blending to.
+---@return string
+function Audio.GetSnapshot() end
+--- Sounds mixing now.
+---@return integer
+function Audio.GetVoiceCount() end
+--- The project's voice limit on this platform.
+---@return integer
+function Audio.GetMaxVoices() end
+
+--- Queries see the bodies of the running scene (Play mode). layerMask: only bodies on these layers (Physics.GetLayerMask), every
+--- layer when omitted or nil. ignore: an entity whose body (or character) is skipped, e.g. the caster itself.
+--- Functions taking 'out' fill that table (cleared first) instead of creating one: reuse it in per-frame queries.
 ---@class Physics
 Physics = {}
---- Closest body along a ray (sensors included). Only bodies of the running scene exist (Play mode).
+--- Closest body along a ray (sensors included).
 ---@param origin Vec3
 ---@param direction Vec3 Does not need to be normalized
 ---@param maxDistance number
----@param layerMask? integer Only bodies on these layers are hit (Physics.GetLayerMask), every layer when omitted
+---@param layerMask? integer
+---@param ignore? Entity
 ---@return RaycastHit|nil
-function Physics.Raycast(origin, direction, maxDistance, layerMask) end
---- Index (0-15) of the layer named in the Physics panel, -1 when no layer has that name.
+function Physics.Raycast(origin, direction, maxDistance, layerMask, ignore) end
+--- Every body along a ray, nearest first, one hit per body.
+---   local hits = Physics.RaycastAll(eye, forward, 50, nil, entity, hitsCache)
+---@param origin Vec3
+---@param direction Vec3
+---@param maxDistance number
+---@param layerMask? integer
+---@param ignore? Entity
+---@param out? table Filled and returned instead of a new table
+---@return RaycastHit[]
+function Physics.RaycastAll(origin, direction, maxDistance, layerMask, ignore, out) end
+--- Sweeps a sphere along a direction: the first body it would touch (thick rays: aim assist, ground probes).
+---@param origin Vec3 Sphere center at the start
+---@param radius number
+---@param direction Vec3
+---@param maxDistance number
+---@param layerMask? integer
+---@param ignore? Entity
+---@return RaycastHit|nil
+function Physics.SphereCast(origin, radius, direction, maxDistance, layerMask, ignore) end
+--- Sweeps a box along a direction.
+---@param origin Vec3 Box center at the start
+---@param halfExtents Vec3
+---@param rotation Vec3 Euler degrees
+---@param direction Vec3
+---@param maxDistance number
+---@param layerMask? integer
+---@param ignore? Entity
+---@return RaycastHit|nil
+function Physics.BoxCast(origin, halfExtents, rotation, direction, maxDistance, layerMask, ignore) end
+--- Sweeps a capsule (standing along Y before rotation) along a direction: will a character fit through there?
+---@param origin Vec3 Capsule center at the start
+---@param radius number
+---@param height number Total height, caps included
+---@param rotation Vec3 Euler degrees
+---@param direction Vec3
+---@param maxDistance number
+---@param layerMask? integer
+---@param ignore? Entity
+---@return RaycastHit|nil
+function Physics.CapsuleCast(origin, radius, height, rotation, direction, maxDistance, layerMask, ignore) end
+--- Every entity whose body overlaps a sphere (explosions, pickups in range).
+---@param center Vec3
+---@param radius number
+---@param layerMask? integer
+---@param ignore? Entity
+---@param out? table Filled and returned instead of a new table
+---@return Entity[]
+function Physics.OverlapSphere(center, radius, layerMask, ignore, out) end
+--- Every entity whose body overlaps a box.
+---@param center Vec3
+---@param halfExtents Vec3
+---@param rotation Vec3 Euler degrees
+---@param layerMask? integer
+---@param ignore? Entity
+---@param out? table
+---@return Entity[]
+function Physics.OverlapBox(center, halfExtents, rotation, layerMask, ignore, out) end
+--- Every entity whose body overlaps a capsule (standing along Y before rotation).
+---@param center Vec3
+---@param radius number
+---@param height number Total height, caps included
+---@param rotation Vec3 Euler degrees
+---@param layerMask? integer
+---@param ignore? Entity
+---@param out? table
+---@return Entity[]
+function Physics.OverlapCapsule(center, radius, height, rotation, layerMask, ignore, out) end
+--- World gravity in m/s^2.
+---@return Vec3
+function Physics.GetGravity() end
+--- Changes the world gravity for this play session (Project Settings' value comes back when Play stops). Sleeping bodies stay asleep until touched.
+---@param gravity Vec3
+function Physics.SetGravity(gravity) end
+--- Index (0-15) of the layer named in Project Settings > Physics, -1 when no layer has that name.
 ---@param name string
 ---@return integer
 function Physics.GetLayer(name) end
@@ -231,7 +429,7 @@ function Physics.GetLayer(name) end
 ---@param layer integer
 ---@return string
 function Physics.GetLayerName(layer) end
---- Raycast mask of the named layers, e.g. Physics.GetLayerMask("Default", "Ground"). Cache it, it does not change at runtime.
+--- Query mask of the named layers, e.g. Physics.GetLayerMask("Default", "Ground"). Cache it, it does not change at runtime.
 ---@param ... string
 ---@return integer
 function Physics.GetLayerMask(...) end
@@ -328,10 +526,19 @@ function Storage.Delete(key) end
 ---@field PhysicsSteps number Fixed steps per frame (averaged: 0.5 at 30 Hz physics in a 60 fps game)
 ---@field PhysicsBodies integer
 ---@field PhysicsActiveBodies integer Awake bodies, the rest sleep and cost nothing
+---@field PhysicsQueries number Raycasts, shape casts and overlaps per frame
+---@field PhysicsCharacters integer Live character controllers
+---@field PhysicsJoints integer Live joints
 ---@field RenderMs number Renderer CPU time per frame (render graph prepare/record, submit), without waiting on the GPU or display
 ---@field RenderMaxMs number
 ---@field AudioSounds integer Live sound instances
 ---@field AudioMemoryMB number Decoded (non streaming) audio clips in memory
+---@field AudioVoices integer Sounds mixing now (music and Editor previews take no voice)
+---@field AudioMaxVoices integer The project's voice limit on this platform (Project Settings > Audio)
+---@field AudioVirtualVoices integer Sounds that lost their voice and keep their time until one frees
+---@field AudioOneShots integer One-shots playing
+---@field AudioStolen integer Voices taken by more important sounds, last second
+---@field AudioDropped integer One-shots refused (no voice for their priority, repeat guard), last second
 ---@field ProcessMemoryMB number Physical memory the game uses (0 when unknown), updated once a second
 ---@field LoadedAssets integer Assets in memory, updated once a second
 ---@field ScriptInstances integer Running entity scripts in the scene, updated once a second
@@ -806,7 +1013,30 @@ Mouse = {
 RigidbodyType = {
     STATIC = 0,   -- Never moves (ground, walls)
     DYNAMIC = 1,  -- Moved by forces, gravity and collisions
-    KINEMATIC = 2 -- Moved by its velocity only, pushes dynamic bodies but is not pushed back
+    KINEMATIC = 2 -- Moved by its velocity or MovePosition/MoveRotation, pushes dynamic bodies but is not pushed back
+}
+
+--- Joint:GetType() values.
+JointType = {
+    FIXED = 0,    -- Welds the two bodies together
+    HINGE = 1,    -- Turns around Axis through Anchor (doors, wheels)
+    DISTANCE = 2, -- Keeps the two anchors between a min and max length (ropes, springs)
+    POINT = 3,    -- Ball and socket at Anchor (ragdoll shoulders, chains)
+    SLIDER = 4    -- Slides along Axis (elevators, pistons)
+}
+
+--- Joint:SetMotor modes.
+JointMotorMode = {
+    OFF = 0,
+    VELOCITY = 1, -- Drives toward a speed (deg/s or m/s)
+    POSITION = 2  -- Drives toward an angle/position (degrees or meters)
+}
+
+--- CharacterControllerComponent:GetGroundState() values.
+CharacterGroundState = {
+    GROUNDED = 0, -- Standing on walkable ground: Jump works
+    STEEP = 1,    -- On ground steeper than MaxSlopeAngle: slides down
+    AIR = 2       -- Not supported
 }
 
 --- LightComponent.Type.
@@ -2639,38 +2869,62 @@ function RendererSettingsComponent:ResetProfile(profile) end
 
 --- A physics body (Jolt). Needs a collider component on the same entity. Only exists while the scene runs (Play mode):
 --- in edit mode the functions do nothing and the getters return zero.
---- The settings are read when the body is created (scene start): changing them later does not affect the running body,
---- except Layer. Apply forces in OnFixedUpdate, impulses and velocity changes anywhere.
+--- Settings apply to the live body when written (a STATIC body turned DYNAMIC/KINEMATIC is recreated at the end of the frame).
+--- Moving the entity's Transform moves the body too (a teleport for dynamic bodies, a kinematic move for kinematic ones).
+--- Apply forces in OnFixedUpdate, impulses and velocity changes anywhere.
 ---@class RigidbodyComponent
----@field Active boolean
+---@field Active boolean Off destroys the body (and its joints), on creates it again
 ---@field Type number RigidbodyType
----@field Layer integer Physics layer (0-15, Physics.GetLayer), takes effect immediately
+---@field Layer integer Physics layer (0-15, Physics.GetLayer)
 ---@field Mass number Kilograms (dynamic bodies)
 ---@field Interpolate boolean Smooths the drawn position between physics steps (players, cameras follow targets)
 ---@field UseGravity boolean
+---@field GravityScale number Multiplies the world gravity for this body (0.5 = floaty, -1 = falls up)
 ---@field IsSensor boolean Detects overlaps (OnTriggerEnter/Exit) without colliding
 ---@field ContinuousCollision boolean Stops fast bodies (bullets) from passing through thin colliders, costs more
----@field FreezeRotationX boolean Locks rotation around X (FreezeRotationX + Z keeps a character upright)
+---@field AllowSleeping boolean Resting bodies stop simulating until touched: keep it on unless the body must react to SetGravity at once
+---@field FreezePositionX boolean Locks movement along X (dynamic bodies): 2D style games lock Z
+---@field FreezePositionY boolean
+---@field FreezePositionZ boolean
+---@field FreezeRotationX boolean Locks rotation around X (FreezeRotationX + Z keeps a body upright)
 ---@field FreezeRotationY boolean
 ---@field FreezeRotationZ boolean
 ---@field LinearDamping number Slows movement over time (air drag)
 ---@field AngularDamping number Slows spinning over time
 ---@field Friction number 0 = ice, 1 = rubber
 ---@field Bounciness number 0 = no bounce, 1 = bounces back at full speed
+---@field MaxLinearVelocity number Speed cap in m/s
+---@field MaxAngularVelocity number Spin cap in radians per second
 local RigidbodyComponent = {}
+--- Whether the live body exists (Play mode, Active, a collider on the entity).
+---@return boolean
+function RigidbodyComponent:HasBody() end
 --- Pushes the body continuously (newtons, mass matters). Call it every step from OnFixedUpdate.
 ---@param force Vec3
 function RigidbodyComponent:AddForce(force) end
+--- Force applied at a world point: also spins the body (wind on a sail, thrusters off center).
+---@param force Vec3
+---@param point Vec3 World position
+function RigidbodyComponent:AddForceAtPosition(force, point) end
 --- Instant kick (velocity change * mass): jumps, explosions, hits. Call it once.
 ---   rb:AddImpulse(Math.Vec3.new(0, 5 * rb.Mass, 0))
 ---@param impulse Vec3
 function RigidbodyComponent:AddImpulse(impulse) end
---- Sets the velocity directly (meters per second, world space): character movement, kinematic bodies.
+--- Instant kick at a world point: also spins the body (a bullet hitting a crate's corner).
+---@param impulse Vec3
+---@param point Vec3 World position
+function RigidbodyComponent:AddImpulseAtPosition(impulse, point) end
+--- Sets the velocity directly (meters per second, world space).
 ---@param vel Vec3
 function RigidbodyComponent:SetLinearVelocity(vel) end
---- Current velocity in meters per second (world space).
+--- Current velocity in meters per second (world space). Pass a Vec3 to fill it instead of allocating one.
+---@param out? Vec3
 ---@return Vec3
-function RigidbodyComponent:GetLinearVelocity() end
+function RigidbodyComponent:GetLinearVelocity(out) end
+--- Velocity of a world point of the body (spin included): what a passenger standing there moves with.
+---@param point Vec3
+---@return Vec3
+function RigidbodyComponent:GetPointVelocity(point) end
 --- Spins the body continuously (world space axis * strength). Call it every step from OnFixedUpdate.
 ---@param torque Vec3
 function RigidbodyComponent:AddTorque(torque) end
@@ -2681,32 +2935,67 @@ function RigidbodyComponent:AddAngularImpulse(impulse) end
 ---@param vel Vec3
 function RigidbodyComponent:SetAngularVelocity(vel) end
 --- Current spin in radians per second around each world axis.
+---@param out? Vec3
 ---@return Vec3
-function RigidbodyComponent:GetAngularVelocity() end
+function RigidbodyComponent:GetAngularVelocity(out) end
+--- Body position after the last physics step (world space), not the interpolated transform.
+---@param out? Vec3
+---@return Vec3
+function RigidbodyComponent:GetPosition(out) end
+--- Body rotation after the last physics step (world space, Euler degrees).
+---@param out? Vec3
+---@return Vec3
+function RigidbodyComponent:GetRotation(out) end
+--- Moves the body and the transform there now (world space), without blending from the old place: respawns, portals.
+--- Velocities are kept, zero them with SetLinearVelocity for a clean respawn. False without a body.
+---@param position Vec3
+---@param rotation? Vec3 Euler degrees, the rotation is kept when omitted
+---@return boolean
+function RigidbodyComponent:Teleport(position, rotation) end
+--- KINEMATIC bodies: reach this world position in the next physics step, pushing dynamic bodies in the way (moving platforms, doors).
+--- Call it from OnFixedUpdate for smooth motion. False on other body types.
+---@param position Vec3
+---@return boolean
+function RigidbodyComponent:MovePosition(position) end
+--- KINEMATIC bodies: reach this world rotation (Euler degrees) in the next physics step.
+---@param rotation Vec3
+---@return boolean
+function RigidbodyComponent:MoveRotation(rotation) end
+--- Puts the body to sleep: it stops simulating until something touches it.
+function RigidbodyComponent:Sleep() end
+--- Wakes a sleeping body.
+function RigidbodyComponent:WakeUp() end
+---@return boolean
+function RigidbodyComponent:IsSleeping() end
 
--- Colliders give a Rigidbody its shape, scaled by the entity's Scale. Like the Rigidbody settings they are read when the
--- body is created: changing a size at runtime does not resize the running body.
+-- Colliders give a Rigidbody its shape, scaled by the entity's Scale. Up to one of each per entity, combined into one body.
+-- Writing a size, Offset, Rotation or Active rebuilds the running body's shape at the end of the frame.
 
---- Box shape centered on the entity.
+--- Box shape.
 ---@class BoxColliderComponent
 ---@field Active boolean
 ---@field ShowCollider boolean Draws the shape in the Editor's Scene view
 ---@field HalfExtents Vec3 Half the box size on each axis (0.5 = a 1 meter cube)
+---@field Offset Vec3 Shape center from the entity origin (local space, scaled)
+---@field Rotation Vec3 Shape rotation in Euler degrees
 local BoxColliderComponent = {}
 
---- Sphere shape centered on the entity (scaled by the largest Scale axis).
+--- Sphere shape (scaled by the largest Scale axis).
 ---@class SphereColliderComponent
 ---@field Active boolean
 ---@field ShowCollider boolean Draws the shape in the Editor's Scene view
 ---@field Radius number
+---@field Offset Vec3 Shape center from the entity origin (local space, scaled)
 local SphereColliderComponent = {}
 
---- Capsule along Y (characters).
+--- Capsule along Y.
 ---@class CapsuleColliderComponent
 ---@field Active boolean
 ---@field ShowCollider boolean Draws the shape in the Editor's Scene view
 ---@field Height number Total height, the rounded ends included
 ---@field Radius number
+---@field Offset Vec3 Shape center from the entity origin (local space, scaled)
+---@field Rotation Vec3 Shape rotation in Euler degrees
 local CapsuleColliderComponent = {}
 
 --- Cylinder along Y.
@@ -2715,6 +3004,8 @@ local CapsuleColliderComponent = {}
 ---@field ShowCollider boolean Draws the shape in the Editor's Scene view
 ---@field Height number Total height
 ---@field Radius number
+---@field Offset Vec3 Shape center from the entity origin (local space, scaled)
+---@field Rotation Vec3 Shape rotation in Euler degrees
 local CylinderColliderComponent = {}
 
 --- Convex hull of the entity's mesh (MeshC): fits props closely, works on dynamic bodies.
@@ -2725,12 +3016,140 @@ local CylinderColliderComponent = {}
 ---@field LocalRotation Vec3 Shape rotation in Euler degrees
 local ConvexColliderComponent = {}
 
---- Exact triangles of the entity's mesh (MeshC): level geometry. Use it on static bodies, prefer simple shapes for moving ones.
+--- Exact triangles of the entity's mesh (MeshC): level geometry. Use it on static or kinematic bodies, prefer simple shapes for moving ones.
 ---@class MeshColliderComponent
 ---@field Active boolean
+---@field ShowCollider boolean Draws the shape in the Editor's Scene view
 ---@field LocalOffset Vec3 Shape offset from the entity
 ---@field LocalRotation Vec3 Shape rotation in Euler degrees
 local MeshColliderComponent = {}
+
+--- A capsule character (Jolt CharacterVirtual): walks slopes up to MaxSlopeAngle, climbs steps, rides moving platforms and pushes
+--- dynamic bodies. Not a Rigidbody (don't put both on one entity) and not rotated by physics: turn the entity yourself.
+--- Drive it every frame with Move (horizontal velocity) and Jump; gravity is applied for you. Exists in Play mode only.
+---   function OnUpdate(entity, dt)
+---       local cc = entity.CharacterControllerC
+---       local x = (Input.IsKeyPressed(Key.D) and 1 or 0) - (Input.IsKeyPressed(Key.A) and 1 or 0)
+---       local z = (Input.IsKeyPressed(Key.S) and 1 or 0) - (Input.IsKeyPressed(Key.W) and 1 or 0)
+---       cc:Move(Math.Vec3.new(x * 5, 0, z * 5))
+---       if Input.WasKeyPressed(Key.Space) then cc:Jump(1.2) end
+---   end
+---@class CharacterControllerComponent
+---@field Active boolean Inactive characters don't move
+---@field Radius number Capsule radius (the shape is rebuilt at the end of the frame, kept when the new one would overlap the world)
+---@field Height number Total capsule height, caps included
+---@field Center Vec3 Capsule center from the entity origin (Height / 2 up = origin at the feet)
+---@field SkinWidth number Distance kept from the world
+---@field Layer integer Physics layer (0-15)
+---@field MaxSlopeAngle number Degrees: steeper ground is STEEP and the character slides down
+---@field Mass number Kilograms, pushes down on what it stands on
+---@field PushStrength number Max force (N) it pushes dynamic bodies with
+---@field StepHeight number Stairs and ledges up to this height are walked up
+---@field StickToGround number Snaps down this far when walking off a step or down a slope
+---@field GravityScale number Multiplies the world gravity for the character
+---@field Interpolate boolean Smooths the drawn position between physics steps
+---@field InnerBody boolean Read only: a body follows the character, so raycasts, triggers and other characters see it
+local CharacterControllerComponent = {}
+--- Whether the live character exists (Play mode).
+---@return boolean
+function CharacterControllerComponent:IsValid() end
+--- Horizontal velocity in m/s (world space, y ignored), kept until the next Move: call it every frame with the input. Move(Vec3.new(0,0,0)) stops.
+---@param velocity Vec3
+function CharacterControllerComponent:Move(velocity) end
+--- Jumps 'height' meters high on the next physics step. Only when GROUNDED: returns false (and does nothing) otherwise.
+---@param height number
+---@return boolean
+function CharacterControllerComponent:Jump(height) end
+---@return boolean
+function CharacterControllerComponent:IsGrounded() end
+---@return number CharacterGroundState
+function CharacterControllerComponent:GetGroundState() end
+--- Normal of the ground under the character (up when in the air).
+---@param out? Vec3
+---@return Vec3
+function CharacterControllerComponent:GetGroundNormal(out) end
+--- The entity the character stands on, nil in the air or on something without an entity.
+---@return Entity|nil
+function CharacterControllerComponent:GetGroundEntity() end
+--- Velocity after the last physics step (m/s, world space).
+---@param out? Vec3
+---@return Vec3
+function CharacterControllerComponent:GetVelocity(out) end
+--- Replaces the whole velocity once on the next step (knockback, launch pads); gravity and Move take over after.
+---@param velocity Vec3
+function CharacterControllerComponent:SetVelocity(velocity) end
+--- Moves the character and the transform there now (world space). False without a live character.
+---@param position Vec3
+---@return boolean
+function CharacterControllerComponent:Teleport(position) end
+--- Resizes the capsule now (crouch/stand). False, and nothing changes, when the new capsule would overlap the world (standing up under a ceiling).
+---   cc:SetShape(0.3, 1.0, Math.Vec3.new(0, 0.5, 0))   -- crouch: center at half the height keeps the feet on the ground
+---@param radius number
+---@param height number
+---@param center? Vec3 New Center, the current one when omitted
+---@return boolean
+function CharacterControllerComponent:SetShape(radius, height, center) end
+
+--- Constraints between this entity's Rigidbody and other bodies (or the world), set up in the Inspector.
+--- Joints are created with the bodies at Play start, from where the parts are placed.
+---@class JointComponent
+---@field Active boolean Read only at runtime
+local JointComponent = {}
+---@return integer
+function JointComponent:GetJointCount() end
+--- A handle to a joint by name or 1-based index, nil when there is none. Cache it in OnCreate.
+---   local door = entity.JointC:GetJoint("Hinge")
+---@param nameOrIndex string|integer
+---@return Joint|nil
+function JointComponent:GetJoint(nameOrIndex) end
+
+--- Handle to one joint of a JointComponent (JointComponent:GetJoint). Units: HINGE in degrees, SLIDER/DISTANCE in meters.
+---@class Joint
+local Joint = {}
+--- Whether the live constraint exists (Play mode, both bodies created, not broken).
+---@return boolean
+function Joint:IsValid() end
+--- Broke from BreakForce/BreakTorque or Break(): gone for this play session.
+---@return boolean
+function Joint:IsBroken() end
+---@return string
+function Joint:GetName() end
+---@return number JointType
+function Joint:GetType() end
+---@return Entity|nil
+function Joint:GetOwner() end
+--- The connected entity, nil when the joint holds the body to the world.
+---@return Entity|nil
+function Joint:GetConnected() end
+---@return boolean
+function Joint:IsEnabled() end
+--- A disabled joint stops holding until enabled again.
+---@param enabled boolean
+function Joint:SetEnabled(enabled) end
+--- HINGE: degrees ([-180, 0] / [0, 180]), SLIDER: meters from where it was created, DISTANCE: min/max length.
+---@param min number
+---@param max number
+function Joint:SetLimits(min, max) end
+function Joint:DisableLimits() end
+--- Softens the limits (and a POSITION motor): frequency in Hz (0 = rigid), damping ratio (0.5 to 1).
+---@param frequency number
+---@param damping number
+function Joint:SetSpring(frequency, damping) end
+--- HINGE/SLIDER motor. VELOCITY: target in deg/s or m/s, POSITION: target angle/position. JointMotorMode.OFF stops driving.
+---   door:SetMotor(JointMotorMode.POSITION, 90)
+---@param mode number JointMotorMode
+---@param target? number
+function Joint:SetMotor(mode, target) end
+---@param target number
+function Joint:SetMotorTarget(target) end
+--- Strength of the motor: N for sliders, N*m for hinges.
+---@param force number
+function Joint:SetMaxMotorForce(force) end
+--- HINGE angle (degrees), SLIDER position or DISTANCE length (meters) right now. 0 for other types.
+---@return number
+function Joint:GetValue() end
+--- Breaks the joint for this play session, OnJointBreak runs next frame.
+function Joint:Break() end
 
 ---@class ScriptComponent
 ---@field Active boolean Turns every script of the entity off (OnDisable) and on (OnEnable)
@@ -2807,30 +3226,54 @@ function UICanvasComponent:ScreenToCanvas(x, y) end
 ---@return Vec2
 function UICanvasComponent:GetCanvasSize() end
 
---- Plays an audio clip. The sound is created when the scene starts (IsInitialized): Play/Stop/Seek before that only log a warning.
+--- Plays an audio clip from the entity. Its fields are read every frame while the scene runs: change Volume, Pitch, Bus, ... directly.
+--- Play/Stop/Seek right after the entity was created (or the clip set) are kept until the sound exists next frame.
+---   local src = entity.AudioSourceC
+---   src:Play(0.5)          -- fade in over 0.5 s
+---   src:FadeTo(0, 2)       -- fade out over 2 s (Volume becomes 0)
 ---@class AudioSourceComponent
----@field Active boolean
----@field Volume number 0 = silent, 1 = the clip's own volume
+---@field Active boolean Inactive sources stop
+---@field Volume number 0 = silent, 1 = the clip's own volume (up to 2)
 ---@field Pitch number Playback speed and pitch, 1 = normal, 2 = an octave up
 ---@field Loop boolean
----@field PlayOnAwake boolean Starts playing when the scene starts
+---@field Pan number 2D sounds: -1 left .. 1 right
+---@field Bus string Mixer bus name ("SFX" by default, Audio Mixer panel). An unknown name is ignored with a warning
+---@field Priority integer 0..255, 128 default. At the voice limit the lowest priority (then the quietest) sound gives its voice up
+---@field FadeInSeconds number PlayOnAwake and Play() without a fade ramp up over this long
+---@field PlayOnAwake boolean Starts playing when the scene starts (or the entity is created)
 ---@field IsSpatialized boolean 3D sound: panned and attenuated by the entity's position relative to the scene's Audio Listener
 ---@field IsStreaming boolean Decodes while playing (music, long clips) instead of decoding once into memory (short effects)
----@field IsPlaying boolean Read-only.
----@field IsInitialized boolean Read-only. The sound exists and Play/Stop/Seek work
+---@field IsPlaying boolean Read-only. Playing, about to (Play this frame) or virtual (no voice right now, keeps its time)
+---@field IsVirtual boolean Read-only. Lost its voice to more important sounds (or is too far to hear): resumes in place once audible again
+---@field Time number Read-only. Seconds into the clip
+---@field Length number Read-only. The clip's length in seconds (0 before the sound exists)
 ---@field MinDistance number Spatialized: full volume closer than this
 ---@field MaxDistance number Spatialized: no further attenuation beyond this
----@field Attenuation number AttenuationModel enum value.
+---@field Attenuation integer AttenuationModel enum value.
 local AudioSourceComponent = {}
---- Starts playback from the current position (the start for a new sound, where Stop left it otherwise).
----   src:Seek(0); src:Play() -- restart from the beginning
-function AudioSourceComponent:Play() end
---- Stops playback. The position is kept: Play resumes from there.
-function AudioSourceComponent:Stop() end
---- Seeks the audio to given time (seconds)
+--- Starts playback from the start (or resumes a paused sound).
+---@param fadeSeconds? number FadeInSeconds by default
+function AudioSourceComponent:Play(fadeSeconds) end
+--- Stops playback.
+---@param fadeSeconds? number 0 = at once
+function AudioSourceComponent:Stop(fadeSeconds) end
+--- Pauses at the current position, Resume (or Play) continues from there.
+function AudioSourceComponent:Pause() end
+function AudioSourceComponent:Resume() end
+--- Fades the volume to a value (Volume is set to it right away, the sound follows over 'seconds').
+---@param volume number
+---@param seconds number
+function AudioSourceComponent:FadeTo(volume, seconds) end
+--- Seeks to a time in seconds.
 ---@param time number
 function AudioSourceComponent:Seek(time) end
---- Loads and assigns an audio clip from an Assets-relative path ("Audio/Jump.wav"). The sound is rebuilt with the new clip on the next frame.
+--- A one-shot with this source's bus, priority, volume, pitch and 3D settings at its position: overlapping hits from one emitter.
+---@param path? string Another clip, the source's own clip by default
+---@param volumeScale? number Multiplies the source's Volume
+---@return integer|nil handle For Audio.Stop/IsPlaying/SetVolume
+function AudioSourceComponent:PlayOneShot(path, volumeScale) end
+--- Loads and assigns an audio clip from an Assets-relative path ("Audio/Jump.wav"). The sound is rebuilt with the new clip on the next frame
+--- (and keeps playing if it was).
 ---@param audioAssetPath string
 function AudioSourceComponent:SetAudioClip(audioAssetPath) end
 
@@ -2957,6 +3400,8 @@ function Particles.Play(effectAssetPath, position, rotation) end
 ---@field CylinderColliderC CylinderColliderComponent|nil
 ---@field ConvexColliderC ConvexColliderComponent|nil
 ---@field MeshColliderC MeshColliderComponent|nil
+---@field CharacterControllerC CharacterControllerComponent|nil
+---@field JointC JointComponent|nil
 ---@field ScriptC ScriptComponent|nil
 ---@field TextC TextComponent|nil
 ---@field UICanvasC UICanvasComponent|nil
@@ -3103,6 +3548,18 @@ function Entity:HasMeshColliderC() end
 ---@return MeshColliderComponent
 function Entity:AddMeshColliderC() end
 function Entity:RemoveMeshColliderC() end
+
+---@return boolean
+function Entity:HasCharacterControllerC() end
+---@return CharacterControllerComponent
+function Entity:AddCharacterControllerC() end
+function Entity:RemoveCharacterControllerC() end
+
+---@return boolean
+function Entity:HasJointC() end
+---@return JointComponent
+function Entity:AddJointC() end
+function Entity:RemoveJointC() end
 
 ---@return boolean
 function Entity:HasScriptC() end

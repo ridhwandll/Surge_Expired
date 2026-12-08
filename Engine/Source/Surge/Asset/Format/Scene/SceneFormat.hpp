@@ -21,7 +21,7 @@ namespace Surge
     //               InstanceCount, per PrefabInstanceComponent (EntityUUID, ContentHash, Overrides)
     namespace SceneBinary
     {
-        inline constexpr uint16_t VERSION = 2;
+        inline constexpr uint16_t VERSION = 3; // 3: joint lists
 
         // VERSION mixed with the hash of the serializable component layout, the SceneCooker version: a component change re-cooks every scene
         Uint GetSchemaVersion();

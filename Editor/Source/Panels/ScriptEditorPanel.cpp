@@ -59,10 +59,12 @@ namespace Surge
             { "OnUpdate", "Every frame, after the physics steps and contact events" },
             { "OnLateUpdate", "Every frame, after every OnUpdate and the UI canvases: cameras, follow logic" },
             { "OnDestroy", "The entity is destroyed, the scene unloads or Play stops" },
-            { "OnCollisionEnter", "A physics contact with another body begins" },
+            { "OnCollisionEnter", "A physics contact with another body begins, after the fixed steps (hit: Point, Normal toward this entity, Speed)" },
             { "OnCollisionExit", "A physics contact ends ('other' may be destroyed already: check other:IsValid())" },
             { "OnTriggerEnter", "A contact with a sensor (IsSensor) begins" },
             { "OnTriggerExit", "A sensor contact ends ('other' may be destroyed already: check other:IsValid())" },
+            { "OnControllerHit", "A Character Controller touched something while moving: runs on the character and on what it touched" },
+            { "OnJointBreak", "One of this entity's joints broke (BreakForce/BreakTorque or Joint:Break()), after the fixed steps" },
         };
         // NO_NAV: every window here takes ImGuiWindowFlags_NoNavInputs. The keys are handled by hand (the text editor, the search lists'
         // arrows/Enter, Alt+G/M), ImGui's keyboard navigation would move its own focus (blue rectangles) away from the filter box on

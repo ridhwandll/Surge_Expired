@@ -6,13 +6,11 @@
 #include "Surge/ECS/Components/ScriptComponent.hpp"
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/Physics/Physics.hpp"
-#include "Surge/Audio/AudioEngine.hpp"
 #include "BindingUtils.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/ScriptEngine/ScriptAsset.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
-#include "Surge/Audio/Audio.hpp"
 #include <glm/glm.hpp>
 // TODO: REMOVE following includes
 #include "Surge/Graphics/Renderer/Renderer.hpp"
@@ -137,6 +135,8 @@ namespace Surge::ScriptBinding
         BindComponentToEntity<AudioSourceComponent>(entityType, "AudioSourceC");
         BindComponentToEntity<ParticleSystemComponent>(entityType, "ParticleSystemC");
         BindComponentToEntity<AnimatorComponent>(entityType, "AnimatorC");
+        BindComponentToEntity<CharacterControllerComponent>(entityType, "CharacterControllerC");
+        BindComponentToEntity<JointComponent>(entityType, "JointC");
 
         // Collision callbacks, FindEntity, GetParent... push a new Entity each time: a handle, nothing to destroy
         RemoveTrivialFinalizer<Entity>(lua.lua_state());
@@ -194,13 +194,6 @@ namespace Surge::ScriptBinding
                      "TOP", TextVerticalAlignment::TOP,
                      "CENTER", TextVerticalAlignment::CENTER,
                      "BOTTOM", TextVerticalAlignment::BOTTOM
-        );
-
-        lua.new_enum("AttenuationModel",
-                     "NONE", AttenuationModel::NONE,
-                     "INVERSE_DISTANCE", AttenuationModel::INVERSE_DISTANCE,
-                     "LINEAR_DISTANCE", AttenuationModel::LINEAR_DISTANCE,
-                     "EXPONENTIAL_DISTANCE", AttenuationModel::EXPONENTIAL_DISTANCE
         );
 
         // COMPONENTS
@@ -482,116 +475,6 @@ namespace Surge::ScriptBinding
                                                     "ResetProfile", [](RendererSettingsComponent& c, RenderProfile profile) { c.GetProfileSettings(profile) = RenderSettings::Default(profile); },
                                                     STRICT_READ(RendererSettingsComponent));
 
-        // PHYSICS
-        lua.new_usertype<RigidbodyComponent>("RigidbodyComponent", sol::no_constructor,
-                                             "Active", BIND_PROP(RigidbodyComponent, Active),
-                                             "Type", BIND_PROP(RigidbodyComponent, Type),
-                                             "Layer", sol::property(
-                                                 [](const RigidbodyComponent& rb) { return rb.Layer; },
-                                                 [](RigidbodyComponent& rb, int layer) {
-                                                     rb.Layer = PhysicsSettings::ClampLayer(layer);
-                                                     Physics* physics = Core::GetPhysics();
-                                                     if(!physics->IsInValid(rb.RuntimeBodyID))
-                                                         physics->SetLayer(rb.RuntimeBodyID, rb.Layer);
-                                                 }),
-                                             "Mass", BIND_PROP(RigidbodyComponent, Mass),
-                                             "Interpolate", BIND_PROP(RigidbodyComponent, Interpolate),
-                                             "UseGravity", BIND_PROP(RigidbodyComponent, UseGravity),
-                                             "IsSensor", BIND_PROP(RigidbodyComponent, IsSensor),
-                                             "ContinuousCollision", BIND_PROP(RigidbodyComponent, ContinuousCollision),
-                                             "FreezeRotationX", BIND_PROP(RigidbodyComponent, FreezeRotationX),
-                                             "FreezeRotationY", BIND_PROP(RigidbodyComponent, FreezeRotationY),
-                                             "FreezeRotationZ", BIND_PROP(RigidbodyComponent, FreezeRotationZ),
-                                             "LinearDamping", BIND_PROP(RigidbodyComponent, LinearDamping),
-                                             "AngularDamping", BIND_PROP(RigidbodyComponent, AngularDamping),
-                                             "Friction", BIND_PROP(RigidbodyComponent, Friction),
-                                             "Bounciness", BIND_PROP(RigidbodyComponent, Bounciness),
-
-                                             "AddForce", [](RigidbodyComponent& rb, const glm::vec3& force) {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID))
-                                                     physics->AddForce(rb.RuntimeBodyID, force);
-                                             },
-                                             "AddImpulse", [](RigidbodyComponent& rb, const glm::vec3& impulse) {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID))
-                                                     physics->AddImpulse(rb.RuntimeBodyID, impulse);
-                                             },
-                                             "SetLinearVelocity", [](RigidbodyComponent& rb, const glm::vec3& vel) {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID))
-                                                     physics->SetLinearVelocity(rb.RuntimeBodyID, vel);
-                                             },
-                                             "GetLinearVelocity", [](RigidbodyComponent& rb) -> glm::vec3 {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID)) return physics->GetLinearVelocity(rb.RuntimeBodyID);
-                                                 return glm::vec3(0.0f);
-                                             },
-                                             "AddTorque", [](RigidbodyComponent& rb, const glm::vec3& torque) {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID)) physics->AddTorque(rb.RuntimeBodyID, torque);
-                                             },
-                                             "AddAngularImpulse", [](RigidbodyComponent& rb, const glm::vec3& impulse) {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID)) physics->AddAngularImpulse(rb.RuntimeBodyID, impulse);
-                                             },
-                                             "SetAngularVelocity", [](RigidbodyComponent& rb, const glm::vec3& vel) {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID))
-                                                     physics->SetAngularVelocity(rb.RuntimeBodyID, vel);
-                                             },
-                                             "GetAngularVelocity", [](RigidbodyComponent& rb) -> glm::vec3 {
-                                                 Physics* physics = Core::GetPhysics();
-                                                 if(!physics->IsInValid(rb.RuntimeBodyID)) return physics->GetAngularVelocity(rb.RuntimeBodyID);
-                                                 return glm::vec3(0.0f);
-                                             },
-                                             STRICT_READ(RigidbodyComponent));
-
-        lua.new_usertype<BoxColliderComponent>("BoxColliderComponent", sol::no_constructor,
-                                               "Active", BIND_PROP(BoxColliderComponent, Active),
-                                               "ShowCollider", BIND_PROP(BoxColliderComponent, ShowCollider),
-                                               "HalfExtents", BIND_PROP(BoxColliderComponent, HalfExtents),
-                                               STRICT_READ(BoxColliderComponent));
-
-        lua.new_usertype<SphereColliderComponent>("SphereColliderComponent", sol::no_constructor,
-                                                  "Active", BIND_PROP(SphereColliderComponent, Active),
-                                                  "ShowCollider", BIND_PROP(SphereColliderComponent, ShowCollider),
-                                                  "Radius", BIND_PROP(SphereColliderComponent, Radius),
-                                                  STRICT_READ(SphereColliderComponent));
-
-        lua.new_usertype<CapsuleColliderComponent>("CapsuleColliderComponent", sol::no_constructor,
-                                                   "Active", BIND_PROP(CapsuleColliderComponent, Active),
-                                                   "ShowCollider", BIND_PROP(CapsuleColliderComponent, ShowCollider),
-                                                   "Height", BIND_PROP(CapsuleColliderComponent, Height),
-                                                   "Radius", BIND_PROP(CapsuleColliderComponent, Radius),
-                                                   STRICT_READ(CapsuleColliderComponent));
-
-        lua.new_usertype<CylinderColliderComponent>("CylinderColliderComponent", sol::no_constructor,
-                                                    "Active", BIND_PROP(CylinderColliderComponent, Active),
-                                                    "ShowCollider", BIND_PROP(CylinderColliderComponent, ShowCollider),
-                                                    "Height", BIND_PROP(CylinderColliderComponent, Height),
-                                                    "Radius", BIND_PROP(CylinderColliderComponent, Radius),
-                                                    STRICT_READ(CylinderColliderComponent));
-
-        lua.new_usertype<ConvexColliderComponent>("ConvexColliderComponent", sol::no_constructor,
-                                                  "Active", BIND_PROP(ConvexColliderComponent, Active),
-                                                  "ShowCollider", BIND_PROP(ConvexColliderComponent, ShowCollider),
-                                                  "LocalOffset", sol::property(
-                                                      [](ConvexColliderComponent& c) -> glm::vec3 { return c.LocalOffset; },
-                                                      [](ConvexColliderComponent& c, const glm::vec3& v) { c.LocalOffset = v; c.IsDirty = true; }
-                                                  ),
-                                                  "LocalRotation", sol::property(
-                                                      [](ConvexColliderComponent& c) -> glm::vec3 { return c.LocalRotation; },
-                                                      [](ConvexColliderComponent& c, const glm::vec3& v) { c.LocalRotation = v; c.IsDirty = true; }),
-
-                                                  STRICT_READ(ConvexColliderComponent));
-
-        lua.new_usertype<MeshColliderComponent>("MeshColliderComponent", sol::no_constructor,
-                                                "Active", BIND_PROP(MeshColliderComponent, Active),
-                                                "LocalOffset", BIND_PROP(MeshColliderComponent, LocalOffset),
-                                                "LocalRotation", BIND_PROP(MeshColliderComponent, LocalRotation),
-                                                STRICT_READ(MeshColliderComponent));
-
         // Adds a script asset to the entity. It is instantiated at the start of the next frame (OnCreate, OnEnable)
         auto addScript = [](ScriptComponent& sc, const String& scriptAssetPath) -> bool {
             AssetManager* am = Core::GetAssetManager();
@@ -653,92 +536,6 @@ namespace Surge::ScriptBinding
                                         "SortOrder", BIND_PROP(UICanvasComponent, SortOrder),
                                         "ScriptAsset", BIND_PROP(UICanvasComponent, ScriptAsset),
                                         STRICT_READ(UICanvasComponent));
-
-        // AUDIO
-        lua.new_usertype<AudioSourceComponent>("AudioSourceComponent", sol::no_constructor,
-                                        "Active", BIND_PROP(AudioSourceComponent, Active),
-                                        "PlayOnAwake", BIND_PROP(AudioSourceComponent, PlayOnAwake),
-                                        "IsSpatialized", BIND_PROP(AudioSourceComponent, IsSpatialized),
-                                        "IsStreaming", BIND_PROP(AudioSourceComponent, IsStreaming),
-                                        "IsPlaying", sol::property([](AudioSourceComponent& c) { return c.IsPlaying; }),
-                                        "IsInitialized", sol::property([](AudioSourceComponent& c) { return c.IsInitialized; }),
-                                        "Volume", sol::property(
-                                            [](AudioSourceComponent& c) { return c.Volume; },
-                                            [](AudioSourceComponent& c, float v) {
-                                                c.Volume = v;
-                                                if(c.RuntimeID) Core::GetAudioEngine()->SetVolume(c.RuntimeID, v);
-                                            }),
-                                        "Pitch", sol::property(
-                                            [](AudioSourceComponent& c) { return c.Pitch; },
-                                            [](AudioSourceComponent& c, float v) {
-                                                c.Pitch = v;
-                                                if(c.RuntimeID) Core::GetAudioEngine()->SetPitch(c.RuntimeID, v);
-                                            }),
-
-                                        "Loop", sol::property(
-                                            [](AudioSourceComponent& c) { return c.Loop; },
-                                            [](AudioSourceComponent& c, bool v) {
-                                                c.Loop = v;
-                                                if(c.RuntimeID) Core::GetAudioEngine()->SetLooping(c.RuntimeID, v);
-                                            }),
-                                        "Attenuation", sol::property(
-                                            [](AudioSourceComponent& c) { return c.Attenuation; },
-                                            [](AudioSourceComponent& c, AttenuationModel a) {
-                                                c.Attenuation = a;
-                                                if(c.RuntimeID) Core::GetAudioEngine()->SetAttenuationModel(c.RuntimeID, a);
-                                            }),
-                                        "MinDistance", sol::property(
-                                            [](AudioSourceComponent& c) { return c.MinDistance; },
-                                            [](AudioSourceComponent& c, float v) {
-                                                c.MinDistance = v;
-                                                if(c.RuntimeID) Core::GetAudioEngine()->SetMinDistance(c.RuntimeID, v);
-                                            }),
-                                        "MaxDistance", sol::property(
-                                            [](AudioSourceComponent& c) { return c.MaxDistance; },
-                                            [](AudioSourceComponent& c, float v) {
-                                                c.MaxDistance = v;
-                                                if(c.RuntimeID) Core::GetAudioEngine()->SetMaxDistance(c.RuntimeID, v);
-                                            }),
-                                        "Play", [](AudioSourceComponent& ac) {
-                                            if(ac.RuntimeID)
-                                            {
-                                                Core::GetAudioEngine()->PlayAudio(ac.RuntimeID);
-                                                ac.IsPlaying = true;
-                                            }
-                                            else
-                                                Log<Severity::Warn>("ECSBindings: AudioSourceComponent is not initialized. Cannot play audio!");
-                                        },
-                                        "Seek", [](AudioSourceComponent& ac, float seconds) {
-                                            if(ac.RuntimeID)
-                                                Core::GetAudioEngine()->SeekTo(ac.RuntimeID, seconds);
-                                            else
-                                                Log<Severity::Warn>("ECSBindings.cpp: [AudioSourceComponent] AudioSourceComponent is not initialized. Cannot seek!");
-                                        },
-                                        "Stop", [](AudioSourceComponent& ac) {
-                                            if(ac.RuntimeID)
-                                            {
-                                                Core::GetAudioEngine()->StopAudio(ac.RuntimeID);
-                                                ac.IsPlaying = false;
-                                            }
-                                            else
-                                                Log<Severity::Warn>("ECSBindings: AudioSourceComponent is not initialized. Cannot stop audio!");
-                                        },
-                                        "SetAudioClip", [](AudioSourceComponent& ac, const String& audioAssetPath) {
-                                            AssetManager* am = Core::GetAssetManager();
-                                            AssetID id = am->GetIDFromPath(audioAssetPath);
-                                            if(id)
-                                            {
-                                                Ref<Audio> clip = am->Load<Audio>(id);
-                                                if(clip)
-                                                    ac.AudioClip = clip;
-                                                else
-                                                    Log<Severity::Warn>("[ECSBindings.cpp] Lua: AudioSourceComponent: Failed to load audio at path {}", audioAssetPath);
-                                            }
-                                            else
-                                                Log<Severity::Warn>("[ECSBindings.cpp] Lua: AudioSourceComponent: Failed to load audio at path {}", audioAssetPath);
-                                        },
-                                        STRICT_READ(AudioSourceComponent)
-        );
 
         //TODO: MOVE to Renderer Binding
         sol::table renderer = lua["Renderer"].get_or_create<sol::table>();

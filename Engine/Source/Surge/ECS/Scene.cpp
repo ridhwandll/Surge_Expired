@@ -21,8 +21,6 @@
 #include <algorithm>
 #include <unordered_map>
 #include <utility>
-#include "Surge/Audio/AudioEngine.hpp"
-#include "Surge/Audio/Audio.hpp"
 
 namespace Surge
 {
@@ -39,13 +37,12 @@ namespace Surge
         // Are these good here?
         mRegistry.on_destroy<ScriptComponent>().connect<&Scene::OnScriptDestroyed>(this);
         mRegistry.on_destroy<UICanvasComponent>().connect<&Scene::OnUICanvasDestroyed>(this);
-        mRegistry.on_destroy<AudioSourceComponent>().connect<&Scene::OnAudioSourceComponentDestroyed>(this);
+        mRegistry.on_destroy<AudioSourceComponent>().connect<&Scene::OnAudioSourceDestroyed>(this);
     }
 
     Scene::~Scene()
     {
-        if(Physics* physics = mContext.Physics_)
-            physics->ClearFixedStepCallback(this);
+        StopPhysics(); // Bodies, characters and joints go before their components (a scene destroyed while running)
         mRegistry.clear();
     }
 
@@ -68,24 +65,7 @@ namespace Surge
                 canvas.ScriptAsset = mContext.AssetManager_->Load<Script>(canvas.ScriptAsset->GetID());
         }
 
-        for(const auto& [entity, rigidbody] : mRegistry.view<RigidbodyComponent>().each())
-            OnColliderAdded(mRegistry, entity);
-
-        mRegistry.on_construct<RigidbodyComponent>().connect<&Scene::OnColliderAdded>(this);
-        mRegistry.on_construct<BoxColliderComponent>().connect<&Scene::OnColliderAdded>(this);
-        mRegistry.on_construct<SphereColliderComponent>().connect<&Scene::OnColliderAdded>(this);
-        mRegistry.on_construct<CapsuleColliderComponent>().connect<&Scene::OnColliderAdded>(this);
-        mRegistry.on_construct<CylinderColliderComponent>().connect<&Scene::OnColliderAdded>(this);
-        mRegistry.on_construct<ConvexColliderComponent>().connect<&Scene::OnColliderAdded>(this);
-        mRegistry.on_construct<MeshColliderComponent>().connect<&Scene::OnColliderAdded>(this);
-        mRegistry.on_destroy<RigidbodyComponent>().connect<&Scene::OnRigidbodyDestroyed>(this);
-
-        Physics* physics = mContext.Physics_;
-        physics->OptimizeBroadPhase();
-
-        // Contacts of a previous session must not reach this one, OnFixedUpdate runs before every physics step from now on
-        physics->GetContactListener().Reset();
-        physics->SetFixedStepCallback(this, [this](float fixedDeltaTime) { FixedUpdateScripts(fixedDeltaTime); });
+        StartPhysics();
     }
 
     void Scene::OnRuntimeEnd()
@@ -100,8 +80,8 @@ namespace Surge
 //             for(auto entityID : view)
 //                 OnUICanvasDestroyed(mRegistry, entityID);
 //         }
-        mContext.Physics_->ClearFixedStepCallback(this);
-        mContext.Physics_->ClearShapeCache(); // The next scene builds what it uses, live bodies keep their shapes
+        StopPhysics(); // Releases bodies, characters and joints now (the scene may live on a little, Physics settings may resize the world)
+        ReleaseAudio();
         mIsRunning = false;
     }
 
@@ -125,71 +105,6 @@ namespace Surge
 
         SetParent(entity, Entity {});
         mRegistry.destroy(entity.Raw());
-    }
-
-    void Scene::UpdateAudio()
-    {
-        SURGE_PROFILE_FUNC("Scene::UpdateAudio");
-        if (!mIsRunning)
-            return;
-
-        auto listenerView = mRegistry.view<TransformComponent, AudioListenerComponent>();
-        AudioEngine* audioEngine = mContext.AudioEngine_;
-
-        // Listener
-        for(auto entity : listenerView)
-        {
-            auto& transform = listenerView.get<TransformComponent>(entity);
-            audioEngine->SetListenerPosition(transform.Position.x, transform.Position.y, transform.Position.z);
-            break; // Grab the first listener we find, since there should only be one atp
-        }
-
-        // Audio Sources
-        auto sourceView = mRegistry.view<TransformComponent, AudioSourceComponent>();
-        for(auto [entity, transform, audioSrc] : sourceView.each())
-        {
-            Ref<Audio> asset = audioSrc.AudioClip.As<Audio>();
-
-            // The clip was swapped (Lua SetAudioClip, the Inspector): the sound still plays the previous one, rebuild it (playing again if it was)
-            bool resumePlaying = false;
-            if(audioSrc.RuntimeID && audioEngine->GetClip(audioSrc.RuntimeID) != asset.Raw())
-            {
-                resumePlaying = audioSrc.IsPlaying;
-                audioEngine->DestroyAudio(audioSrc.RuntimeID);
-                audioSrc.RuntimeID = nullptr;
-                audioSrc.IsInitialized = false;
-                audioSrc.IsPlaying = false;
-            }
-
-            if(asset)
-            {
-                if(!audioSrc.IsInitialized)
-                {
-                    // A clip that fails to play stays initialized without a sound
-                    audioSrc.RuntimeID = audioEngine->CreateAudio(asset, audioSrc.IsStreaming, audioSrc.IsSpatialized);
-                    if(audioSrc.RuntimeID)
-                    {
-                        audioEngine->SetVolume(audioSrc.RuntimeID, audioSrc.Volume);
-                        audioEngine->SetPitch(audioSrc.RuntimeID, audioSrc.Pitch);
-                        audioEngine->SetLooping(audioSrc.RuntimeID, audioSrc.Loop);
-                        audioEngine->SetMinDistance(audioSrc.RuntimeID, audioSrc.MinDistance);
-                        audioEngine->SetMaxDistance(audioSrc.RuntimeID, audioSrc.MaxDistance);
-                        audioEngine->SetAttenuationModel(audioSrc.RuntimeID, audioSrc.Attenuation);
-
-                        if(audioSrc.PlayOnAwake || resumePlaying)
-                        {
-                            audioEngine->PlayAudio(audioSrc.RuntimeID);
-                            audioSrc.IsPlaying = true;
-                        }
-                    }
-                    audioSrc.IsInitialized = true;
-                }
-
-                // Sync 3D Position
-                if(audioSrc.IsSpatialized && audioSrc.RuntimeID)
-                    audioEngine->SetPosition(transform.Position.x, transform.Position.y, transform.Position.z, audioSrc.RuntimeID);
-            }
-        }
     }
 
     void Scene::UpdateParticles(float deltaTime, const Frustum* frustum, bool submit)
@@ -417,14 +332,18 @@ namespace Surge
         if(mIsPaused)
         {
             if(mStepFrames == 0)
+            {
+                PushPhysicsChanges(); // Entities moved in the Editor while paused take their bodies along
                 return 0.0f;
+            }
             mStepFrames--;
         }
 
-        // Order matters here
-        UpdateAudio();
+        // Order matters here: audio last, so what scripts changed this frame (positions, Play) is heard this frame
         UpdatePhysics();
         UpdateScripts();
+        PushPhysicsChanges();
+        UpdateAudio();
 
         // Scaled game time while running
         const float deltaTime = mContext.Clock_->GetSeconds();
@@ -457,15 +376,9 @@ namespace Surge
         if constexpr(std::is_same_v<T, TransformComponent>)
             component.MarkDirty();
         else if constexpr(std::is_same_v<T, RigidbodyComponent>)
-            component.RuntimeBodyID = 0xFFFFFFFFu; // JPH::BodyID's invalid value, the copy gets its own body
+            component.ResetRuntime(); // The copy gets its own body (characters and joints: their runtime copies start empty)
         else if constexpr(std::is_same_v<T, ConvexColliderComponent>)
             component.IsDirty = true;
-        else if constexpr(std::is_same_v<T, AudioSourceComponent>)
-        {
-            component.RuntimeID = nullptr;
-            component.IsInitialized = false;
-            component.IsPlaying = false;
-        }
         else if constexpr(std::is_same_v<T, ScriptComponent>)
         {
             for(ScriptEntry& entry : component.Scripts)
@@ -742,18 +655,6 @@ namespace Surge
         if(mIsRunning)
             StartScripts(root);
         return root;
-    }
-
-    void Scene::FlushDeferredBodies()
-    {
-        // In place: mDeferBodies is off here, so OnColliderAdded creates the bodies and never appends. clear() keeps the capacity
-        SG_ASSERT(!mDeferBodies, "[Scene] FlushDeferredBodies called while bodies are deferred: OnColliderAdded would append to the list being iterated");
-        for(entt::entity entity : mDeferredBodies)
-        {
-            if(mRegistry.valid(entity))
-                OnColliderAdded(mRegistry, entity);
-        }
-        mDeferredBodies.clear();
     }
 
     void Scene::CreateEntity(Entity& outEntity, const String& name)
@@ -1188,73 +1089,6 @@ namespace Surge
         }
     }
 
-    void Scene::DispatchPhysicsEvents()
-    {
-        const Vector<CollisionEvent> events = mContext.Physics_->GetContactListener().FlushEvents();
-        if(events.empty())
-            return;
-
-        ScriptEngine* scriptEngine = mContext.ScriptEngine_;
-        auto dispatch = [this, scriptEngine](entt::entity self, entt::entity other, const CollisionEvent& event) {
-            const bool enter = event.Type == CollisionEventType::ENTER;
-            if(enter && !mRegistry.valid(other))
-                return; // Exits still arrive when the other entity was destroyed (it is then an invalid Entity in Lua)
-
-            const Entity otherEntity(other, this);
-            const size_t count = ScriptCount(mRegistry, self);
-            for(size_t i = 0; i < count; i++)
-            {
-                ScriptEntry* entry = FindScriptEntry(mRegistry, self, i);
-                if(!entry)
-                    break;
-                if(!entry->IsEnabled)
-                    continue;
-
-                if(event.IsTrigger)
-                    enter ? scriptEngine->CallOnTriggerEnter(entry->Instance, otherEntity) : scriptEngine->CallOnTriggerExit(entry->Instance, otherEntity);
-                else
-                    enter ? scriptEngine->CallOnCollisionEnter(entry->Instance, otherEntity) : scriptEngine->CallOnCollisionExit(entry->Instance, otherEntity);
-            }
-        };
-
-        for(const CollisionEvent& event : events)
-        {
-            const entt::entity a = static_cast<entt::entity>(event.EnttIDA);
-            const entt::entity b = static_cast<entt::entity>(event.EnttIDB);
-            dispatch(a, b, event);
-            dispatch(b, a, event); // A's callback may have destroyed B: dispatch checks again
-        }
-    }
-
-    void Scene::UpdatePhysics()
-    {
-        SURGE_PROFILE_FUNC("Scene::UpdatePhysics");
-
-        if(!mIsRunning)
-            return;
-
-        Physics* physics = mContext.Physics_;
-        auto view = mRegistry.view<TransformComponent, RigidbodyComponent>();
-        for(auto [entity, transformComp, rb] : view.each())
-        {
-            if(physics->IsInValid(rb.RuntimeBodyID) || !physics->IsActive(rb.RuntimeBodyID) || !rb.Active)
-                continue;
-
-            if (rb.Interpolate)
-            {
-                transformComp.Position = physics->GetInterpolatedPosition(rb.RuntimeBodyID);
-                transformComp.Rotation = physics->GetInterpolatedRotation(rb.RuntimeBodyID);
-            }
-            else
-            {
-                transformComp.Position = physics->GetPosition(rb.RuntimeBodyID);
-                transformComp.Rotation = physics->GetRotation(rb.RuntimeBodyID);
-            }
-
-            transformComp.MarkDirty();
-        }
-    }
-
     void Scene::AddStartupEntities()
     {
         // Add default perspective camera
@@ -1317,27 +1151,6 @@ namespace Surge
         }
     }
 
-    void Scene::OnColliderAdded(entt::registry& registry, entt::entity entity)
-    {
-        if(mDeferBodies)
-        {
-            if(std::find(mDeferredBodies.begin(), mDeferredBodies.end(), entity) == mDeferredBodies.end())
-                mDeferredBodies.push_back(entity);
-            return;
-        }
-
-        if(!registry.all_of<RigidbodyComponent, TransformComponent>(entity) ||
-           !(registry.any_of<BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent, ConvexColliderComponent, MeshColliderComponent>(entity)))
-            return;
-
-        mContext.Physics_->CreateRigidbody(Entity(entity, this));
-    }
-
-    void Scene::OnRigidbodyDestroyed([[maybe_unused]] entt::registry& registry, entt::entity entity)
-    {
-        mContext.Physics_->DestroyRigidbody(Entity(entity, this));
-    }
-
     void Scene::OnScriptDestroyed(entt::registry&, entt::entity entity)
     {
         ScriptEngine* scriptEngine = mContext.ScriptEngine_;
@@ -1387,14 +1200,6 @@ namespace Surge
             uiManager.RemoveCanvas(comp.RuntimeCanvasID);
             comp.RuntimeCanvasID = 0;
         }
-    }
-
-    void Scene::OnAudioSourceComponentDestroyed(entt::registry&, entt::entity entity)
-    {
-        Entity e(entity, this);
-        AudioSourceComponent& comp = e.GetComponent<AudioSourceComponent>();
-        if(comp.IsInitialized && comp.RuntimeID)
-            mContext.AudioEngine_->DestroyAudio(comp.RuntimeID);
     }
 
 } // namespace Surge

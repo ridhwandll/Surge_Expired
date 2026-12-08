@@ -23,8 +23,9 @@ namespace Surge
         constexpr int MAX_CALL_LOOKBACK = 512; // Tokens walked back from a string to find the call it is an argument of
 
         // ScriptEngine looks these up by name, a misspelled one silently never runs (ENGINE_CALLBACKS in ScriptEditorPanel.cpp: keep in sync)
-        constexpr std::array<std::string_view, 11> CALLBACKS = { "OnCreate", "OnEnable", "OnDisable", "OnFixedUpdate", "OnUpdate", "OnLateUpdate",
-                                                                 "OnDestroy", "OnCollisionEnter", "OnCollisionExit", "OnTriggerEnter", "OnTriggerExit" };
+        constexpr std::array<std::string_view, 13> CALLBACKS = { "OnCreate", "OnEnable", "OnDisable", "OnFixedUpdate", "OnUpdate", "OnLateUpdate",
+                                                                 "OnDestroy", "OnCollisionEnter", "OnCollisionExit", "OnTriggerEnter", "OnTriggerExit",
+                                                                 "OnControllerHit", "OnJointBreak" };
 
         // Keywords that start or end a statement: walking back over one means the string is not inside a call
         constexpr std::array<std::string_view, 12> STOP_KEYWORDS = { "local", "return", "then", "do", "else", "elseif", "end", "until", "repeat", "break", "goto", "function" };
@@ -330,6 +331,14 @@ namespace Surge
                     case LuaCallRules::Role::LAYER:
                         if(!mLayers.empty() && std::find(mLayers.begin(), mLayers.end(), mValue) == mLayers.end())
                             Report(mLine, mStart, mEnd, std::format("No physics layer named '{}' (layers: {}). GetLayer returns -1 for it.", mValue, Join(mLayers)));
+                        break;
+                    case LuaCallRules::Role::BUS:
+                        if(!mProject.Buses.empty() && std::find(mProject.Buses.begin(), mProject.Buses.end(), mValue) == mProject.Buses.end())
+                            Report(mLine, mStart, mEnd, std::format("No audio bus named '{}' (buses: {}). Add it in the Audio Mixer panel.", mValue, Join(mProject.Buses)));
+                        break;
+                    case LuaCallRules::Role::SNAPSHOT:
+                        if(!mProject.Snapshots.empty() && std::find(mProject.Snapshots.begin(), mProject.Snapshots.end(), mValue) == mProject.Snapshots.end())
+                            Report(mLine, mStart, mEnd, std::format("No audio snapshot named '{}' (snapshots: {}). SetSnapshot returns false for it.", mValue, Join(mProject.Snapshots)));
                         break;
                     case LuaCallRules::Role::ASSET_KIND:
                         if(LuaCallRules::AssetTypeFromName(mValue) == AssetType::NONE)
@@ -717,14 +726,23 @@ namespace Surge
                 if(std::any_of(function->Params.begin(), function->Params.end(), [](const LuaApi::Param& param) { return param.Name == "..."; }))
                     return;
 
-                // Top level commas up to the matching ')'
+                // Top level commas up to the matching ')'. An inline function(a, b) ... end is one argument: commas inside a block
+                // (function/if/do/repeat ... end/until; for and while open theirs with 'do') belong to its code
                 int arguments = 0;
                 int depth = 0;
+                int blocks = 0;
                 bool empty = true;
                 for(size_t k = static_cast<size_t>(open) + 1; k < mTokens.size(); k++)
                 {
                     const Token& token = mTokens[k];
-                    if(IsOp(token, "(") || IsOp(token, "[") || IsOp(token, "{"))
+                    if(token.Type == TokenType::NAME)
+                    {
+                        if(token.Text == "function" || token.Text == "if" || token.Text == "do" || token.Text == "repeat")
+                            blocks++;
+                        else if((token.Text == "end" || token.Text == "until") && blocks > 0)
+                            blocks--;
+                    }
+                    else if(IsOp(token, "(") || IsOp(token, "[") || IsOp(token, "{"))
                         depth++;
                     else if(IsOp(token, ")") || IsOp(token, "]") || IsOp(token, "}"))
                     {
@@ -732,7 +750,7 @@ namespace Surge
                             break;
                         depth--;
                     }
-                    else if(depth == 0 && IsOp(token, ","))
+                    else if(depth == 0 && blocks == 0 && IsOp(token, ","))
                         arguments++;
                     empty = false;
                 }

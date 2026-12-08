@@ -15,6 +15,8 @@
 #include "Bindings/AnimationBindings.hpp"
 #include "Bindings/DiagnosticsBindings.hpp"
 #include "Bindings/NetworkBindings.hpp"
+#include "Bindings/PhysicsBindings.hpp"
+#include "Bindings/AudioBindings.hpp"
 #include "Builtin/PerformanceOverlay.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/Profiler.hpp"
@@ -22,6 +24,7 @@
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/ECS/Components/ScriptComponent.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
+#include "Surge/Physics/PhysicsRuntime.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -36,6 +39,7 @@ namespace Surge
         sol::table BaselineGlobals;       // Every global that exists after Initialize(), the rest was added by scripts
         Vector<String> LoadedModuleNames; // package.loaded keys set through the asset searcher
         int ModuleCacheRef = LUA_NOREF;   // Registry table: canonical asset path -> module value
+        sol::table HitTable;              // The contact callbacks' 'hit' argument, filled in place for every call
     };
     static LuaSessionData* sSession = nullptr;
 
@@ -264,6 +268,8 @@ Property = {
         ScriptBinding::BindMath(sLua);
         ScriptBinding::BindEntity(sLua);
         ScriptBinding::BindComponents(sLua);
+        ScriptBinding::BindPhysics(sLua);
+        ScriptBinding::BindAudio(sLua);
         ScriptBinding::BindParticles(sLua);
         ScriptBinding::BindAnimation(sLua);
         ScriptBinding::BindUIWidgets(sLua);
@@ -273,6 +279,11 @@ Property = {
         ScriptBinding::BindNetwork(sLua);
 
         sLua->safe_script(PROPERTY_HELPERS, "=PropertyHelpers");
+
+        sSession->HitTable = sLua->create_table();
+        sSession->HitTable["Point"] = glm::vec3(0.0f);
+        sSession->HitTable["Normal"] = glm::vec3(0.0f, 1.0f, 0.0f);
+        sSession->HitTable["Speed"] = 0.0f;
         PerformanceOverlay::Initialize(sLua);
 
         // Everything that exists now belongs to the engine, ResetSession() removes the rest
@@ -486,6 +497,8 @@ Property = {
         instance.OnCollisionExit = GetCallback(env, "OnCollisionExit");
         instance.OnTriggerEnter = GetCallback(env, "OnTriggerEnter");
         instance.OnTriggerExit = GetCallback(env, "OnTriggerExit");
+        instance.OnControllerHit = GetCallback(env, "OnControllerHit");
+        instance.OnJointBreak = GetCallback(env, "OnJointBreak");
         return true;
     }
 
@@ -546,24 +559,65 @@ Property = {
         Call(instance.OnFixedUpdate, "OnFixedUpdate", instance.Self, fixedDeltaTime);
     }
 
-    void ScriptEngine::CallOnCollisionEnter(ScriptInstance& instance, Entity other)
+    // Writes a vector into the hit table's userdata in place (no allocation), a script that replaced the field gets a fresh one
+    static void SetHitVector(sol::table& hit, const char* key, const glm::vec3& value)
     {
-        Call(instance.OnCollisionEnter, "OnCollisionEnter", instance.Self, std::move(other));
+        sol::object field = hit.raw_get<sol::object>(key);
+        if(field.is<glm::vec3>())
+            *field.as<glm::vec3*>() = value;
+        else
+            hit.raw_set(key, value);
     }
 
-    void ScriptEngine::CallOnCollisionExit(ScriptInstance& instance, Entity other)
+    static const sol::table& FillHitTable(const ContactPoint& contact)
     {
-        Call(instance.OnCollisionExit, "OnCollisionExit", instance.Self, std::move(other));
+        sol::table& hit = sSession->HitTable;
+        SetHitVector(hit, "Point", contact.Point);
+        SetHitVector(hit, "Normal", contact.Normal);
+        hit.raw_set("Speed", contact.Speed);
+        return hit;
     }
 
-    void ScriptEngine::CallOnTriggerEnter(ScriptInstance& instance, Entity other)
+    void ScriptEngine::CallOnCollisionEnter(ScriptInstance& instance, Entity other, const ContactPoint& contact)
     {
-        Call(instance.OnTriggerEnter, "OnTriggerEnter", instance.Self, std::move(other));
+        if(instance.OnCollisionEnter.valid())
+            Call(instance.OnCollisionEnter, "OnCollisionEnter", instance.Self, std::move(other), FillHitTable(contact));
     }
 
-    void ScriptEngine::CallOnTriggerExit(ScriptInstance& instance, Entity other)
+    void ScriptEngine::CallOnCollisionExit(ScriptInstance& instance, Entity other, const ContactPoint& contact)
     {
-        Call(instance.OnTriggerExit, "OnTriggerExit", instance.Self, std::move(other));
+        if(instance.OnCollisionExit.valid())
+            Call(instance.OnCollisionExit, "OnCollisionExit", instance.Self, std::move(other), FillHitTable(contact));
+    }
+
+    void ScriptEngine::CallOnTriggerEnter(ScriptInstance& instance, Entity other, const ContactPoint& contact)
+    {
+        if(instance.OnTriggerEnter.valid())
+            Call(instance.OnTriggerEnter, "OnTriggerEnter", instance.Self, std::move(other), FillHitTable(contact));
+    }
+
+    void ScriptEngine::CallOnTriggerExit(ScriptInstance& instance, Entity other, const ContactPoint& contact)
+    {
+        if(instance.OnTriggerExit.valid())
+            Call(instance.OnTriggerExit, "OnTriggerExit", instance.Self, std::move(other), FillHitTable(contact));
+    }
+
+    void ScriptEngine::CallOnControllerHit(ScriptInstance& instance, Entity other, const ContactPoint& contact)
+    {
+        if(instance.OnControllerHit.valid())
+            Call(instance.OnControllerHit, "OnControllerHit", instance.Self, std::move(other), FillHitTable(contact));
+    }
+
+    void ScriptEngine::CallOnJointBreak(ScriptInstance& instance, const String& jointName, Entity other)
+    {
+        if(!instance.OnJointBreak.valid())
+            return;
+
+        // A joint held to the world (or to an entity destroyed since) passes nil, not an invalid Entity
+        if(other)
+            Call(instance.OnJointBreak, "OnJointBreak", instance.Self, jointName, std::move(other));
+        else
+            Call(instance.OnJointBreak, "OnJointBreak", instance.Self, jointName, sol::lua_nil);
     }
 
     void ScriptEngine::AdvanceTime(float deltaTime, float unscaledDeltaTime)

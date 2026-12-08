@@ -10,6 +10,7 @@
 #include "Surge/ECS/SceneContext.hpp"
 
 #include <entt.hpp>
+#include <glm/ext/quaternion_float.hpp>
 #include <functional>
 #include <unordered_map>
 
@@ -22,6 +23,8 @@ namespace Surge
     struct TransformComponent;
     struct ScriptComponent;
     struct UICanvasComponent;
+    struct JointEntry;
+    struct ColliderShapeDesc;
     struct Frustum;
 
     class Scene final : public Asset
@@ -78,6 +81,21 @@ namespace Surge
         const entt::registry& GetRegistry() const { return mRegistry; }
 
         Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity(); // Camera - CameraTransform(view = glm::inverse(CameraTransform))
+
+        // Physics (ScenePhysics.cpp)
+        // World matrix from the local transforms up the parent chain, without touching their caches (valid before UpdateTransforms ran)
+        glm::mat4 GetWorldMatrix(entt::entity entity) const;
+        glm::vec3 GetWorldPosition(entt::entity entity) const; // Roots read their transform, children walk the parent chain
+        // The entity's active colliders as shape descriptions (outDescs: room for MAX_COLLIDERS_PER_BODY), clearDirty resets their ShapeDirty flags
+        Uint BuildColliderDescs(entt::entity entity, ColliderShapeDesc* outDescs, bool clearDirty = false);
+        // Running scene: moves the body (and the transform) there now, no interpolation from the old place. False without a body
+        bool TeleportBody(entt::entity entity, const glm::vec3& worldPosition, const glm::quat* worldRotation);
+        // Kinematic bodies: reaches the pose in the next fixed step pushing what is in the way (null keeps that part). False if not kinematic
+        bool MoveKinematicBody(entt::entity entity, const glm::vec3* worldPosition, const glm::quat* worldRotation);
+        bool TeleportCharacter(entt::entity entity, const glm::vec3& worldPosition);
+        // Destroys the joint for this session and queues OnJointBreak (next frame's event dispatch)
+        void BreakJoint(entt::entity entity, size_t index);
+
     private:
         void CreateEntityEmpty(Entity& outEntity, const String& name); // Without TransformComponent
 
@@ -85,9 +103,12 @@ namespace Surge
         float UpdateSimulation(); // Audio, physics sync and scripts, honors the pause/step state. Returns the time it advanced (particles)
         void UpdateScripts();
         void FixedUpdateScripts(float fixedDeltaTime); // Physics fixed step callback while running
-        void DispatchPhysicsEvents();                  // OnCollisionEnter/Exit, OnTriggerEnter/Exit
-        void UpdatePhysics();
-        void UpdateAudio();
+        void DispatchPhysicsEvents();                  // OnCollision*/OnTrigger*, OnControllerHit, OnJointBreak
+        void UpdatePhysics();                          // Bodies/characters -> transforms (before the scripts)
+        void PushPhysicsChanges();                     // Transforms and edited components -> bodies (after the scripts)
+        // Audio (SceneAudio.cpp)
+        void UpdateAudio();  // Listener + every AudioSourceComponent's sound (after the scripts)
+        void ReleaseAudio(); // Every source's sound (runtime end)
         void UpdateRendering(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, float scaledDeltaTime,
                              bool cull, const std::function<void(Scene&)>* editorDraw = nullptr);
         // Simulates every ParticleSystemComponent, submits the visible ones (right after Renderer::BeginFrame). frustum = null: no culling
@@ -98,6 +119,22 @@ namespace Surge
 
         Entity CopyTree(Entity sourceRoot, Entity parent, const Prefab* prefab); // prefab: sourceRoot is its template root, the copy becomes an instance
         void FlushDeferredBodies();
+
+        // Physics (ScenePhysics.cpp)
+        void StartPhysics(); // Bodies, characters and joints of every component, hooks, step callbacks
+        void StopPhysics();  // Releases all of them (idempotent)
+        void PhysicsPreStep(float fixedDeltaTime);  // Kinematic targets, characters, interpolation snapshot
+        void PhysicsPostStep(float fixedDeltaTime); // Overloaded joints break
+        bool CreateBody(entt::entity entity);
+        void DestroyBody(entt::entity entity); // Its joints too (recreated with the body)
+        void RebuildShape(entt::entity entity);
+        void RecreateBody(entt::entity entity);
+        void QueueShapeRebuild(entt::entity entity);
+        bool CreateCharacter(entt::entity entity);
+        bool CreateJoint(entt::entity owner, JointEntry& joint);
+        void CreateJoints(entt::entity entity); // Its own + others' joints waiting for its body
+        void DestroyJointsOfBody(Uint bodyID);
+        void SetTransformFromWorld(entt::entity entity, const glm::vec3& worldPosition, const glm::quat* worldRotation);
         void StartScripts(Entity root); // Instantiates the tree's new scripts, then OnCreate + OnEnable (running scene)
         void RebuildEntityMap();
 
@@ -105,11 +142,14 @@ namespace Surge
         void AddStartupEntities();
         void OnEntityIDChanged(entt::registry& registry, entt::entity entity);
         void OnColliderAdded(entt::registry& registry, entt::entity entity);
-
+        void OnColliderRemoved(entt::registry& registry, entt::entity entity);
         void OnRigidbodyDestroyed(entt::registry& registry, entt::entity entity);
+        void OnCharacterAdded(entt::registry& registry, entt::entity entity);
+        void OnCharacterDestroyed(entt::registry& registry, entt::entity entity);
+        void OnJointComponentDestroyed(entt::registry& registry, entt::entity entity);
         void OnScriptDestroyed(entt::registry& registry, entt::entity entity);
         void OnUICanvasDestroyed(entt::registry& registry, entt::entity entity);
-        void OnAudioSourceComponentDestroyed(entt::registry& registry, entt::entity entity);
+        void OnAudioSourceDestroyed(entt::registry& registry, entt::entity entity);
 
     private:
         String mName;
@@ -129,6 +169,20 @@ namespace Surge
         // (Rid) While a tree is copied aka Prefab instantiated: Physibodies are created once its transforms are final
         bool mDeferBodies = false;
         Vector<entt::entity> mDeferredBodies;
+
+        // Physics (ScenePhysics.cpp)
+        struct JointBreakEvent
+        {
+            entt::entity Owner;
+            String Name;
+            UUID Connected;
+        };
+        bool mPhysicsRunning = false;
+        Uint mSeenShapeDirtyCount = 0;               // Physics::GetShapeDirtyCount() at the last collider walk
+        Vector<entt::entity> mShapeRebuilds;         // Bodies whose shape changes in the next push pass
+        Vector<entt::entity> mPhysicsScratch;        // StartPhysics() snapshot
+        Vector<JointBreakEvent> mJointBreaks;        // Waiting for the next event dispatch
+        Vector<JointBreakEvent> mDispatchedJointBreaks;
     };
 
     //

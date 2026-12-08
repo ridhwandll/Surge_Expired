@@ -36,6 +36,7 @@
 #include <json/json.hpp>
 #include "Surge/Utility/Filesystem.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
+#include "Surge/Physics/Physics.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -101,6 +102,8 @@ namespace Surge
             else if constexpr(std::is_same_v<T, RendererSettingsComponent>)  return { GizmoIcon::CAMERA, ToU32(Colors::Component::RendererSettings) };
             else if constexpr(std::is_same_v<T, TextComponent>)              return { GizmoIcon::TEXT, ToU32(Colors::Component::Text) };
             else if constexpr(std::is_same_v<T, RigidbodyComponent>)         return { GizmoIcon::RIGIDBODY, ToU32(Colors::Component::Physics) };
+            else if constexpr(std::is_same_v<T, CharacterControllerComponent>) return { GizmoIcon::RIGIDBODY, ToU32(Colors::Component::Character) };
+            else if constexpr(std::is_same_v<T, JointComponent>)             return { GizmoIcon::LINK, ToU32(Colors::Component::Joint) };
             else if constexpr(std::is_same_v<T, ScriptComponent>)            return { GizmoIcon::SCRIPT, ToU32(Colors::Component::Script) };
             else if constexpr(std::is_same_v<T, UICanvasComponent>)          return { GizmoIcon::UI_CANVAS, ToU32(Colors::Component::UICanvas) };
             else if constexpr(std::is_same_v<T, AudioSourceComponent>)       return { GizmoIcon::AUDIO_SOURCE, ToU32(Colors::Component::Audio) };
@@ -128,6 +131,8 @@ namespace Surge
             else if constexpr(std::is_same_v<T, CylinderColliderComponent>)  return "CylinderColliderC";
             else if constexpr(std::is_same_v<T, ConvexColliderComponent>)    return "ConvexColliderC";
             else if constexpr(std::is_same_v<T, MeshColliderComponent>)      return "MeshColliderC";
+            else if constexpr(std::is_same_v<T, CharacterControllerComponent>) return "CharacterControllerC";
+            else if constexpr(std::is_same_v<T, JointComponent>)             return "JointC";
             else if constexpr(std::is_same_v<T, ScriptComponent>)            return "ScriptC";
             else if constexpr(std::is_same_v<T, TextComponent>)              return "TextC";
             else if constexpr(std::is_same_v<T, UICanvasComponent>)          return "UICanvasC";
@@ -148,7 +153,7 @@ namespace Surge
         {
             return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, RendererSettingsComponent,
                                    RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
-                                   ConvexColliderComponent, MeshColliderComponent, ScriptComponent, TextComponent, UICanvasComponent,
+                                   ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ScriptComponent, TextComponent, UICanvasComponent,
                                    AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent>(e);
         }
 
@@ -369,6 +374,209 @@ namespace Surge
             return remove;
         }
 
+        // ------------------------------------------------------------------ Physics
+
+        // Play mode: an edit reaches the live body like Lua's setters do (a static body turned moving is recreated by the scene's push pass)
+        void ApplyRigidbodyEdit(RigidbodyComponent& rb)
+        {
+            if(rb.Type != RigidbodyType::KINEMATIC)
+                rb.HasKinematicTarget = false;
+            Physics* physics = Core::GetPhysics();
+            if(rb.RuntimeBodyID != INVALID_RIGIDBODY_ID && !physics->ApplyBodySettings(rb.RuntimeBodyID, rb))
+                rb.NeedsRecreate = true;
+        }
+
+        // The body's shape is rebuilt at the end of the frame (Play mode, nothing happens in edit mode)
+        template <typename T>
+        void MarkColliderDirty(T& collider)
+        {
+            collider.ShapeDirty = true;
+            Core::GetPhysics()->MarkShapesDirty();
+        }
+
+        // The header's Active toggle: what a Lua setter would do in Play mode
+        template <typename T>
+        void OnActiveToggled(T& component)
+        {
+            if constexpr(std::is_same_v<T, RigidbodyComponent>)
+                component.NeedsRecreate = true; // The push pass creates or destroys the body
+            else if constexpr(std::is_same_v<T, BoxColliderComponent> || std::is_same_v<T, SphereColliderComponent> || std::is_same_v<T, CapsuleColliderComponent> ||
+                              std::is_same_v<T, CylinderColliderComponent> || std::is_same_v<T, ConvexColliderComponent> || std::is_same_v<T, MeshColliderComponent>)
+                MarkColliderDirty(component);
+        }
+
+        // Named layers only (Project Settings); a layer that was renamed away still shows its index. Returns true when changed
+        bool LayerCombo(int& layer)
+        {
+            const PhysicsSettings& physicsSettings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
+            const String& layerName = physicsSettings.LayerNames[PhysicsSettings::ClampLayer(layer)];
+            const String preview = layerName.empty() ? std::format("Layer {}", layer) : std::format("{} [{}]", layerName, layer);
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Layer");
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1.0f);
+            bool changed = false;
+            if(ImGui::BeginCombo("##Layer", preview.c_str()))
+            {
+                for(int i = 0; i < PhysicsSettings::MAX_LAYERS; i++)
+                {
+                    if(physicsSettings.LayerNames[i].empty())
+                        continue;
+
+                    ImGui::PushID(i);
+                    if(ImGui::Selectable(std::format("{} [{}]", physicsSettings.LayerNames[i], i).c_str(), layer == i))
+                    {
+                        changed = layer != i;
+                        layer = i;
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            return changed;
+        }
+
+        // Connected Entity row: the target's name (click selects it), drop a Hierarchy entity on it, X goes back to the world
+        bool DrawConnectedEntity(Entity owner, UUID& connected)
+        {
+            Scene* scene = owner.GetScene();
+            const Entity target = connected.Get() != 0 ? scene->FindEntityByUUID(connected) : Entity();
+            String label = "World (drop an entity)";
+            if(connected.Get() != 0)
+                label = target ? (target.HasComponent<NameComponent>() ? target.GetComponent<NameComponent>().Name : String("Entity")) : String("Missing entity");
+
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Connected To");
+            ImGui::TableNextColumn();
+
+            bool changed = false;
+            const float clearWidth = connected.Get() != 0 ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+            if(ImGui::Button(label.c_str(), ImVec2(ImGui::GetContentRegionAvail().x - clearWidth, 0.0f)) && target)
+                static_cast<Editor*>(Core::GetClient())->SelectEntity(target);
+            EditorUI::ItemTooltip("The other body (needs a Rigidbody). Without one the joint holds this body to the world");
+            if(ImGui::BeginDragDropTarget())
+            {
+                if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(IMGUI_ENTITY_PAYLOAD))
+                {
+                    const Entity dropped(*static_cast<const entt::entity*>(payload->Data), scene);
+                    if(dropped && dropped != owner && dropped.HasComponent<IDComponent>())
+                    {
+                        connected = dropped.GetComponent<IDComponent>().ID;
+                        changed = true;
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+            if(connected.Get() != 0)
+            {
+                ImGui::SameLine();
+                if(ImGui::Button("X", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
+                {
+                    connected = UUID(0);
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        // One joint of the list. Returns true when REMOVE was clicked. Structure (type, bodies, anchors) applies when the joint is created (Play start),
+        // limits, springs, motors and Enabled apply live
+        bool DrawJointEntry(Entity owner, JointEntry& joint, bool playing)
+        {
+            constexpr std::array JOINT_TYPES = { "FIXED", "HINGE", "DISTANCE", "POINT", "SLIDER" };
+            constexpr std::array MOTOR_MODES = { "OFF", "VELOCITY", "POSITION" };
+
+            EditorUI::TSeparator(joint.Name.c_str(), !joint.Enabled || joint.Runtime.Broken);
+            bool liveChanged = false;
+            liveChanged |= EditorUI::TProperty<bool>("Enabled", &joint.Enabled);
+
+            ImGui::BeginDisabled(playing);
+            EditorUI::TInputText("Name", joint.Name);
+            EditorUI::TComboBox("Type", joint.Type, JOINT_TYPES);
+            DrawConnectedEntity(owner, joint.ConnectedEntity);
+            EditorUI::TProperty<glm::vec3>("Anchor", &joint.Anchor);
+            EditorUI::ItemTooltip("Where the joint holds, in this entity's local space (scaled)");
+            if(joint.ConnectedEntity.Get() != 0)
+            {
+                ImGui::TableNextColumn();
+                ImGui::TableNextColumn();
+                if(EditorUI::Button("SNAP ANCHOR"))
+                {
+                    // Anchor at the connected entity's origin: a hinge/point joint turns around it
+                    Scene* scene = owner.GetScene();
+                    if(const Entity target = scene->FindEntityByUUID(joint.ConnectedEntity))
+                        joint.Anchor = glm::vec3(glm::inverse(scene->GetWorldMatrix(owner.Raw())) * glm::vec4(glm::vec3(scene->GetWorldMatrix(target.Raw())[3]), 1.0f));
+                }
+                EditorUI::ItemTooltip("Moves the anchor to the connected entity's origin");
+            }
+            if(joint.Type == JointType::DISTANCE)
+            {
+                EditorUI::TProperty<glm::vec3>("Connected Anchor", &joint.ConnectedAnchor);
+                EditorUI::ItemTooltip(joint.ConnectedEntity.Get() != 0 ? "The other end, in the connected entity's local space" : "The other end, in world space");
+            }
+            if(joint.Type == JointType::HINGE || joint.Type == JointType::SLIDER)
+            {
+                EditorUI::TProperty<glm::vec3>("Axis", &joint.Axis);
+                EditorUI::ItemTooltip(joint.Type == JointType::HINGE ? "Rotation axis, this entity's local space" : "Sliding axis, this entity's local space");
+            }
+            EditorUI::TProperty<bool>("Collide Connected", &joint.CollideConnected);
+            EditorUI::ItemTooltip("Off: the two bodies pass through each other (usual for chains and doors)");
+            ImGui::EndDisabled();
+
+            const bool hasLimits = joint.Type == JointType::HINGE || joint.Type == JointType::SLIDER || joint.Type == JointType::DISTANCE;
+            if(hasLimits)
+            {
+                liveChanged |= EditorUI::TProperty<bool>("Limits", &joint.LimitsEnabled);
+                if(joint.LimitsEnabled)
+                {
+                    const bool degrees = joint.Type == JointType::HINGE;
+                    liveChanged |= EditorUI::TProperty<float>(degrees ? "Min (deg)" : "Min (m)", &joint.LimitMin, degrees ? -180.0f : (joint.Type == JointType::DISTANCE ? 0.0f : -10000.0f), degrees ? 0.0f : 10000.0f);
+                    liveChanged |= EditorUI::TProperty<float>(degrees ? "Max (deg)" : "Max (m)", &joint.LimitMax, 0.0f, degrees ? 180.0f : 10000.0f);
+                }
+                liveChanged |= EditorUI::TProperty<float>("Spring (Hz)", &joint.SpringFrequency, 0.0f, 100.0f);
+                EditorUI::ItemTooltip("0 = rigid. Softens the limits (and the motor's position target)");
+                if(joint.SpringFrequency > 0.0f)
+                    liveChanged |= EditorUI::TProperty<float>("Spring Damping", &joint.SpringDamping, 0.0f, 10.0f);
+            }
+
+            if(joint.Type == JointType::HINGE || joint.Type == JointType::SLIDER)
+            {
+                liveChanged |= EditorUI::TComboBox("Motor", joint.Motor, MOTOR_MODES);
+                if(joint.Motor != JointMotorMode::OFF)
+                {
+                    const bool hinge = joint.Type == JointType::HINGE;
+                    const char* targetLabel = joint.Motor == JointMotorMode::VELOCITY ? (hinge ? "Target (deg/s)" : "Target (m/s)") : (hinge ? "Target (deg)" : "Target (m)");
+                    liveChanged |= EditorUI::TProperty<float>(targetLabel, &joint.MotorTarget);
+                    liveChanged |= EditorUI::TProperty<float>(hinge ? "Max Torque (Nm)" : "Max Force (N)", &joint.MaxMotorForce, 0.0f, 1000000.0f);
+                }
+            }
+
+            ImGui::BeginDisabled(playing);
+            EditorUI::TProperty<float>("Break Force (N)", &joint.BreakForce, 0.0f, 10000000.0f);
+            EditorUI::ItemTooltip("0 = unbreakable. Above it the joint breaks and OnJointBreak runs");
+            EditorUI::TProperty<float>("Break Torque (Nm)", &joint.BreakTorque, 0.0f, 10000000.0f);
+            ImGui::EndDisabled();
+
+            if(playing)
+            {
+                if(joint.Runtime.Broken)
+                    EditorUI::TString("State", "Broken");
+                else if(!joint.Runtime.IsValid())
+                    EditorUI::TString("State", "Not created (missing bodies?)");
+                else if(joint.Type == JointType::HINGE || joint.Type == JointType::SLIDER || joint.Type == JointType::DISTANCE)
+                    EditorUI::TString("Value", joint.Type == JointType::HINGE ? "%.1f deg" : "%.3f m", Core::GetPhysics()->GetJointValue(joint));
+                if(liveChanged)
+                    Core::GetPhysics()->ApplyJointSettings(joint);
+                return false;
+            }
+
+            ImGui::TableNextColumn();
+            ImGui::TableNextColumn();
+            return EditorUI::Button("REMOVE JOINT");
+        }
+
         template <typename XComponent, bool IsRemoveable = true, typename Func>
         void DrawComponent(Entity& entity, const char* name, Func&& function)
         {
@@ -390,7 +598,8 @@ namespace Surge
             if constexpr(HasActiveProperty_v<XComponent>)
             {
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(5.0f, 5.0f));
-                ImGui::Checkbox("##Active", &component.Active);
+                if(ImGui::Checkbox("##Active", &component.Active))
+                    OnActiveToggled(component);
                 EditorUI::DelayedToolTip(component.Active ? "Enabled" : "Disabled");
                 ImGui::PopStyleVar();
                 ImGui::SameLine(0.0f, 8.0f);
@@ -525,6 +734,8 @@ namespace Surge
         void AddDefault(Entity e) { e.AddComponent<T>(); }
 
         const char* RequiresMesh(Entity e) { return e.HasComponent<MeshComponent>() ? nullptr : "Requires a Mesh component"; }
+        const char* ExcludesCharacter(Entity e) { return e.HasComponent<CharacterControllerComponent>() ? "Has a Character Controller" : nullptr; }
+        const char* ExcludesRigidbody(Entity e) { return e.HasComponent<RigidbodyComponent>() ? "Has a Rigidbody" : nullptr; }
 
         const AddableComponent sAddableComponents[] = {
             { "Camera", "RENDERING", StyleOf<CameraComponent>(), &HasComponentOf<CameraComponent>, &AddDefault<CameraComponent>, nullptr },
@@ -538,13 +749,16 @@ namespace Surge
             { "Particle System", "RENDERING", StyleOf<ParticleSystemComponent>(), &HasComponentOf<ParticleSystemComponent>, &AddDefault<ParticleSystemComponent>, nullptr },
             { "Animator", "RENDERING", StyleOf<AnimatorComponent>(), &HasComponentOf<AnimatorComponent>, &AddDefault<AnimatorComponent>, &RequiresMesh },
 
-            { "Rigidbody", "PHYSICS", StyleOf<RigidbodyComponent>(), &HasComponentOf<RigidbodyComponent>, &AddDefault<RigidbodyComponent>, nullptr },
+            { "Rigidbody", "PHYSICS", StyleOf<RigidbodyComponent>(), &HasComponentOf<RigidbodyComponent>, &AddDefault<RigidbodyComponent>, &ExcludesCharacter },
             { "Box Collider", "PHYSICS", StyleOf<BoxColliderComponent>(), &HasComponentOf<BoxColliderComponent>, &AddDefault<BoxColliderComponent>, nullptr },
             { "Sphere Collider", "PHYSICS", StyleOf<SphereColliderComponent>(), &HasComponentOf<SphereColliderComponent>, &AddDefault<SphereColliderComponent>, nullptr },
             { "Capsule Collider", "PHYSICS", StyleOf<CapsuleColliderComponent>(), &HasComponentOf<CapsuleColliderComponent>, &AddDefault<CapsuleColliderComponent>, nullptr },
             { "Cylinder Collider", "PHYSICS", StyleOf<CylinderColliderComponent>(), &HasComponentOf<CylinderColliderComponent>, &AddDefault<CylinderColliderComponent>, nullptr },
             { "Convex Collider", "PHYSICS", StyleOf<ConvexColliderComponent>(), &HasComponentOf<ConvexColliderComponent>, &AddDefault<ConvexColliderComponent>, &RequiresMesh },
             { "Mesh Collider", "PHYSICS", StyleOf<MeshColliderComponent>(), &HasComponentOf<MeshColliderComponent>, &AddDefault<MeshColliderComponent>, &RequiresMesh },
+            { "Character Controller", "PHYSICS", StyleOf<CharacterControllerComponent>(), &HasComponentOf<CharacterControllerComponent>, &AddDefault<CharacterControllerComponent>, &ExcludesRigidbody },
+            { "Joint", "PHYSICS", StyleOf<JointComponent>(), &HasComponentOf<JointComponent>,
+              [](Entity e) { e.AddComponent<JointComponent>().Joints.emplace_back(); }, nullptr }, // One joint to set up
 
             { "Script", "SCRIPTING & UI", StyleOf<ScriptComponent>(), &HasComponentOf<ScriptComponent>,
               [](Entity e) { e.AddComponent<ScriptComponent>().Scripts.emplace_back(); }, nullptr }, // One empty slot to drop a script on
@@ -1264,60 +1478,61 @@ namespace Surge
         {
             RigidbodyComponent& component = entity.GetComponent<RigidbodyComponent>();
             DrawComponent<RigidbodyComponent>(entity, "Rigidbody", [&entity, &component]() {
+                if(entity.HasComponent<CharacterControllerComponent>())
+                    EditorUI::THint("A Character Controller can't share an entity with a Rigidbody: the character is not created", Colors::Error, 14.0f, "Hint");
 
-                if (entity.GetScene()->IsRunning())
-                    EditorUI::THint("Editing Rigidbody fields in the Inspector during Play does not update the live body (they are read at creation). Lua's RigidbodyC.Layer is the exception.", Colors::TextMuted, 14.0f, "Hint");
-
+                bool changed = false;
                 constexpr auto rbTypeStrings = std::array { "STATIC", "DYNAMIC", "KINEMATIC" };
-                EditorUI::TComboBox("Type", component.Type, rbTypeStrings);
-
-                // Named layers only (Project Settings); a body on a layer that was renamed away still shows its index
-                const PhysicsSettings& physicsSettings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
-                const String& layerName = physicsSettings.LayerNames[PhysicsSettings::ClampLayer(component.Layer)];
-                const String preview = layerName.empty() ? std::format("Layer {}", component.Layer) : std::format("{} [{}]", layerName, component.Layer);
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted("Layer");
-                ImGui::TableNextColumn();
-                ImGui::SetNextItemWidth(-1.0f);
-                if(ImGui::BeginCombo("##Layer", preview.c_str()))
-                {
-                    for(int i = 0; i < PhysicsSettings::MAX_LAYERS; i++)
-                    {
-                        if(physicsSettings.LayerNames[i].empty())
-                            continue;
-
-                        ImGui::PushID(i);
-                        if(ImGui::Selectable(std::format("{} [{}]", physicsSettings.LayerNames[i], i).c_str(), component.Layer == i))
-                            component.Layer = i;
-                        ImGui::PopID();
-                    }
-                    ImGui::EndCombo();
-                }
-
-                if(component.Type != RigidbodyType::STATIC)
-                    EditorUI::TProperty<float>("Mass", &component.Mass, 0.0f, 100000.0f);
+                changed |= EditorUI::TComboBox("Type", component.Type, rbTypeStrings);
+                changed |= LayerCombo(component.Layer);
+                const bool moving = component.Type != RigidbodyType::STATIC;
+                if(component.Type == RigidbodyType::DYNAMIC)
+                    changed |= EditorUI::TProperty<float>("Mass", &component.Mass, 0.001f, 100000.0f);
 
                 EditorUI::TSeparator("Simulation");
                 EditorUI::TProperty<bool>("Interpolate", &component.Interpolate);
-                EditorUI::TProperty<bool>("Use Gravity", &component.UseGravity);
-                EditorUI::TProperty<bool>("Is Sensor", &component.IsSensor);
-                EditorUI::TProperty<bool>("Continuous (CCD)", &component.ContinuousCollision);
+                EditorUI::ItemTooltip("Blends the rendered pose between the last two fixed steps: smooth motion at any frame rate");
+                changed |= EditorUI::TProperty<bool>("Use Gravity", &component.UseGravity);
+                if(component.UseGravity && moving)
+                    changed |= EditorUI::TProperty<float>("Gravity Scale", &component.GravityScale, -10.0f, 10.0f);
+                changed |= EditorUI::TProperty<bool>("Is Sensor", &component.IsSensor);
+                EditorUI::ItemTooltip("Detects overlaps (OnTriggerEnter/Exit) without colliding");
+                if(moving)
+                {
+                    changed |= EditorUI::TProperty<bool>("Continuous (CCD)", &component.ContinuousCollision);
+                    EditorUI::ItemTooltip("Fast bodies don't tunnel through thin walls, costs a cast per step");
+                    changed |= EditorUI::TProperty<bool>("Allow Sleeping", &component.AllowSleeping);
+                    EditorUI::ItemTooltip("Resting bodies stop simulating until something touches them: keep it on for performance");
+                }
 
                 EditorUI::TSeparator("Surface");
-                EditorUI::TProperty<float>("Friction", &component.Friction, 0.0f, 10.0f);
-                EditorUI::TProperty<float>("Bounciness", &component.Bounciness, 0.0f, 1.0f);
+                changed |= EditorUI::TProperty<float>("Friction", &component.Friction, 0.0f, 10.0f);
+                changed |= EditorUI::TProperty<float>("Bounciness", &component.Bounciness, 0.0f, 1.0f);
 
-                if(component.Type != RigidbodyType::STATIC)
+                if(moving)
                 {
                     EditorUI::TSeparator("Damping");
-                    EditorUI::TProperty<float>("Linear", &component.LinearDamping, 0.0f, 100.0f);
-                    EditorUI::TProperty<float>("Angular", &component.AngularDamping, 0.0f, 100.0f);
-
-                    EditorUI::TSeparator("Freeze Rotation");
-                    EditorUI::TProperty<bool>("X Axis", &component.FreezeRotationX);
-                    EditorUI::TProperty<bool>("Y Axis", &component.FreezeRotationY);
-                    EditorUI::TProperty<bool>("Z Axis", &component.FreezeRotationZ);
+                    changed |= EditorUI::TProperty<float>("Linear", &component.LinearDamping, 0.0f, 100.0f);
+                    changed |= EditorUI::TProperty<float>("Angular", &component.AngularDamping, 0.0f, 100.0f);
+                    changed |= EditorUI::TProperty<float>("Max Linear Speed", &component.MaxLinearVelocity, 0.0f, 10000.0f);
+                    changed |= EditorUI::TProperty<float>("Max Angular Speed", &component.MaxAngularVelocity, 0.0f, 1000.0f);
+                    EditorUI::ItemTooltip("Radians per second");
                 }
+
+                if(component.Type == RigidbodyType::DYNAMIC)
+                {
+                    EditorUI::TSeparator("Freeze Position");
+                    changed |= EditorUI::TProperty<bool>("X Axis##Position", &component.FreezePositionX);
+                    changed |= EditorUI::TProperty<bool>("Y Axis##Position", &component.FreezePositionY);
+                    changed |= EditorUI::TProperty<bool>("Z Axis##Position", &component.FreezePositionZ);
+                    EditorUI::TSeparator("Freeze Rotation");
+                    changed |= EditorUI::TProperty<bool>("X Axis##Rotation", &component.FreezeRotationX);
+                    changed |= EditorUI::TProperty<bool>("Y Axis##Rotation", &component.FreezeRotationY);
+                    changed |= EditorUI::TProperty<bool>("Z Axis##Rotation", &component.FreezeRotationZ);
+                }
+
+                if(changed)
+                    ApplyRigidbodyEdit(component);
             });
         }
 
@@ -1325,8 +1540,12 @@ namespace Surge
         {
             BoxColliderComponent& component = entity.GetComponent<BoxColliderComponent>();
             DrawComponent<BoxColliderComponent>(entity, "Box Collider", [&component]() {
-                EditorUI::TProperty<glm::vec3>("Half Extents", &component.HalfExtents, 0.0f, 10000.0f);
+                bool changed = EditorUI::TProperty<glm::vec3>("Half Extents", &component.HalfExtents, 0.0f, 10000.0f);
+                changed |= EditorUI::TProperty<glm::vec3>("Offset", &component.Offset);
+                changed |= EditorUI::TProperty<glm::vec3>("Rotation", &component.Rotation);
                 EditorUI::TProperty<bool>("Show Collider", &component.ShowCollider);
+                if(changed)
+                    MarkColliderDirty(component);
             });
         }
 
@@ -1334,8 +1553,11 @@ namespace Surge
         {
             SphereColliderComponent& component = entity.GetComponent<SphereColliderComponent>();
             DrawComponent<SphereColliderComponent>(entity, "Sphere Collider", [&component]() {
-                EditorUI::TProperty<float>("Radius", &component.Radius, 0.0f, 10000.0f);
+                bool changed = EditorUI::TProperty<float>("Radius", &component.Radius, 0.0f, 10000.0f);
+                changed |= EditorUI::TProperty<glm::vec3>("Offset", &component.Offset);
                 EditorUI::TProperty<bool>("Show Collider", &component.ShowCollider);
+                if(changed)
+                    MarkColliderDirty(component);
             });
         }
 
@@ -1343,9 +1565,14 @@ namespace Surge
         {
             CapsuleColliderComponent& component = entity.GetComponent<CapsuleColliderComponent>();
             DrawComponent<CapsuleColliderComponent>(entity, "Capsule Collider", [&component]() {
-                EditorUI::TProperty<float>("Radius", &component.Radius, 0.0f, 10000.0f);
-                EditorUI::TProperty<float>("Height", &component.Height, 0.0f, 10000.0f);
+                bool changed = EditorUI::TProperty<float>("Radius", &component.Radius, 0.0f, 10000.0f);
+                changed |= EditorUI::TProperty<float>("Height", &component.Height, 0.0f, 10000.0f);
+                EditorUI::ItemTooltip("Total height, caps included");
+                changed |= EditorUI::TProperty<glm::vec3>("Offset", &component.Offset);
+                changed |= EditorUI::TProperty<glm::vec3>("Rotation", &component.Rotation);
                 EditorUI::TProperty<bool>("Show Collider", &component.ShowCollider);
+                if(changed)
+                    MarkColliderDirty(component);
             });
         }
 
@@ -1353,9 +1580,13 @@ namespace Surge
         {
             CylinderColliderComponent& component = entity.GetComponent<CylinderColliderComponent>();
             DrawComponent<CylinderColliderComponent>(entity, "Cylinder Collider", [&component]() {
-                EditorUI::TProperty<float>("Radius", &component.Radius, 0.0f, 10000.0f);
-                EditorUI::TProperty<float>("Height", &component.Height, 0.0f, 10000.0f);
+                bool changed = EditorUI::TProperty<float>("Radius", &component.Radius, 0.0f, 10000.0f);
+                changed |= EditorUI::TProperty<float>("Height", &component.Height, 0.0f, 10000.0f);
+                changed |= EditorUI::TProperty<glm::vec3>("Offset", &component.Offset);
+                changed |= EditorUI::TProperty<glm::vec3>("Rotation", &component.Rotation);
                 EditorUI::TProperty<bool>("Show Collider", &component.ShowCollider);
+                if(changed)
+                    MarkColliderDirty(component);
             });
         }
 
@@ -1365,10 +1596,13 @@ namespace Surge
             DrawComponent<ConvexColliderComponent>(entity, "Convex Collider", [&component, &entity]() {
                 if(entity.HasComponent<MeshComponent>())
                 {
-                    if(EditorUI::TProperty<glm::vec3>("Local Offset", &component.LocalOffset))
+                    bool changed = EditorUI::TProperty<glm::vec3>("Local Offset", &component.LocalOffset);
+                    changed |= EditorUI::TProperty<glm::vec3>("Local Rotation", &component.LocalRotation);
+                    if(changed)
+                    {
                         component.IsDirty = true;
-                    if(EditorUI::TProperty<glm::vec3>("Local Rotation", &component.LocalRotation))
-                        component.IsDirty = true;
+                        MarkColliderDirty(component);
+                    }
                 }
                 else
                     EditorUI::THint("The hull is built from the Mesh component, add one to this entity", Colors::Warning, 14.0f, "Hint");
@@ -1384,14 +1618,103 @@ namespace Surge
                 {
                     if(entity.HasComponent<MeshComponent>())
                     {
-                        EditorUI::TProperty<glm::vec3>("Local Offset", &component.LocalOffset);
-                        EditorUI::TProperty<glm::vec3>("Local Rotation", &component.LocalRotation);
+                        bool changed = EditorUI::TProperty<glm::vec3>("Local Offset", &component.LocalOffset);
+                        changed |= EditorUI::TProperty<glm::vec3>("Local Rotation", &component.LocalRotation);
+                        if(changed)
+                            MarkColliderDirty(component);
                     }
                     EditorUI::TProperty<bool>("Show Collider", &component.ShowCollider);
                     EditorUI::THint("Generated from the mesh triangles, expensive to visualize: turn Show Collider off when done", Colors::TextMuted, 14.0f, "Hint");
                 }
                 else
                     EditorUI::THint("Invalid setup: needs a STATIC or KINEMATIC Rigidbody on this entity", Colors::Error, 14.0f, "Hint");
+            });
+        }
+
+        if(entity.HasComponent<CharacterControllerComponent>())
+        {
+            CharacterControllerComponent& component = entity.GetComponent<CharacterControllerComponent>();
+            DrawComponent<CharacterControllerComponent>(entity, "Character Controller", [&entity, &component]() {
+                if(entity.HasComponent<RigidbodyComponent>())
+                    EditorUI::THint("Remove the Rigidbody: a character moves itself (CharacterControllerC:Move/Jump) and is not created next to one", Colors::Error, 14.0f, "Hint");
+
+                bool shapeChanged = false;
+                bool settingsChanged = false;
+                EditorUI::TSeparator("Capsule");
+                shapeChanged |= EditorUI::TProperty<float>("Radius", &component.Radius, 0.01f, 100.0f);
+                shapeChanged |= EditorUI::TProperty<float>("Height", &component.Height, 0.02f, 100.0f);
+                EditorUI::ItemTooltip("Total height, caps included");
+                shapeChanged |= EditorUI::TProperty<glm::vec3>("Center", &component.Center);
+                EditorUI::ItemTooltip("Capsule center from the entity origin. Height / 2 puts the origin at the feet");
+                shapeChanged |= EditorUI::TProperty<float>("Skin Width", &component.SkinWidth, 0.001f, 0.5f);
+                EditorUI::ItemTooltip("Distance kept from the world, avoids getting stuck in it");
+
+                EditorUI::TSeparator("Movement");
+                settingsChanged |= EditorUI::TSlider<float>("Max Slope", &component.MaxSlopeAngle, 0.0f, 89.0f, "%.0f deg");
+                EditorUI::TProperty<float>("Step Height", &component.StepHeight, 0.0f, 5.0f);
+                EditorUI::ItemTooltip("Stairs and ledges up to this height are walked up");
+                EditorUI::TProperty<float>("Stick To Ground", &component.StickToGround, 0.0f, 5.0f);
+                EditorUI::ItemTooltip("Snaps down this far when walking off a step or down a slope, instead of flying off");
+                EditorUI::TProperty<float>("Gravity Scale", &component.GravityScale, -10.0f, 10.0f);
+
+                EditorUI::TSeparator("Physics");
+                settingsChanged |= LayerCombo(component.Layer);
+                settingsChanged |= EditorUI::TProperty<float>("Mass", &component.Mass, 0.01f, 10000.0f);
+                settingsChanged |= EditorUI::TProperty<float>("Push Strength", &component.PushStrength, 0.0f, 100000.0f);
+                EditorUI::ItemTooltip("Max force (N) it pushes dynamic bodies with");
+                ImGui::BeginDisabled(component.Runtime.IsValid());
+                EditorUI::TProperty<bool>("Inner Body", &component.InnerBody);
+                ImGui::EndDisabled();
+                EditorUI::ItemTooltip("A body follows the character: raycasts, triggers and other characters see it. Set when the character is created");
+                EditorUI::TProperty<bool>("Interpolate", &component.Interpolate);
+                EditorUI::TProperty<bool>("Show Collider", &component.ShowCollider);
+
+                if(component.Runtime.IsValid())
+                {
+                    EditorUI::TSeparator("Live");
+                    constexpr std::array GROUND_STATES = { "GROUNDED", "STEEP", "AIR" };
+                    const glm::vec3 velocity = Core::GetPhysics()->GetCharacterVelocity(component.Runtime);
+                    EditorUI::TString("Ground", "%s", GROUND_STATES[static_cast<size_t>(component.Runtime.GroundState)]);
+                    EditorUI::TString("Velocity", "%.2f, %.2f, %.2f", velocity.x, velocity.y, velocity.z);
+                }
+
+                if(shapeChanged)
+                    component.Runtime.ShapeDirty = true;
+                if(settingsChanged)
+                    Core::GetPhysics()->ApplyCharacterSettings(component);
+            });
+        }
+
+        if(entity.HasComponent<JointComponent>())
+        {
+            JointComponent& component = entity.GetComponent<JointComponent>();
+            DrawComponent<JointComponent>(entity, "Joints", [&entity, &component]() {
+                if(!entity.HasComponent<RigidbodyComponent>())
+                    EditorUI::THint("Joints hold this entity's Rigidbody: add one (and a collider)", Colors::Warning, 14.0f, "Hint");
+
+                const bool playing = static_cast<Editor*>(Core::GetClient())->IsPlaying();
+                int removeIndex = -1;
+                for(size_t i = 0; i < component.Joints.size(); i++)
+                {
+                    JointEntry& joint = component.Joints[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    if(DrawJointEntry(entity, joint, playing))
+                        removeIndex = static_cast<int>(i);
+                    ImGui::PopID();
+                }
+
+                if(!playing)
+                {
+                    ImGui::TableNextColumn();
+                    ImGui::TableNextColumn();
+                    if(EditorUI::Button("ADD JOINT"))
+                    {
+                        JointEntry& joint = component.Joints.emplace_back();
+                        joint.Name = std::format("Joint {}", component.Joints.size());
+                    }
+                }
+                if(removeIndex >= 0)
+                    component.Joints.erase(component.Joints.begin() + removeIndex);
             });
         }
 
@@ -1703,20 +2026,51 @@ namespace Surge
         {
             AudioSourceComponent& component = entity.GetComponent<AudioSourceComponent>();
             DrawComponent<AudioSourceComponent>(entity, "Audio Source", [&component]() {
+                // Values only: a running scene pushes them to the sound after its scripts (Scene::UpdateAudio)
                 AudioEngine* audioEngine = Core::GetAudioEngine();
+                Editor* editor = static_cast<Editor*>(Core::GetClient());
 
                 DrawAssetDropSlot<Audio>("Audio Clip", component.AudioClip, AssetType::AUDIO, "None (Audio)");
                 if(!component.AudioClip)
                     return;
 
-                if(EditorUI::TSlider<float>("Volume", &component.Volume, 0.0f, 2.0f, "%.2f") && component.RuntimeID)
-                    audioEngine->SetVolume(component.RuntimeID, component.Volume);
-                if(EditorUI::TSlider<float>("Pitch", &component.Pitch, 0.1f, 3.0f, "%.2f") && component.RuntimeID)
-                    audioEngine->SetPitch(component.RuntimeID, component.Pitch);
-                if(EditorUI::TProperty<bool>("Loop", &component.Loop) && component.RuntimeID)
-                    audioEngine->SetLooping(component.RuntimeID, component.Loop);
+                // Preview on the Editor's own bus (outside the mixer, never paused)
+                {
+                    const Audio* clip = component.AudioClip->GetAssetType() == AssetType::AUDIO ? static_cast<const Audio*>(component.AudioClip.Raw()) : nullptr;
+                    const bool previewing = clip && audioEngine->GetPreviewClip() == clip;
+                    EditorUI::TLabel("Preview", "Listen to the clip (Editor only, outside the mixer)");
+                    if(EditorUI::Button(previewing ? "STOP##AudioPreview" : "PLAY##AudioPreview", ImVec2(-1.0f, 0.0f)) && clip)
+                    {
+                        if(previewing)
+                            audioEngine->StopPreview();
+                        else
+                            audioEngine->PlayPreview(component.AudioClip.As<Audio>());
+                    }
+                }
+
+                EditorUI::TSlider<float>("Volume", &component.Volume, 0.0f, 2.0f, "%.2f");
+                EditorUI::TSlider<float>("Pitch", &component.Pitch, 0.1f, 3.0f, "%.2f");
+                EditorUI::TProperty<bool>("Loop", &component.Loop);
                 EditorUI::TProperty<bool>("Play On Awake", &component.PlayOnAwake);
+                EditorUI::TSlider<float>("Fade In (s)", &component.FadeInSeconds, 0.0f, 10.0f, "%.2f");
+                EditorUI::ItemTooltip("Play On Awake and AudioSourceC:Play() without a fade argument ramp up over this long");
                 EditorUI::TProperty<bool>("Streaming", &component.IsStreaming);
+
+                // Bus: stored by ID, so renaming a bus in the mixer keeps every source on it
+                const AudioSettings& audioSettings = editor->GetAudioSettings();
+                const int busIndex = audioSettings.FindBusByID(static_cast<uint16_t>(std::clamp(component.Bus, 0, 0xFFFF)));
+                EditorUI::TLabel("Bus", "Mixer bus it plays on (Audio Mixer panel)");
+                ImGui::SetNextItemWidth(-1.0f);
+                if(ImGui::BeginCombo("##Bus", busIndex >= 0 ? audioSettings.Buses[static_cast<size_t>(busIndex)].Name.c_str() : "SFX (missing bus)"))
+                {
+                    for(const AudioBusSettings& bus : audioSettings.Buses)
+                        if(ImGui::Selectable(bus.Name.c_str(), bus.ID == component.Bus))
+                            component.Bus = bus.ID;
+                    ImGui::EndCombo();
+                }
+                EditorUI::TSlider<int>("Priority", &component.Priority, 0, 255);
+                EditorUI::ItemTooltip("At the voice limit (Project Settings > Audio) the lowest priority sound gives its voice up first.\n"
+                                      "Higher = more important: 255 for dialogue/music stingers, 128 default, low for ambience details");
 
                 EditorUI::TSeparator("3D Sound");
                 EditorUI::TProperty<bool>("Spatialized", &component.IsSpatialized);
@@ -1724,11 +2078,19 @@ namespace Surge
                 {
                     constexpr auto attenuationModelStrings = std::array { "NONE", "INVERSE_DISTANCE", "LINEAR_DISTANCE", "EXPONENTIAL_DISTANCE" };
                     EditorUI::TComboBox("Attenuation", component.Attenuation, attenuationModelStrings);
+                    EditorUI::TProperty<float>("Min Distance", &component.MinDistance, 0.0f, 100000.0f);
+                    EditorUI::TProperty<float>("Max Distance", &component.MaxDistance, 0.0f, 100000.0f);
+                }
+                else
+                    EditorUI::TSlider<float>("Pan", &component.Pan, -1.0f, 1.0f, "%.2f");
 
-                    if(EditorUI::TProperty<float>("Min Distance", &component.MinDistance, 0.0f, 100000.0f) && component.RuntimeID)
-                        audioEngine->SetMinDistance(component.RuntimeID, component.MinDistance);
-                    if(EditorUI::TProperty<float>("Max Distance", &component.MaxDistance, 0.0f, 100000.0f) && component.RuntimeID)
-                        audioEngine->SetMaxDistance(component.RuntimeID, component.MaxDistance);
+                // What the engine does with it right now
+                if(editor->IsPlaying())
+                {
+                    const AudioSoundState state = audioEngine->GetState(component.Runtime.Sound);
+                    constexpr std::array<const char*, 4> STATE_NAMES = { "Stopped", "Playing", "Virtual (no voice, keeps time)", "Paused" };
+                    const char* stateName = component.Runtime.Sound.IsValid() ? STATE_NAMES[static_cast<size_t>(state)] : (component.Active ? "No sound (clip not decodable?)" : "Inactive");
+                    EditorUI::TString("State", "%s  %.1f / %.1f s", stateName, audioEngine->GetTime(component.Runtime.Sound), audioEngine->GetLength(component.Runtime.Sound));
                 }
                 EditorUI::THint("Music and long ambience: use OGG with Streaming on. That keeps about 1 MB per minute in memory and no PCM.\n\n"
                         "Short SFX : leave Streaming off.They decode once and every source shares the PCM, so there’s no decoding while playing.\n"
@@ -1738,8 +2100,14 @@ namespace Surge
 
         if(entity.HasComponent<AudioListenerComponent>())
         {
-            DrawComponent<AudioListenerComponent>(entity, "Audio Listener", []() {
-                EditorUI::THint("Hears the scene's 3D sounds from this entity. Keep one active listener per scene", Colors::TextMuted, 14.0f, "Hint");
+            DrawComponent<AudioListenerComponent>(entity, "Audio Listener", [&entity]() {
+                // Only the first active one hears: a second one is a silent mistake, say so
+                Uint active = 0;
+                for(const auto [listenerEntity, listener] : entity.GetScene()->GetRegistry().view<AudioListenerComponent>().each())
+                    active += listener.Active ? 1u : 0u;
+                if(active > 1)
+                    EditorUI::THint("More than one active Audio Listener in this scene: only the first one is used", Colors::Warning, 14.0f, "Warning");
+                EditorUI::THint("Hears the scene's 3D sounds from this entity (position + facing). Without one, the primary camera listens", Colors::TextMuted, 14.0f, "Hint");
             });
         }
     }

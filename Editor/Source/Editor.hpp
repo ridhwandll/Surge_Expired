@@ -60,6 +60,7 @@ namespace Surge
         const Project& GetCurrentProject() const { return mCurrentProject; }
         const Path& GetProjectFilePath() const { return mProjectFilePath; }
         PhysicsSettings& GetPhysicsSettings() { return mCurrentProject.Physics; } // Project Settings panel, applied with Physics::ApplySettings
+        AudioSettings& GetAudioSettings() { return mCurrentProject.Audio; }       // Audio Mixer / Project Settings, applied with AudioEngine::ApplySettings
         Project& GetCurrentProjectForEdit() { return mCurrentProject; }           // Project Settings panel, SaveProject() after a change
         void SaveProject(); // Writes the .surgeproj
         void LoadStartupScene(); // The scene that was open last time, the project's start scene otherwise

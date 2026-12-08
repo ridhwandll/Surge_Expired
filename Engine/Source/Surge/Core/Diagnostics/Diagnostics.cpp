@@ -249,6 +249,7 @@ namespace Surge
             physics->SetStepTiming(enabled);
             mLastPhysicsSeconds = physics->GetStats().StepSeconds;
             mLastPhysicsSteps = physics->GetStats().Steps;
+            mLastPhysicsQueries = physics->GetStats().Queries;
         }
         if(Renderer* renderer = Core::GetRenderer())
         {
@@ -284,6 +285,8 @@ namespace Surge
             mPhysicsSum += mFramePhysicsMs;
             mPhysicsPeak = std::max(mPhysicsPeak, mFramePhysicsMs);
             mPhysicsStepsSum += static_cast<double>(stats.Steps - mLastPhysicsSteps);
+            mPhysicsQueriesSum += static_cast<double>(stats.Queries - mLastPhysicsQueries);
+            mLastPhysicsQueries = stats.Queries;
             mLastPhysicsSeconds = stats.StepSeconds;
             mLastPhysicsSteps = stats.Steps;
         }
@@ -367,6 +370,9 @@ namespace Surge
         mCounters.PhysicsBodies = static_cast<Uint>(totalBodies);
         mCounters.PhysicsActiveBodies = static_cast<Uint>(activeBodies);
         mCounters.PhysicsShapeCache = physics->GetShapeCacheSize();
+        mCounters.PhysicsCharacters = physics->GetCharacterCount();
+        mCounters.PhysicsJoints = physics->GetJointCount();
+        mCounters.PhysicsMaxBodies = physics->GetMaxBodies();
 
         const AudioStats audio = Core::GetAudioEngine()->GetStats();
         mCounters.AudioSounds = audio.Sounds;
@@ -377,6 +383,14 @@ namespace Surge
         mCounters.AudioSampleRate = audio.SampleRate;
         mCounters.AudioChannels = audio.Channels;
         mCounters.AudioRunning = audio.Running;
+        mCounters.AudioVoices = audio.Voices;
+        mCounters.AudioMaxVoices = audio.MaxVoices;
+        mCounters.AudioVirtualVoices = audio.VirtualVoices;
+        mCounters.AudioOneShots = audio.OneShots;
+        mCounters.AudioCachedOneShots = audio.CachedOneShots;
+        mCounters.AudioStolenPerSecond = audio.StolenPerSecond;
+        mCounters.AudioDroppedPerSecond = audio.DroppedPerSecond;
+        mCounters.AudioMusicPlaying = audio.MusicPlaying;
     }
 
     void Diagnostics::Publish()
@@ -394,6 +408,7 @@ namespace Surge
         mTimings.PhysicsMs = mPhysicsSum / frameSamples;
         mTimings.PhysicsMaxMs = mPhysicsPeak;
         mTimings.PhysicsStepsPerFrame = static_cast<float>(mPhysicsStepsSum / frameSamples);
+        mTimings.PhysicsQueriesPerFrame = static_cast<float>(mPhysicsQueriesSum / frameSamples);
         mTimings.RenderMs = mRenderSum / frameSamples;
         mTimings.RenderMaxMs = mRenderPeak;
         mTimings.NetworkMs = mNetworkSum / frameSamples;
@@ -451,6 +466,7 @@ namespace Surge
         mRenderSum = mRenderPeak = 0.0f;
         mNetworkSum = 0.0f;
         mPhysicsStepsSum = 0.0;
+        mPhysicsQueriesSum = 0.0;
         mLuaAllocKBSum = mLuaAllocsSum = 0.0;
         mFrameSamples = 0;
         mWindowTime = 0.0f;

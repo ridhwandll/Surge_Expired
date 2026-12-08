@@ -3,6 +3,7 @@
 #include "Surge/Core/Core.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Physics/Physics.hpp"
+#include "Surge/Audio/AudioEngine.hpp"
 #include "Surge/Graphics/UISystem/UIManager.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 
@@ -24,6 +25,7 @@ namespace Surge
             Log<Severity::Fatal>("[Player] No project at {}, export the game again", projectPath.string());
         mCurrentProject = std::move(openedProject);
         Core::GetPhysics()->ApplySettings(mCurrentProject.Physics);
+        Core::GetAudioEngine()->ApplySettings(mCurrentProject.Audio);
         mActiveScene = CreateRuntimeScene(mCurrentProject.StartScene);
         if(!mActiveScene)
         {
@@ -63,7 +65,8 @@ namespace Surge
         Core::GetRenderer()->GetUIManager().ClearCanvases(); // Roots set with SetUIRoot() by the old scene's scripts
 
         // The old scene is gone: collect its Lua garbage first (dead userdata still hold asset Refs), then free what only it used
-        // (the next scene already holds its own assets, shared ones stay)
+        // (the next scene already holds its own assets, shared ones stay). Cached one-shot sounds let go of their clips too
+        Core::GetAudioEngine()->ReleaseIdleSounds();
         Core::GetScriptEngine()->CollectGarbage();
         mAssetManager->UnloadUnreferenced();
 

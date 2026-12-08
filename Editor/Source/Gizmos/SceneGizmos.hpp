@@ -11,6 +11,7 @@ namespace Surge
     class RuntimeCamera;
     class AnimatorRuntime;
     struct ParticleSystemComponent;
+    struct JointComponent;
 
     struct GizmoSettings
     {
@@ -62,6 +63,8 @@ namespace Surge
         void DrawDirectionalLight(const glm::vec3& origin, const glm::vec3& direction, ImU32 color, float thickness);
         void DrawParticleShapes(const ParticleSystemComponent& particles, const glm::mat4& world, ImU32 color, float thickness);
         void DrawSkeleton(const AnimatorRuntime& runtime, ImU32 color, float thickness);
+        void DrawCapsule(const glm::vec3& center, float radius, float height, ImU32 color, float thickness); // Standing along Y
+        void DrawJoints(Scene& scene, entt::entity entity, const JointComponent& joints, float alpha, float thickness);
         void DrawIcons(Scene& scene, entt::entity selectedHandle, bool allowHover);
 
     private:

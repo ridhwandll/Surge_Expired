@@ -119,6 +119,8 @@ namespace Surge
         void DrawGrid();
         void DrawList();
         void DrawTile(Item& item, int index, const ImVec2& pos, const ImVec2& size);
+        bool IsPreviewingAudio(AssetID id) const; // The Editor preview plays this clip
+        void ToggleAudioPreview(AssetID id);
         void DrawItemIcon(ImDrawList* drawList, const Item& item, const ImVec2& min, const ImVec2& max, float alpha);
         void DrawRenameField(float width);
         void HandleItemInteraction(Item& item, bool selected);

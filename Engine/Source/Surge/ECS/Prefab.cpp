@@ -152,6 +152,15 @@ namespace Surge
             }
             if(UICanvasComponent* canvas = registry.try_get<UICanvasComponent>(entity.Raw()))
                 VisitFieldReferences(canvas->Fields, visitor);
+            if(JointComponent* joints = registry.try_get<JointComponent>(entity.Raw()))
+            {
+                for(JointEntry& joint : joints->Joints)
+                {
+                    uint64_t id = joint.ConnectedEntity.Get();
+                    visitor(id);
+                    joint.ConnectedEntity = UUID(id);
+                }
+            }
         }
 
         void ForEachEntityReference(Entity entity, const std::function<void(uint64_t& entityID)>& visitor)

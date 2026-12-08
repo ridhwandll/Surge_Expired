@@ -88,7 +88,7 @@ namespace Surge::PrefabEditing
             return item.Path.size() > componentKey.size() && item.Path.starts_with(componentKey) && item.Path[componentKey.size()] == '.';
         }
 
-        // Entity references in a component's JSON: script lists ("Scripts"[i]."Fields") and canvas fields ("Fields")
+        // Entity references in a component's JSON: script lists ("Scripts"[i]."Fields"), canvas fields ("Fields") and joints ("Joints"[i]."ConnectedEntity")
         template<typename MapFn>
         void RemapJsonReferences(Json& component, const MapFn& map)
         {
@@ -131,6 +131,16 @@ namespace Surge::PrefabEditing
             }
             if(const auto fields = component.find("Fields"); fields != component.end())
                 remapFields(*fields);
+            if(const auto joints = component.find("Joints"); joints != component.end() && joints->is_array())
+            {
+                for(Json& joint : *joints)
+                {
+                    if(!joint.is_object())
+                        continue;
+                    if(const auto connected = joint.find("ConnectedEntity"); connected != joint.end() && connected->is_number() && connected->get<uint64_t>() != 0)
+                        *connected = map(connected->get<uint64_t>());
+                }
+            }
         }
 
         // The prefab's entity UUIDs
@@ -507,6 +517,8 @@ namespace Surge::PrefabEditing
                     overrides.emplace_back(sources[i], SurgeReflect::GetReflection<ScriptComponent>()->GetName() + ".Scripts");
                 if(copies[i].HasComponent<UICanvasComponent>())
                     overrides.emplace_back(sources[i], SurgeReflect::GetReflection<UICanvasComponent>()->GetName() + ".Fields");
+                if(copies[i].HasComponent<JointComponent>())
+                    overrides.emplace_back(sources[i], SurgeReflect::GetReflection<JointComponent>()->GetName() + ".Joints");
             }
         }
         if(nested > 0)

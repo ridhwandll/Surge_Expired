@@ -12,6 +12,7 @@ namespace Surge
     class Scene;
     class Script;
     struct ScriptInstance;
+    struct ContactPoint;
 
     // Running totals since Initialize, Diagnostics turns them into per frame numbers
     struct ScriptStats
@@ -48,10 +49,14 @@ namespace Surge
         void CallOnLateUpdate(ScriptInstance& instance, float deltaTime);
         void CallOnFixedUpdate(ScriptInstance& instance, float fixedDeltaTime);
         void CallOnDestroy(ScriptInstance& instance);
-        void CallOnCollisionEnter(ScriptInstance& instance, Entity other);
-        void CallOnCollisionExit(ScriptInstance& instance, Entity other);
-        void CallOnTriggerEnter(ScriptInstance& instance, Entity other);
-        void CallOnTriggerExit(ScriptInstance& instance, Entity other);
+        // Contact callbacks get a third argument, 'hit' (Point, Normal toward the receiver, Speed): one table shared by every call and filled in
+        // place, valid during the call only (copy the vectors to keep them)
+        void CallOnCollisionEnter(ScriptInstance& instance, Entity other, const ContactPoint& contact);
+        void CallOnCollisionExit(ScriptInstance& instance, Entity other, const ContactPoint& contact);
+        void CallOnTriggerEnter(ScriptInstance& instance, Entity other, const ContactPoint& contact);
+        void CallOnTriggerExit(ScriptInstance& instance, Entity other, const ContactPoint& contact);
+        void CallOnControllerHit(ScriptInstance& instance, Entity other, const ContactPoint& contact); // A character touched something
+        void CallOnJointBreak(ScriptInstance& instance, const String& jointName, Entity other);      // other: nil in Lua for a world joint
 
         // Script time (Lua: Time.*). The running scene advances it once per frame with the scaled and the real delta time
         void AdvanceTime(float deltaTime, float unscaledDeltaTime);

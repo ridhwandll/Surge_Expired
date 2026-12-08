@@ -2112,6 +2112,15 @@ namespace Surge
                         add(layer, "physics layer");
                 }
                 break;
+            case LuaCallRules::Role::BUS:
+                for(const AudioBusSettings& bus : static_cast<Editor*>(Core::GetClient())->GetAudioSettings().Buses)
+                    add(bus.Name, "audio bus");
+                break;
+            case LuaCallRules::Role::SNAPSHOT:
+                add(AudioSettings::DEFAULT_SNAPSHOT, "audio snapshot (the mixer's bus settings)");
+                for(const AudioSnapshot& snapshot : static_cast<Editor*>(Core::GetClient())->GetAudioSettings().Snapshots)
+                    add(snapshot.Name, "audio snapshot");
+                break;
         }
     }
 

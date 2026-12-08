@@ -12,7 +12,10 @@
 #include <Jolt/Renderer/DebugRenderer.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
+#include <array>
+#include <span>
 
 namespace Surge
 {
@@ -21,9 +24,22 @@ namespace Surge
     static constexpr ImU32 SELECTION_COLOR = EditorUI::ToU32(EditorUI::Colors::Accent); // Matches the ImGuizmo selection color (see SceneViewport::SetupManipulatorStyle)
     static constexpr ImU32 AUDIO_COLOR = EditorUI::ToU32(EditorUI::Colors::Gizmo::AudioRange);
 
-    // ConvexColliderComponent hulls are expensive to build, rebuilt only when the component is dirty or the selection changed
+    // ConvexColliderComponent hulls are expensive to build, rebuilt only when the component is dirty, the selection or its scale changed
     static JPH::ShapeRefC sConvexShapeCache = nullptr;
     static entt::entity sConvexShapeOwner = entt::null;
+    static glm::vec3 sConvexShapeScale = glm::vec3(1.0f);
+    static glm::vec3 sConvexShapeOffset = glm::vec3(0.0f); // Undo restores the fields without marking the component dirty
+    static glm::vec3 sConvexShapeRotation = glm::vec3(0.0f);
+
+    // The selection's colliders as the body would get them (world scale baked into the sizes)
+    static JPH::ShapeRefC BuildColliderShape(Scene& scene, Entity entity, const glm::vec3& scale)
+    {
+        std::array<ColliderShapeDesc, MAX_COLLIDERS_PER_BODY> descs;
+        const Uint count = scene.BuildColliderDescs(entity.Raw(), descs.data());
+        if(count == 0)
+            return nullptr;
+        return Core::GetPhysics()->CreateShape(std::span<const ColliderShapeDesc>(descs.data(), count), scale, static_cast<Uint>(entity.Raw()));
+    }
 
     // Keeps the hue of a light color but lifts dark/low intensity ones so the gizmo stays visible
     static glm::vec3 GetDisplayColor(const glm::vec3& color)
@@ -60,30 +76,37 @@ namespace Surge
         if(!selected || selected.GetScene() != &scene)
             return;
 
-        const TransformComponent& transformComp = selected.GetComponent<TransformComponent>();
-
         if(mSettings.ShowColliders && IsColliderShown(selected))
         {
+            // World pose like the body's: parents included, scale baked into the shape
+            const glm::mat4 world = scene.GetWorldMatrix(selected.Raw());
+            const glm::vec3 scale(glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])), glm::length(glm::vec3(world[2])));
+            const glm::vec3 safeScale = glm::max(scale, glm::vec3(1e-6f));
+            const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(glm::vec3(world[0]) / safeScale.x, glm::vec3(world[1]) / safeScale.y, glm::vec3(world[2]) / safeScale.z)));
+
             JPH::ShapeRefC shape;
             if(ConvexColliderComponent* convexComp = selected.HasComponent<ConvexColliderComponent>() ? &selected.GetComponent<ConvexColliderComponent>() : nullptr)
             {
-                if(!sConvexShapeCache || convexComp->IsDirty || sConvexShapeOwner != (entt::entity)selected)
+                if(!sConvexShapeCache || convexComp->IsDirty || sConvexShapeOwner != selected.Raw() || sConvexShapeScale != scale ||
+                   sConvexShapeOffset != convexComp->LocalOffset || sConvexShapeRotation != convexComp->LocalRotation)
                 {
-                    sConvexShapeCache = Core::GetPhysics()->CreateShape(selected);
-                    sConvexShapeOwner = (entt::entity)selected;
+                    sConvexShapeOffset = convexComp->LocalOffset;
+                    sConvexShapeRotation = convexComp->LocalRotation;
+                    sConvexShapeCache = BuildColliderShape(scene, selected, scale);
+                    sConvexShapeOwner = selected.Raw();
+                    sConvexShapeScale = scale;
                     convexComp->IsDirty = false;
                 }
                 shape = sConvexShapeCache;
             }
             else
-                shape = Core::GetPhysics()->CreateShape(selected);
+                shape = BuildColliderShape(scene, selected, scale);
 
             if(shape)
             {
-                // Shape::Draw takes the center of mass transform: the body sits at the entity (local transform), its COM offset rotated into place
-                const glm::quat q = glm::quat(glm::radians(transformComp.Rotation));
+                // Shape::Draw takes the center of mass transform: the body sits at the entity, its COM offset rotated into place
                 const JPH::Quat joltRotation = JPH::Quat(q.x, q.y, q.z, q.w);
-                JPH::Vec3 joltPosition = JPH::Vec3(transformComp.Position.x, transformComp.Position.y, transformComp.Position.z);
+                JPH::Vec3 joltPosition = JPH::Vec3(world[3].x, world[3].y, world[3].z);
                 joltPosition = joltPosition + joltRotation * shape->GetCenterOfMass();
 
                 const JPH::RMat44 joltTransform = JPH::RMat44::sRotationTranslation(joltRotation, joltPosition);
@@ -185,6 +208,30 @@ namespace Surge
 
                 const float alpha = (isSelected ? 0.85f : 0.4f) * (particles.Active ? 1.0f : 0.5f);
                 DrawParticleShapes(particles, transform.GetTransform(), EditorUI::ScaleAlpha(EditorUI::ToU32(EditorUI::Colors::Component::Particles), alpha), isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS);
+            }
+        }
+
+        if(mSettings.ShowColliders)
+        {
+            // Character capsules: unrotated like the character itself, Center offsets them from the entity origin
+            for(const auto& [entity, cc] : registry.view<CharacterControllerComponent>().each())
+            {
+                const bool isSelected = entity == selectedHandle;
+                if((!isSelected && !wireForAll) || !cc.ShowCollider)
+                    continue;
+
+                const float alpha = (isSelected ? 0.9f : 0.45f) * (cc.Active ? 1.0f : 0.5f);
+                const glm::vec3 origin = glm::vec3(scene.GetWorldMatrix(entity)[3]);
+                DrawCapsule(origin + cc.Center, cc.Radius, cc.Height, EditorUI::ScaleAlpha(EditorUI::ToU32(EditorUI::Colors::Component::Character), alpha),
+                            isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS);
+            }
+
+            for(const auto& [entity, joints] : registry.view<JointComponent>().each())
+            {
+                const bool isSelected = entity == selectedHandle;
+                if(!isSelected && !wireForAll)
+                    continue;
+                DrawJoints(scene, entity, joints, (isSelected ? 0.95f : 0.45f) * (joints.Active ? 1.0f : 0.5f), isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS);
             }
         }
 
@@ -422,8 +469,110 @@ namespace Surge
         ImGui::Checkbox("Wire Gizmos For All", &mSettings.ShowWireForAll);
         ImGui::SetItemTooltip("Frustums and light/audio ranges for every entity instead of only the selected one");
         ImGui::Checkbox("Colliders", &mSettings.ShowColliders);
+        ImGui::SetItemTooltip("Collider shapes of the selection, character capsules and joints (anchors, axes, limits)");
         ImGui::Checkbox("Skeletons", &mSettings.ShowSkeletons);
         ImGui::SetItemTooltip("Joint hierarchy of the selected entity's Animator");
+    }
+
+    void SceneGizmos::DrawCapsule(const glm::vec3& center, float radius, float height, ImU32 color, float thickness)
+    {
+        const glm::vec3 up(0.0f, 1.0f, 0.0f);
+        const glm::vec3 x(1.0f, 0.0f, 0.0f);
+        const glm::vec3 z(0.0f, 0.0f, 1.0f);
+        const float halfCylinder = std::max(height * 0.5f - radius, 0.0f);
+        const glm::vec3 top = center + up * halfCylinder;
+        const glm::vec3 bottom = center - up * halfCylinder;
+
+        mCanvas.DrawCircle3D(top, x, z, radius, color, thickness);
+        mCanvas.DrawCircle3D(bottom, x, z, radius, color, thickness);
+        for(const glm::vec3& side : { x, -x, z, -z })
+            mCanvas.DrawLine3D(top + side * radius, bottom + side * radius, color, thickness);
+
+        // Caps: half circles in the XY and ZY planes
+        constexpr int SEGMENTS = 12;
+        for(const glm::vec3& side : { x, z })
+        {
+            glm::vec3 topArc[SEGMENTS + 1];
+            glm::vec3 bottomArc[SEGMENTS + 1];
+            for(int i = 0; i <= SEGMENTS; i++)
+            {
+                const float angle = glm::pi<float>() * static_cast<float>(i) / static_cast<float>(SEGMENTS);
+                const glm::vec3 offset = side * std::cos(angle) * radius;
+                const float rise = std::sin(angle) * radius;
+                topArc[i] = top + offset + up * rise;
+                bottomArc[i] = bottom + offset - up * rise;
+            }
+            mCanvas.DrawPolyline3D(topArc, SEGMENTS + 1, false, color, thickness);
+            mCanvas.DrawPolyline3D(bottomArc, SEGMENTS + 1, false, color, thickness);
+        }
+    }
+
+    // Anchor (small sphere), a line to what it holds, the axis of hinges/sliders and their limits. Sizes follow the screen, not the scene
+    void SceneGizmos::DrawJoints(Scene& scene, entt::entity entity, const JointComponent& joints, float alpha, float thickness)
+    {
+        const glm::mat4 world = scene.GetWorldMatrix(entity);
+        const ImU32 color = EditorUI::ScaleAlpha(EditorUI::ToU32(EditorUI::Colors::Component::Joint), alpha);
+        const ImU32 limitColor = EditorUI::ScaleAlpha(EditorUI::ToU32(EditorUI::Colors::Gizmo::JointLimit), alpha);
+        for(const JointEntry& joint : joints.Joints)
+        {
+            const ImU32 jointColor = joint.Enabled && !joint.Runtime.Broken ? color : EditorUI::ScaleAlpha(color, 0.4f);
+            const glm::vec3 anchor = glm::vec3(world * glm::vec4(joint.Anchor, 1.0f));
+            const float unit = mCanvas.GetWorldPerPixel(anchor) * 14.0f;
+            mCanvas.DrawWireSphere(anchor, unit * 0.25f, jointColor, thickness);
+
+            // The other end: the connected entity (its anchor for DISTANCE), or the anchor in world space for a DISTANCE joint to the world
+            const Entity connected = joint.ConnectedEntity.Get() != 0 ? scene.FindEntityByUUID(joint.ConnectedEntity) : Entity();
+            if(connected)
+            {
+                const glm::mat4 connectedWorld = scene.GetWorldMatrix(connected.Raw());
+                const glm::vec3 end = joint.Type == JointType::DISTANCE ? glm::vec3(connectedWorld * glm::vec4(joint.ConnectedAnchor, 1.0f)) : glm::vec3(connectedWorld[3]);
+                mCanvas.DrawLine3D(anchor, end, jointColor, thickness);
+            }
+            else if(joint.Type == JointType::DISTANCE)
+                mCanvas.DrawLine3D(anchor, joint.ConnectedAnchor, jointColor, thickness);
+
+            if(joint.Type != JointType::HINGE && joint.Type != JointType::SLIDER)
+                continue;
+
+            const glm::vec3 axisRaw = glm::mat3(world) * joint.Axis;
+            const float axisLength = glm::length(axisRaw);
+            if(axisLength < 1e-6f)
+                continue;
+            const glm::vec3 axis = axisRaw / axisLength;
+            mCanvas.DrawArrow3D(anchor, anchor + axis * unit * 2.0f, unit * 0.4f, jointColor, thickness);
+            if(!joint.LimitsEnabled)
+                continue;
+
+            if(joint.Type == JointType::HINGE)
+            {
+                // Arc from LimitMin to LimitMax around the axis, starting from a perpendicular direction (where Jolt measures 0)
+                glm::vec3 u, v;
+                GizmoCanvas::GetPerpendicularBasis(axis, u, v);
+                const float minAngle = glm::radians(std::clamp(joint.LimitMin, -180.0f, 0.0f));
+                const float maxAngle = glm::radians(std::clamp(joint.LimitMax, 0.0f, 180.0f));
+                constexpr int SEGMENTS = 24;
+                glm::vec3 arc[SEGMENTS + 1];
+                for(int i = 0; i <= SEGMENTS; i++)
+                {
+                    const float angle = minAngle + (maxAngle - minAngle) * static_cast<float>(i) / static_cast<float>(SEGMENTS);
+                    arc[i] = anchor + (u * std::cos(angle) + v * std::sin(angle)) * unit * 1.5f;
+                }
+                mCanvas.DrawPolyline3D(arc, SEGMENTS + 1, false, limitColor, thickness);
+                mCanvas.DrawLine3D(anchor, arc[0], limitColor, thickness);
+                mCanvas.DrawLine3D(anchor, arc[SEGMENTS], limitColor, thickness);
+            }
+            else
+            {
+                // Travel along the axis, meters from where it was placed
+                const glm::vec3 from = anchor + axis * std::min(joint.LimitMin, 0.0f);
+                const glm::vec3 to = anchor + axis * std::max(joint.LimitMax, 0.0f);
+                glm::vec3 u, v;
+                GizmoCanvas::GetPerpendicularBasis(axis, u, v);
+                mCanvas.DrawLine3D(from, to, limitColor, thickness);
+                mCanvas.DrawLine3D(from - u * unit * 0.4f, from + u * unit * 0.4f, limitColor, thickness);
+                mCanvas.DrawLine3D(to - u * unit * 0.4f, to + u * unit * 0.4f, limitColor, thickness);
+            }
+        }
     }
 
     void SceneGizmos::DrawSkeleton(const AnimatorRuntime& runtime, ImU32 color, float thickness)

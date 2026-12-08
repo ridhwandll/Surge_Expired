@@ -291,6 +291,24 @@ namespace Surge
     }
 
     SURGE_RAPTOR_FIELDS(PrefabOverride, v.Source, v.Path)
+
+    static void Rapt0RSerialize(Rapt0R::Writer& writer, const JointEntry& joint)
+    {
+        writer.Write(joint.Name, joint.Type, joint.ConnectedEntity, joint.Enabled, joint.Anchor, joint.ConnectedAnchor, joint.Axis,
+                     joint.LimitsEnabled, joint.LimitMin, joint.LimitMax, joint.SpringFrequency, joint.SpringDamping,
+                     joint.Motor, joint.MotorTarget, joint.MaxMotorForce, joint.BreakForce, joint.BreakTorque, joint.CollideConnected);
+    }
+
+    static void Rapt0RDeserialize(Rapt0R::Reader& reader, JointEntry& joint)
+    {
+        if(!reader.Read(joint.Name, joint.Type, joint.ConnectedEntity, joint.Enabled, joint.Anchor, joint.ConnectedAnchor, joint.Axis,
+                        joint.LimitsEnabled, joint.LimitMin, joint.LimitMax, joint.SpringFrequency, joint.SpringDamping,
+                        joint.Motor, joint.MotorTarget, joint.MaxMotorForce, joint.BreakForce, joint.BreakTorque, joint.CollideConnected))
+            return;
+
+        if(!IsEnumInRange(joint.Type, JointType::SLIDER) || !IsEnumInRange(joint.Motor, JointMotorMode::POSITION))
+            reader.SetError(Rapt0R::ErrorCode::CORRUPT_DATA);
+    }
 }
 
 namespace Surge::SceneBinary
@@ -333,6 +351,8 @@ namespace Surge::SceneBinary
             }
             else if constexpr(std::is_same_v<T, UICanvasComponent>)
                 writer.Write(comp.Fields); // PrefabInstanceComponent: only its reflected Prefab ID, the rest is in the editor section
+            else if constexpr(std::is_same_v<T, JointComponent>)
+                writer.Write(comp.Joints);
         }
     }
 
@@ -373,6 +393,16 @@ namespace Surge::SceneBinary
             }
             else if constexpr(std::is_same_v<T, UICanvasComponent>)
                 reader.Read(comp.Fields);
+            else if constexpr(std::is_same_v<T, JointComponent>)
+            {
+                Uint count = 0;
+                if(!reader.Read(count) || !reader.EnsureElements(count))
+                    return;
+                comp.Joints.clear();
+                comp.Joints.resize(count);
+                for(Uint i = 0; i < count && !reader.HasError(); i++)
+                    reader.Read(comp.Joints[i]);
+            }
         }
     }
 

@@ -16,8 +16,8 @@ namespace Surge
     // checks and the code checks (LuaDiagnostics). A script's problems go to the Console as errors whenever they change ("<path>.lua:<line>:
     // ...", the Console opens it in the Script Editor), and any problem in any script blocks Play.
     // Built for big projects, nothing here walks every script in one frame:
-    //   - the registry is snapshotted (LuaDiagnostics::Project, indices built once) only when AssetManager::GetRegistryVersion or the physics
-    //     layers change; script write times are polled a few per frame, round robin
+    //   - the registry is snapshotted (LuaDiagnostics::Project, indices built once) only when AssetManager::GetRegistryVersion, the physics
+    //     layers or the audio buses/snapshots change; script write times are polled a few per frame, round robin
     //   - work is time sliced (a budget per frame): changed scripts are parsed first (symbols, ---@class types, _G writes), then checked once
     //     every parse is done, so a script never sees another one half known. Results that depend on other scripts (the project, the ---@class
     //     types, modules' annotated surface, _G writes) re-check every script only when those change, hashed
@@ -89,7 +89,7 @@ namespace Surge
 
         LuaDiagnostics::Project mProject;
         uint64_t mRegistryVersion = UINT64_MAX;
-        uint64_t mLayersHash = 0;
+        uint64_t mNamesHash = 0; // Physics layers + audio buses/snapshots: what the string rules check besides the registry
         uint64_t mProjectHash = 0;
         uint64_t mContextHash = 0;
         bool mContextDirty = true;

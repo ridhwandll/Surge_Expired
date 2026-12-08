@@ -16,7 +16,7 @@
                                 ::Surge::ScriptComponent, ::Surge::TextComponent, ::Surge::UICanvasComponent, \
                                 ::Surge::AudioListenerComponent, ::Surge::AudioSourceComponent, ::Surge::ParticleSystemComponent, \
                                 ::Surge::AnimatorComponent, ::Surge::RendererSettingsComponent, ::Surge::PrefabInstanceComponent, \
-                                ::Surge::PrefabLinkComponent
+                                ::Surge::PrefabLinkComponent, ::Surge::CharacterControllerComponent, ::Surge::JointComponent
 
 namespace Surge
 {

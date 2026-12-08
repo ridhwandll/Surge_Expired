@@ -6,7 +6,12 @@
 
 namespace Surge
 {
-    SURGE_RAPTOR_FIELDS(PhysicsSettings, v.Gravity, v.FixedRate, v.CollisionSubsteps, v.LayerNames, v.CollisionMatrix)
+    SURGE_RAPTOR_FIELDS(PhysicsSettings, v.Gravity, v.FixedRate, v.CollisionSubsteps, v.MaxBodies, v.LayerNames, v.CollisionMatrix)
+    SURGE_RAPTOR_FIELDS(AudioBusSettings, v.Name, v.ID, v.Parent, v.Volume, v.LowPassHz, v.Muted, v.PausesWithGame)
+    SURGE_RAPTOR_FIELDS(AudioDuckRule, v.Target, v.Trigger, v.AmountDb, v.AttackSeconds, v.ReleaseSeconds)
+    SURGE_RAPTOR_FIELDS(AudioSnapshotBus, v.Bus, v.Volume, v.LowPassHz)
+    SURGE_RAPTOR_FIELDS(AudioSnapshot, v.Name, v.Buses)
+    SURGE_RAPTOR_FIELDS(AudioSettings, v.Buses, v.DuckRules, v.Snapshots, v.MaxVoicesMobile, v.MaxVoicesDesktop, v.MaxInstancesPerClip, v.RepeatGuardMs, v.NextBusID)
 
     bool Project::LoadCooked(const Path& path)
     {
@@ -20,7 +25,7 @@ namespace Surge
 
         Project project;
         Rapt0R::Reader reader = file.GetPayload();
-        if(!reader.Read(project.Name, project.Version, project.StartScene, project.Physics) || project.Name.empty())
+        if(!reader.Read(project.Name, project.Version, project.StartScene, project.Physics, project.Audio) || project.Name.empty())
         {
             Log<Severity::Error>("[Project] '{}' is truncated or corrupted", path.string());
             return false;
@@ -28,6 +33,8 @@ namespace Surge
 
         project.Physics.FixedRate = std::clamp(project.Physics.FixedRate, PhysicsSettings::MIN_FIXED_RATE, PhysicsSettings::MAX_FIXED_RATE);
         project.Physics.CollisionSubsteps = std::clamp(project.Physics.CollisionSubsteps, 1, PhysicsSettings::MAX_SUBSTEPS);
+        project.Physics.MaxBodies = std::clamp(project.Physics.MaxBodies, PhysicsSettings::MIN_BODIES, PhysicsSettings::MAX_BODIES);
+        project.Audio.Sanitize(); // Counts, IDs, parent chains and ranges: the AudioEngine trusts what it gets
         *this = std::move(project);
         return true;
     }
@@ -39,7 +46,7 @@ namespace Surge
         return false;
 #else
         Rapt0R::Writer writer(1024);
-        writer.Write(Name, Version, StartScene, Physics);
+        writer.Write(Name, Version, StartScene, Physics, Audio);
 
         CookedHeader header;
         header.Type = AssetType::NONE;

@@ -1,6 +1,10 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Panels/DiagnosticsPanel.hpp"
 #include "Panels/ProjectSettingsPanel.hpp"
+#include "Panels/AudioMixerPanel.hpp"
+#include "Surge/Audio/AudioEngine.hpp"
+#include "Surge/Audio/Audio.hpp"
+#include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Asset/Asset.hpp"
 #include "Surge/Graphics/RHI/RHI.hpp"
@@ -12,6 +16,7 @@
 
 #include <imgui.h>
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <format>
 
@@ -343,8 +348,9 @@ namespace Surge
               String("Physics steps per frame (body snapshots + Jolt), without the scripts' OnFixedUpdate (in Scripting)"), PHYSICS_COLOR, timings.PhysicsMs / budget },
             { "Steps / frame", std::format("{:.2f}", timings.PhysicsStepsPerFrame), std::format("{} Hz  {} substeps", settings.FixedRate, settings.CollisionSubsteps),
               String("Fixed steps simulated per rendered frame: under 1 when the game renders faster than the fixed rate"), PHYSICS_COLOR, -1.0f },
-            { "Bodies", std::format("{}", counters.PhysicsBodies), std::format("{} active  {} sleeping", counters.PhysicsActiveBodies, sleeping),
-              String("Sleeping bodies cost nothing until something wakes them"), PHYSICS_COLOR, -1.0f },
+            { "Bodies", std::format("{} / {}", counters.PhysicsBodies, counters.PhysicsMaxBodies), std::format("{} active  {} sleeping", counters.PhysicsActiveBodies, sleeping),
+              String("Sleeping bodies cost nothing until something wakes them. The second number is Max Bodies (Project Settings)"), PHYSICS_COLOR,
+              counters.PhysicsMaxBodies > 0 ? static_cast<float>(counters.PhysicsBodies) / static_cast<float>(counters.PhysicsMaxBodies) : -1.0f },
             { "State", String(!playing ? "Edit mode" : (physics->IsPaused() ? "Paused" : "Running")), std::format("interpolation {:.2f}", physics->GetInterpolationAlpha()),
               String("Rendering blends between the last two fixed steps by the interpolation factor"), PHYSICS_COLOR, -1.0f },
         } };
@@ -374,6 +380,14 @@ namespace Surge
             }
         }
 
+        EditorUI::SeparatorTitle("WORLD", 4.0f);
+        const std::array<EditorUI::StatRow, 3> worldRows = { {
+            { "Characters", std::format("{}", counters.PhysicsCharacters) },
+            { "Joints", std::format("{}", counters.PhysicsJoints) },
+            { "Queries / frame", std::format("{:.1f}", timings.PhysicsQueriesPerFrame) },
+        } };
+        EditorUI::StatGrid("##PhysicsWorld", worldRows);
+
         EditorUI::SeparatorTitle("CONFIGURATION", 4.0f);
         const std::array<EditorUI::StatRow, 6> rows = { {
             { "Gravity", std::format("{:.2f}, {:.2f}, {:.2f}", settings.Gravity.x, settings.Gravity.y, settings.Gravity.z) },
@@ -391,16 +405,76 @@ namespace Surge
     void DiagnosticsPanel::DrawAudio()
     {
         const FrameCounters& counters = Counters();
-        const std::array<EditorUI::StatCard, 3> cards = { {
+        const float voiceFill = counters.AudioMaxVoices > 0 ? static_cast<float>(counters.AudioVoices) / static_cast<float>(counters.AudioMaxVoices) : 0.0f;
+        const std::array<EditorUI::StatCard, 4> cards = { {
+            { "Voices", std::format("{} / {}", counters.AudioVoices, counters.AudioMaxVoices),
+              std::format("{} virtual  {} one-shots", counters.AudioVirtualVoices, counters.AudioOneShots),
+              String("Sounds mixing now, of the project's limit for this platform (Project Settings > Audio). Virtual sounds lost their voice and keep "
+                     "their time until one frees. Music and Editor previews take no voice"), AUDIO_COLOR, voiceFill },
             { "Live sounds", std::format("{}", counters.AudioSounds),
-              std::format("{} streaming  {} decoded", counters.AudioStreamingSounds, counters.AudioSounds - std::min(counters.AudioStreamingSounds, counters.AudioSounds)),
-              String("Sound instances (audio sources, one-shots). Streaming ones decode their clip while playing"), AUDIO_COLOR, -1.0f },
-            { "Decoded clips", std::format("{}", counters.AudioDecodedClips), String("s16 PCM, shared per clip"),
-              String("Clips decoded once for their non-streaming sounds"), AUDIO_COLOR, -1.0f },
-            { "Decoded memory", std::format("{:.1f} MB", counters.AudioDecodedMB), String("decoded clip data"),
-              String("Memory of the decoded clips. Long tracks (music, ambience) should stream instead"), AUDIO_COLOR, -1.0f },
+              std::format("{} streaming  {} cached", counters.AudioStreamingSounds, counters.AudioCachedOneShots),
+              String("Initialized sounds: sources, one-shots, music, and finished one-shot sounds kept for their clip's next shot (no allocation then)"), AUDIO_COLOR, -1.0f },
+            { "Decoded clips", std::format("{}", counters.AudioDecodedClips), std::format("{:.1f} MB s16 PCM", counters.AudioDecodedMB),
+              String("Clips decoded once and shared by their non-streaming sounds. Long tracks (music, ambience) should stream instead"), AUDIO_COLOR, -1.0f },
+            { "Stolen / dropped", std::format("{} / {}", counters.AudioStolenPerSecond, counters.AudioDroppedPerSecond), String("per second"),
+              String("Stolen: voices taken by more important sounds. Dropped: one-shots refused (no voice for their priority, repeat guard). "
+                     "Steady numbers here mean the voice limit is too low or a script spams sounds"),
+              counters.AudioStolenPerSecond + counters.AudioDroppedPerSecond > 0 ? EditorUI::ToU32(Colors::Warning) : AUDIO_COLOR, -1.0f },
         } };
         EditorUI::StatCards("##AudioCards", cards);
+
+        // Buses: read from the engine directly (a few values per bus, only while this tab is shown)
+        AudioEngine* audio = Core::GetAudioEngine();
+        const AudioSettings& settings = audio->GetSettings();
+        EditorUI::SeparatorTitle("BUSES", 4.0f);
+        if(ImGui::BeginTable("##AudioBuses", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+        {
+            ImGui::TableSetupColumn("Bus");
+            ImGui::TableSetupColumn("Voices");
+            ImGui::TableSetupColumn("Gain");
+            ImGui::TableSetupColumn("Duck");
+            ImGui::TableSetupColumn("State");
+            ImGui::TableHeadersRow();
+            for(size_t i = 0; i < settings.Buses.size(); i++)
+            {
+                const AudioBusInfo info = audio->GetBusInfo(static_cast<int>(i));
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(settings.Buses[i].Name.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", info.Voices);
+                ImGui::TableNextColumn();
+                if(info.Gain <= 0.0001f)
+                    ImGui::TextDisabled("-inf dB");
+                else
+                    ImGui::Text("%.1f dB", 20.0f * std::log10(info.Gain));
+                ImGui::TableNextColumn();
+                if(info.DuckDb < -0.05f)
+                    ImGui::Text("%.1f dB", info.DuckDb);
+                else
+                    ImGui::TextDisabled("-");
+                ImGui::TableNextColumn();
+                if(info.Paused)
+                    ImGui::TextColored(Colors::Warning, "Paused");
+                else if(audio->IsBusMuted(static_cast<int>(i)))
+                    ImGui::TextColored(Colors::Warning, "Muted");
+                else if(info.LowPassHz < AudioSettings::MAX_LOW_PASS_HZ - 1.0f)
+                    ImGui::Text("LPF %.0f Hz", info.LowPassHz);
+                else
+                    ImGui::TextDisabled("-");
+            }
+            ImGui::EndTable();
+        }
+
+        EditorUI::SeparatorTitle("MIXER", 4.0f);
+        const Audio* music = audio->GetMusicClip();
+        const std::array<EditorUI::StatRow, 3> mixerRows = { {
+            { "Snapshot", audio->GetSnapshot() },
+            { "Game paused", audio->IsGamePaused() ? String("Yes") : String("No"), audio->IsGamePaused() ? Colors::Warning : ImVec4() },
+            { "Music", music ? Core::GetAssetManager()->GetMetadata(music->GetID()).RelativePath : String("None") },
+        } };
+        EditorUI::StatGrid("##AudioMixer", mixerRows);
+        if(EditorUI::Button("OPEN MIXER"))
+            GetEditor()->GetPanelManager().GetPanel<AudioMixerPanel>()->Open();
 
         EditorUI::SeparatorTitle("DEVICE", 4.0f);
         const bool hasDevice = counters.AudioBackend[0] != '\0';
@@ -412,7 +486,7 @@ namespace Surge
               hasDevice && counters.AudioRunning ? ImVec4() : Colors::Warning },
         } };
         EditorUI::StatGrid("##AudioDevice", rows);
-        Note("Counted when sounds are created and destroyed, nothing is measured per frame.");
+        Note("Voices, sounds and clips are counted on change; the AudioEngine's per frame update costs the same whether this tab is shown or not.");
     }
 
     void DiagnosticsPanel::DrawNetwork()

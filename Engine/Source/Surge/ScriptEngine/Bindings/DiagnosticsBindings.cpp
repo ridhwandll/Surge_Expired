@@ -38,9 +38,12 @@ namespace Surge::ScriptBinding
                       "NetKBOut", counters.NetKBOutPerSec, "NetMs", timings.NetworkMs);
         stats.raw_set("PhysicsMs", timings.PhysicsMs, "PhysicsMaxMs", timings.PhysicsMaxMs, "PhysicsSteps", timings.PhysicsStepsPerFrame,
                       "PhysicsBodies", counters.PhysicsBodies, "PhysicsActiveBodies", counters.PhysicsActiveBodies,
+                      "PhysicsQueries", timings.PhysicsQueriesPerFrame, "PhysicsCharacters", counters.PhysicsCharacters, "PhysicsJoints", counters.PhysicsJoints,
                       "RenderMs", timings.RenderMs, "RenderMaxMs", timings.RenderMaxMs, "AudioSounds", counters.AudioSounds,
                       "AudioMemoryMB", counters.AudioDecodedMB, "ProcessMemoryMB", counters.ProcessMemoryMB, "LoadedAssets", counters.LoadedAssetCount,
                       "ScriptInstances", counters.ScriptInstances);
+        stats.raw_set("AudioVoices", counters.AudioVoices, "AudioMaxVoices", counters.AudioMaxVoices, "AudioVirtualVoices", counters.AudioVirtualVoices,
+                      "AudioOneShots", counters.AudioOneShots, "AudioStolen", counters.AudioStolenPerSecond, "AudioDropped", counters.AudioDroppedPerSecond);
 
         // Groups[i] = { Name, Ms }, slowest first. The entry tables are reused, the ones past GroupCount are dropped
         sol::optional<sol::table> existingGroups = stats.raw_get<sol::optional<sol::table>>("Groups");

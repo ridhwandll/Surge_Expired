@@ -18,14 +18,22 @@ namespace Surge
         SURGE_ASSET_TYPE(AssetType::AUDIO);
 
         const Vector<Byte>& GetEncodedData() const { return mEncodedData; }
+        bool IsDecoded() const { return !mRegisteredName.empty(); }
 
     private:
         Vector<Byte> mEncodedData;
 
-        // Owned by the AudioEngine: decoded once for the non-streaming sounds, registered with miniaudio under mRegisteredName
-        Vector<int16_t> mDecodedFrames;
-        String mRegisteredName;
+        // The AudioEngine's playback cache, not the clip's data (mutable: the engine plays const clips): decoded once for the
+        // non-streaming sounds, registered with miniaudio under mRegisteredName
+        mutable Vector<int16_t> mDecodedFrames;
+        mutable String mRegisteredName;
+        mutable float mDecodedSeconds = 0.0f;
+
+        // One-shot spam guard (AudioSettings::MaxInstancesPerClip / RepeatGuardMs): counted here, no per clip map in the engine
+        mutable uint16_t mOneShotInstances = 0;
+        mutable double mLastOneShotTime = -1.0e9;
 
         friend class AudioEngine;
+        friend struct AudioEngineState;
     };
 }

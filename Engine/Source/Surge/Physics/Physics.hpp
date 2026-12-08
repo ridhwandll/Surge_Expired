@@ -2,14 +2,16 @@
 #pragma once
 #include "Surge/Physics/RigidbodyID.hpp"
 #include "Surge/Physics/PhysicsSettings.hpp"
+#include "Surge/Physics/PhysicsRuntime.hpp"
+#include "Surge/Physics/ContactListener.hpp"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <glm/ext/vector_float3.hpp>
 #include <glm/ext/quaternion_float.hpp>
 
-#include "ContactListener.hpp"
 #include <functional>
+#include <span>
 
 namespace JPH
 {
@@ -17,36 +19,80 @@ namespace JPH
     class JobSystemThreadPool;
     class TempAllocatorImpl;
     class DebugRenderer;
+    class CharacterVsCharacterCollisionSimple;
 }
 
 namespace Surge
 {
-    class Entity;
     class Mesh;
+    class CharacterHitListener;
+    class JointGroupFilter;
     struct RigidbodyComponent;
+    struct CharacterControllerComponent;
+    struct JointEntry;
+
+    enum class ColliderShapeType : uint8_t
+    {
+        BOX,
+        SPHERE,
+        CAPSULE,
+        CYLINDER,
+        CONVEX,
+        MESH
+    };
+
+    // One collider of a body, plain data built by Scene from the collider components
+    struct ColliderShapeDesc
+    {
+        ColliderShapeType Type = ColliderShapeType::BOX;
+        glm::vec3 Size = glm::vec3(0.5f);     // BOX: half extents, SPHERE: x = radius, CAPSULE/CYLINDER: x = radius, y = total height
+        glm::vec3 Offset = glm::vec3(0.0f);
+        glm::vec3 Rotation = glm::vec3(0.0f); // Degrees
+        const Mesh* MeshSource = nullptr;     // CONVEX/MESH, null falls back to a box
+    };
+    inline constexpr Uint MAX_COLLIDERS_PER_BODY = 6; // One of each collider component
 
     struct RaycastHit
     {
-        uint64_t EnttID = 0;              // Body user data: the entt handle of the hit entity
+        uint64_t EnttID = NO_PHYSICS_ENTITY; // Body user data: the entt handle of the hit entity
         glm::vec3 Point { 0.0f };
         glm::vec3 Normal { 0.0f, 1.0f, 0.0f };
         float Distance = 0.0f;
     };
 
+    struct QueryFilter
+    {
+        Uint LayerMask = 0xFFFFFFFF;               // Bit n: user layer n
+        RigidBodyID Ignore = INVALID_RIGIDBODY_ID; // A body skipped by the query (a character's inner body included)
+        bool IncludeSensors = true;
+    };
+
+    // A character touched a body or another character (once per new contact)
+    struct CharacterHit
+    {
+        uint64_t Character = NO_PHYSICS_ENTITY; // entt handle of the character's entity
+        uint64_t Other = NO_PHYSICS_ENTITY;     // What it touched
+        ContactPoint Contact;                   // Normal points toward the character
+    };
+
     // Running totals since Initialize, Diagnostics turns them into per frame numbers
     struct PhysicsStats
     {
-        uint64_t Steps = 0;      // Fixed steps simulated
-        double StepSeconds = 0.0; // Inside the steps (snapshots + Jolt) while step timing is on, without the scripts' OnFixedUpdate
+        uint64_t Steps = 0;       // Fixed steps simulated
+        double StepSeconds = 0.0; // Inside the steps (characters, snapshots, Jolt, joint checks) while step timing is on, without the scripts' OnFixedUpdate
+        uint64_t Queries = 0;     // Raycasts, shape casts and overlaps
     };
 
-    struct BodyRuntimeData
+    // Run by every fixed step. FixedUpdate first (scripts, not timed: ScriptEngine times them), then PreStep, Jolt's step and PostStep
+    struct PhysicsStepCallbacks
     {
-        glm::vec3 PreviousPosition { 0.0f };
-        glm::quat PreviousRotation { 1.0f, 0.0f, 0.0f, 0.0f }; // identity, w-first
-        bool Active = true;
+        std::function<void(float)> FixedUpdate;
+        std::function<void(float)> PreStep;
+        std::function<void(float)> PostStep;
     };
 
+    // Jolt wrapper: takes plain data (body IDs, shape descriptions, poses), the ECS side lives in Scene (ScenePhysics.cpp).
+    // Main thread only. Reads go through Jolt's no-lock interface: nothing touches bodies while PhysicsSystem::Update runs
     class Physics
     {
     public:
@@ -56,73 +102,111 @@ namespace Surge
 
         void OptimizeBroadPhase();
 
-        // Gravity applies now, the collision matrix to the next broad phase pairs, the fixed rate to the next step
+        // Gravity applies now, the collision matrix to the next broad phase pairs, the fixed rate to the next step, MaxBodies once no body/character exists
         void ApplySettings(const PhysicsSettings& settings);
         const PhysicsSettings& GetSettings() const { return mSettings; }
         float GetFixedTimestep() const { return mFixedTimestep; }
+        glm::vec3 GetGravity() const;
+        void SetGravity(const glm::vec3& gravity); // Runtime only: the project keeps its value
 
-        //TODO: Remove Entity entity from here! PhysicsSystem SHOULD NOT know about the ECS
-        void CreateRigidbody(Entity entity);
-        void DestroyRigidbody(Entity entity);
-        JPH::ShapeRefC CreateShape(Entity entity); //TODO: Remove, exposes Jolt
-
+        // Shapes. One collider: its shape placed by its offset/rotation, two or more: a compound. Sizes and offsets are scaled by 'scale'
+        JPH::ShapeRefC CreateShape(std::span<const ColliderShapeDesc> colliders, const glm::vec3& scale, Uint debugID);
         // Drops the shared convex/mesh collider shapes (bodies keep the ones they use alive). Called when the runtime scene ends
         void ClearShapeCache() { mMeshShapes.clear(); }
+        // Live collider edits flag their component and bump this counter: Scene walks the collider views only when it moved
+        void MarkShapesDirty() { mShapeDirtyCount++; }
+        Uint GetShapeDirtyCount() const { return mShapeDirtyCount; }
+
+        // Bodies
+        RigidBodyID CreateBody(const JPH::Shape* shape, const RigidbodyComponent& rb, const glm::vec3& position, const glm::quat& rotation, uint64_t userData);
+        void DestroyBody(RigidBodyID rbID);
+        void SetBodyShape(RigidBodyID rbID, const JPH::Shape* shape, const RigidbodyComponent& rb); // Keeps the body (ID, velocity, joints)
+        // Every setting of the component on the live body. False when a static body has to become dynamic/kinematic: Jolt can't, recreate it
+        bool ApplyBodySettings(RigidBodyID rbID, const RigidbodyComponent& rb);
+        void SetLayer(RigidBodyID rbID, int layer); // Keeps the body's static/moving broad phase layer
+
+        void SetBodyPose(RigidBodyID rbID, const glm::vec3& position, const glm::quat& rotation); // Teleport, wakes the body
+        void MoveKinematic(RigidBodyID rbID, const glm::vec3& position, const glm::quat& rotation, float deltaTime);
+        void StopBody(RigidBodyID rbID); // Zero linear and angular velocity
+        void GetBodyPose(RigidBodyID rbID, glm::vec3& outPosition, glm::quat& outRotation) const;
+        bool IsBodyActive(RigidBodyID rbID) const;
+        void Sleep(RigidBodyID rbID);
+        void WakeUp(RigidBodyID rbID);
+        bool IsInValid(RigidBodyID rbID) const { return rbID == INVALID_RIGIDBODY_ID; }
+        uint64_t GetBodyUserData(RigidBodyID rbID) const; // The entt handle of its entity
 
         void AddForce(RigidBodyID rbID, const glm::vec3& force);
+        void AddForceAtPosition(RigidBodyID rbID, const glm::vec3& force, const glm::vec3& point);
         void AddImpulse(RigidBodyID rbID, const glm::vec3& impulse);
+        void AddImpulseAtPosition(RigidBodyID rbID, const glm::vec3& impulse, const glm::vec3& point);
         void SetLinearVelocity(RigidBodyID rbID, const glm::vec3& velocity);
-        glm::vec3 GetLinearVelocity(RigidBodyID rbID);
+        glm::vec3 GetLinearVelocity(RigidBodyID rbID) const;
+        glm::vec3 GetPointVelocity(RigidBodyID rbID, const glm::vec3& point) const;
 
         void AddTorque(RigidBodyID rbID, const glm::vec3& torque);
         void AddAngularImpulse(RigidBodyID rbID, const glm::vec3& impulse);
         void SetAngularVelocity(RigidBodyID rbID, const glm::vec3& velocity);
-        glm::vec3 GetAngularVelocity(RigidBodyID rbID);
+        glm::vec3 GetAngularVelocity(RigidBodyID rbID) const;
 
-        void SetLayer(RigidBodyID rbID, int layer); // Keeps the body's static/moving broad phase layer
+        // Queries. direction does not need to be normalized. Shapes are SPHERE/BOX/CAPSULE descriptions (Offset/Rotation unused: 'rotation' places them)
+        bool Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& outHit, const QueryFilter& filter = {}) const;
+        // Every body along the ray (closest hit per body), sorted by distance. Appends to outHits, returns how many
+        Uint RaycastAll(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, Vector<RaycastHit>& outHits, const QueryFilter& filter = {}) const;
+        bool ShapeCast(const ColliderShapeDesc& shape, const glm::vec3& origin, const glm::quat& rotation, const glm::vec3& direction, float maxDistance,
+                       RaycastHit& outHit, const QueryFilter& filter = {}) const;
+        // Entities (body user data) overlapping the shape, each once. Appends to outEntities, returns how many
+        Uint Overlap(const ColliderShapeDesc& shape, const glm::vec3& center, const glm::quat& rotation, Vector<uint64_t>& outEntities, const QueryFilter& filter = {}) const;
 
-        bool IsInValid(RigidBodyID rbID) const;
-        bool IsActive(RigidBodyID rbID) const;
+        // Characters (CharacterVirtual): the runtime lives in the component, position = the entity's origin (cc.Center offsets the capsule)
+        bool CreateCharacter(CharacterControllerComponent& cc, const glm::vec3& position, uint64_t userData);
+        void DestroyCharacter(CharacterRuntime& runtime);
+        void StepCharacter(CharacterControllerComponent& cc, float deltaTime); // Velocity from Move/Jump/gravity/ground, then ExtendedUpdate
+        bool SetCharacterShape(CharacterControllerComponent& cc, bool allowOverlap); // After Radius/Height/Center changed. False: it would overlap
+        void ApplyCharacterSettings(CharacterControllerComponent& cc);         // Slope, mass, strength, layer on the live character
+        void SetCharacterPosition(CharacterRuntime& runtime, const glm::vec3& position);
+        glm::vec3 GetCharacterPosition(const CharacterRuntime& runtime) const;
+        glm::vec3 GetCharacterVelocity(const CharacterRuntime& runtime) const;
+        RigidBodyID GetCharacterInnerBody(const CharacterRuntime& runtime) const;
+        uint64_t GetCharacterUserData(const CharacterRuntime& runtime) const; // The entt handle of its entity
+        float GetJumpSpeed(float height, float gravityScale) const; // Vertical speed reaching 'height' under the current gravity
+        Uint GetCharacterCount() const { return mCharacterCount; }
 
-        glm::vec3 GetPosition(RigidBodyID rbID) const;
-        glm::vec3 GetRotation(RigidBodyID rbID) const; // Euler degrees
+        // Joints: anchors and axis in world space (from both bodies' poses), b invalid = fixed to the world
+        bool CreateJoint(JointEntry& joint, RigidBodyID a, RigidBodyID b, const glm::vec3& worldAnchorA, const glm::vec3& worldAnchorB, const glm::vec3& worldAxis);
+        void DestroyJoint(JointRuntime& runtime);
+        void ApplyJointSettings(const JointEntry& joint); // Enabled, limits, spring and motor on the live constraint
+        bool IsJointOverloaded(const JointEntry& joint, float deltaTime) const; // Force/torque of the last step above BreakForce/BreakTorque
+        float GetJointValue(const JointEntry& joint) const; // HINGE angle (degrees), SLIDER position, DISTANCE length (m), 0 otherwise
+        Uint GetJointCount() const { return mJointCount; }
 
-        // Position/rotation blended between the last two fixed-timestep snapshots
-        glm::vec3 GetInterpolatedPosition(RigidBodyID rbID) const;
-        glm::vec3 GetInterpolatedRotation(RigidBodyID rbID) const;
-
-        // Snaps a body's transform immediately, bypassing interpolation for this frame
-        void Teleport(RigidBodyID rbID, const glm::vec3& position, const glm::vec3& rotationEuler);
-
-        // Closest body along the ray (sensors included) whose layer bit is set in layerMask. direction does not need to be normalized
-        bool Raycast(const glm::vec3& origin, const glm::vec3& direction, float maxDistance, RaycastHit& outHit, Uint layerMask = 0xFFFFFFFF) const;
-
-        // Runs right before every fixed simulation step with the fixed timestep (scripts' OnFixedUpdate). One owner at a time,
-        // Clear only removes the callback when it still belongs to that owner
-        void SetFixedStepCallback(const void* owner, std::function<void(float)> callback) { mFixedStepOwner = owner; mFixedStepCallback = std::move(callback); }
-        void ClearFixedStepCallback(const void* owner)
+        // One owner at a time, Clear only removes the callbacks when they still belong to that owner
+        void SetStepCallbacks(const void* owner, PhysicsStepCallbacks callbacks) { mStepOwner = owner; mStepCallbacks = std::move(callbacks); }
+        void ClearStepCallbacks(const void* owner)
         {
-            if(mFixedStepOwner == owner)
+            if(mStepOwner == owner)
             {
-                mFixedStepOwner = nullptr;
-                mFixedStepCallback = nullptr;
+                mStepOwner = nullptr;
+                mStepCallbacks = {};
             }
         }
+
+        // Events of the steps since the last call (main thread). The returned list stays valid until the next call
+        const Vector<CollisionEvent>& FlushCollisionEvents();
+        const Vector<CharacterHit>& FlushCharacterHits();
+        void ResetEvents(); // A new play session starts: pending events and open contacts of the previous one are dropped
 
         float GetInterpolationAlpha() const { return mInterpolationAlpha; }
         void GetDebugStats(int& outActiveBodies, int& outTotalBodies);
         const PhysicsStats& GetStats() const { return mStats; }
         void SetStepTiming(bool enabled) { mStepTiming = enabled; } // Diagnostics, only while it measures
         Uint GetShapeCacheSize() const { return static_cast<Uint>(mMeshShapes.size()); }
+        Uint GetMaxBodies() const { return static_cast<Uint>(mSystemMaxBodies); } // Slots of the live world (MaxBodies applies once it is empty)
 
         // Paused: Update() no longer simulates, RequestStep() runs exactly one fixed tick on the next Update() (Editor pause/step)
         void SetPaused(bool paused) { mPaused = paused; mStepRequested = false; }
         bool IsPaused() const { return mPaused; }
         void RequestStep() { mStepRequested = true; }
 
-        ContactListener& GetContactListener() { return mContactListener; }
-
-        JPH::PhysicsSystem* Get() { return mPhysicsSystem; }
         JPH::DebugRenderer* GetDebugRenderer() { return mDebugRenderer; }
     private:
         enum class MeshShapeType : uint8_t
@@ -140,35 +224,47 @@ namespace Surge
             JPH::ShapeRefC TriangleMesh;
         };
 
-        glm::quat GetRotationQuat(RigidBodyID rbID) const;
-        void Simulate(); // One fixed timestep, snapshots the previous transforms for interpolation first
+        void CreateSystem(); // (Re)creates the PhysicsSystem with mSettings.MaxBodies
+        void Simulate();     // One fixed timestep
 
+        JPH::ShapeRefC CreateColliderShape(const ColliderShapeDesc& collider, const glm::vec3& scale, Uint debugID);
         // Null when the mesh can't be turned into that shape (the caller falls back to a box)
-        JPH::ShapeRefC CreateMeshColliderShape(const Mesh& mesh, MeshShapeType type, const glm::vec3& offset, const glm::vec3& rotationDegrees, const glm::vec3& scale, Uint entityID);
+        JPH::ShapeRefC CreateMeshColliderShape(const Mesh& mesh, MeshShapeType type, const glm::vec3& offset, const glm::vec3& rotationDegrees, const glm::vec3& scale, Uint debugID);
+        JPH::ShapeRefC CreateCharacterShape(const CharacterControllerComponent& cc) const;
 
-        JPH::PhysicsSystem* mPhysicsSystem;
-        JPH::JobSystemThreadPool* mJobSystem;
-        JPH::TempAllocatorImpl* mTempAllocator;
-        JPH::DebugRenderer* mDebugRenderer;
+        JPH::PhysicsSystem* mPhysicsSystem = nullptr;
+        JPH::JobSystemThreadPool* mJobSystem = nullptr;
+        JPH::TempAllocatorImpl* mTempAllocator = nullptr;
+        JPH::DebugRenderer* mDebugRenderer = nullptr;
+        JPH::CharacterVsCharacterCollisionSimple* mCharacterVsCharacter = nullptr; // Characters without an inner body (others find those through it)
+        CharacterHitListener* mCharacterListener = nullptr;
+        JointGroupFilter* mJointGroupFilter = nullptr; // CollideConnected = false pairs, AddRef'd
         ContactListener mContactListener;
-        std::function<void(float)> mFixedStepCallback;
-        const void* mFixedStepOwner = nullptr;
+        PhysicsStepCallbacks mStepCallbacks;
+        const void* mStepOwner = nullptr;
 
-        std::unordered_map<RigidBodyID, BodyRuntimeData> mBodies;
         std::unordered_map<uint64_t /*Mesh AssetID*/, CachedMeshShapes> mMeshShapes;
+        Vector<CollisionEvent> mCollisionEvents; // FlushCollisionEvents swaps the listener's queue in here
+        Vector<CharacterHit> mCharacterHits;     // Filled by the character listener during the steps
+        Vector<CharacterHit> mFlushedCharacterHits;
+        mutable Vector<uint64_t> mQueryBodies;   // Query scratch (no allocation once warm)
 
         PhysicsSettings mSettings;
+        int mSystemMaxBodies = 0;
         float mFixedTimestep = 1.0f / 60.0f;
         float mInterpolationAlpha = 0.0f;
         float mAccumulatedTime = 0.0f;
+        Uint mShapeDirtyCount = 0;
+        Uint mCharacterCount = 0;
+        Uint mJointCount = 0;
         bool mPaused = false;
         bool mStepRequested = false;
         bool mStepTiming = false;
-        PhysicsStats mStats;
+        mutable PhysicsStats mStats; // Queries are counted from const query functions
 
-        void* mBPLayerInterface;
-        void* mObjVsBPLayerFilter;
-        void* mObjVsObjLayerFilter;
+        void* mBPLayerInterface = nullptr;
+        void* mObjVsBPLayerFilter = nullptr;
+        void* mObjVsObjLayerFilter = nullptr;
     };
 
 } // namespace Surge

@@ -3,6 +3,8 @@
 #include "Surge/Core/Core.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Physics/Physics.hpp"
+#include "Surge/Audio/AudioEngine.hpp"
+#include "Panels/AudioMixerPanel.hpp"
 #include "Utility/EditorUI.hpp"
 #include "Editor.hpp"
 
@@ -19,7 +21,7 @@ namespace Surge
     {
         constexpr float LABEL_WIDTH = 130.0f;
         constexpr float PAGE_LIST_WIDTH = 150.0f;
-        constexpr std::array<const char*, static_cast<size_t>(ProjectSettingsPanel::Page::COUNT)> PAGE_NAMES = { "General", "Physics" };
+        constexpr std::array<const char*, static_cast<size_t>(ProjectSettingsPanel::Page::COUNT)> PAGE_NAMES = { "General", "Physics", "Audio" };
     }
 
     void ProjectSettingsPanel::Init(void*)
@@ -83,6 +85,7 @@ namespace Surge
 
             ImGui::SameLine();
             bool physicsChanged = false;
+            bool audioChanged = false;
             bool projectChanged = false;
             if(ImGui::BeginChild("##Page"))
             {
@@ -104,6 +107,9 @@ namespace Surge
                         physicsChanged |= DrawCollisionMatrix();
                         break;
                     }
+                    case Page::AUDIO:
+                        audioChanged = DrawAudio();
+                        break;
                     default:
                         break;
                 }
@@ -112,7 +118,9 @@ namespace Surge
 
             if(physicsChanged)
                 Core::GetPhysics()->ApplySettings(editor->GetPhysicsSettings());
-            mPendingSave |= physicsChanged || projectChanged;
+            if(audioChanged)
+                Core::GetAudioEngine()->ApplySettings(editor->GetAudioSettings());
+            mPendingSave |= physicsChanged || audioChanged || projectChanged;
 
             // Drags and text fields change the settings every frame, the project file is written once they are released
             if(mPendingSave && !ImGui::IsAnyItemActive())
@@ -173,6 +181,56 @@ namespace Surge
         return changed;
     }
 
+    bool ProjectSettingsPanel::DrawAudio()
+    {
+        Editor* editor = static_cast<Editor*>(Core::GetClient());
+        AudioSettings& settings = editor->GetAudioSettings();
+        bool changed = false;
+
+        {
+            EditorUI::ScopedBoldFont bold { 20.0f };
+            EditorUI::TextCentered("miniaudio");
+        }
+        EditorUI::TextLinkOpenURLCentered("https://miniaud.io", "https://miniaud.io");
+
+        EditorUI::SeparatorTitle("VOICES");
+        if(EditorUI::BeginPropertyTable("##Voices", LABEL_WIDTH))
+        {
+            changed |= EditorUI::TSlider<int>("Max Voices Mobile", &settings.MaxVoicesMobile, AudioSettings::MIN_VOICES, AudioSettings::MAX_VOICES);
+            EditorUI::ItemTooltip("Sounds mixing at once on Android. Past it the least important sound (Priority, then loudness) gives its voice up:\n"
+                                  "a loop goes virtual (keeps its time, comes back when a voice frees), a one-shot ends. Each voice costs mixer CPU every audio callback.");
+            changed |= EditorUI::TSlider<int>("Max Voices Desktop", &settings.MaxVoicesDesktop, AudioSettings::MIN_VOICES, AudioSettings::MAX_VOICES);
+            EditorUI::ItemTooltip("Sounds mixing at once on Windows (the Editor included). Music and Editor previews never take a voice.");
+            ImGui::EndTable();
+        }
+
+        EditorUI::SeparatorTitle("ONE-SHOTS");
+        if(EditorUI::BeginPropertyTable("##OneShots", LABEL_WIDTH))
+        {
+            changed |= EditorUI::TSlider<int>("Instances per Clip", &settings.MaxInstancesPerClip, 1, AudioSettings::MAX_INSTANCES_PER_CLIP);
+            EditorUI::ItemTooltip("One-shots of the same clip playing at once (Audio.PlayOneShot): a new one replaces the oldest. Stops 30 stacked gunshots from clipping.");
+            changed |= EditorUI::TSlider<float>("Repeat Guard (ms)", &settings.RepeatGuardMs, 0.0f, AudioSettings::MAX_REPEAT_GUARD_MS, "%.0f");
+            EditorUI::ItemTooltip("A one-shot of a clip that started less than this ago is dropped: 20 coins picked up in one frame play one sound. 0 = off.");
+            ImGui::EndTable();
+        }
+
+        if(EditorUI::Button("Reset Limits"))
+        {
+            const AudioSettings defaults;
+            settings.MaxVoicesMobile = defaults.MaxVoicesMobile;
+            settings.MaxVoicesDesktop = defaults.MaxVoicesDesktop;
+            settings.MaxInstancesPerClip = defaults.MaxInstancesPerClip;
+            settings.RepeatGuardMs = defaults.RepeatGuardMs;
+            changed = true;
+        }
+
+        EditorUI::SeparatorTitle("MIXER");
+        ImGui::TextDisabled("%zu buses, %zu ducking rules, %zu snapshots", settings.Buses.size(), settings.DuckRules.size(), settings.Snapshots.size());
+        if(EditorUI::Button("OPEN MIXER", ImVec2(-1.0f, 0.0f)))
+            editor->GetPanelManager().GetPanel<AudioMixerPanel>()->Open();
+        return changed;
+    }
+
     bool ProjectSettingsPanel::DrawPhysicsWorld()
     {
         PhysicsSettings& settings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
@@ -186,6 +244,9 @@ namespace Surge
             EditorUI::ItemTooltip("Simulation steps per second. Every step costs CPU: 30-60 Hz suits phones, higher rates only help fast or stacked bodies.");
             changed |= EditorUI::TSlider<int>("Substeps", &settings.CollisionSubsteps, 1, PhysicsSettings::MAX_SUBSTEPS);
             EditorUI::ItemTooltip("Collision iterations per step. More = stabler stacks and joints, linearly more CPU.");
+            changed |= EditorUI::TSlider<int>("Max Bodies", &settings.MaxBodies, PhysicsSettings::MIN_BODIES, PhysicsSettings::MAX_BODIES);
+            EditorUI::ItemTooltip("Body slots Jolt allocates up front (about 200 bytes each), character inner bodies included. Creating more fails with an error.\n"
+                                  "Applies when no body exists: right away in edit mode, after Play stops otherwise.");
             EditorUI::TString("Fixed Step", "%.2f ms (Time.GetFixedDeltaTime)", settings.GetFixedTimestep() * 1000.0f);
             ImGui::EndTable();
         }
@@ -196,6 +257,7 @@ namespace Surge
             settings.Gravity = defaults.Gravity;
             settings.FixedRate = defaults.FixedRate;
             settings.CollisionSubsteps = defaults.CollisionSubsteps;
+            settings.MaxBodies = defaults.MaxBodies;
             changed = true;
         }
         return changed;

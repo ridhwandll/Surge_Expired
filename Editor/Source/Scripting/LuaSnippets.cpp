@@ -11,7 +11,7 @@ namespace Surge
         using LuaSnippets::Snippet;
 
         // Lua basics, then Surge's own (callbacks, Properties, components, UI, physics, ...)
-        constexpr std::array<Snippet, 41> SNIPPETS = { {
+        constexpr std::array<Snippet, 43> SNIPPETS = { {
             // Lua
             { "fn", "Function", "function ${1:Name}(${2})\n\t$0\nend" },
             { "lfn", "Local function", "local function ${1:Name}(${2})\n\t$0\nend" },
@@ -37,10 +37,14 @@ namespace Surge
             { "OnLateUpdate", "Every frame, after every OnUpdate (cameras, follow logic)", "---@param entity Entity\n---@param deltaTime number\nfunction OnLateUpdate(entity, deltaTime)\n\t$0\nend" },
             { "OnFixedUpdate", "Before every physics step, forces go here", "---@param entity Entity\n---@param fixedDeltaTime number\nfunction OnFixedUpdate(entity, fixedDeltaTime)\n\t$0\nend" },
             { "OnDestroy", "Entity destroyed, scene unloaded or Play stopped", "---@param entity Entity\nfunction OnDestroy(entity)\n\t$0\nend" },
-            { "OnCollisionEnter", "Physics contact begins", "---@param entity Entity\n---@param other Entity\nfunction OnCollisionEnter(entity, other)\n\t$0\nend" },
+            { "OnCollisionEnter", "Physics contact begins", "---@param entity Entity\n---@param other Entity\n---@param hit ContactHit Point, Normal (toward this entity), Speed\nfunction OnCollisionEnter(entity, other, hit)\n\t$0\nend" },
             { "OnCollisionExit", "Physics contact ends ('other' may be destroyed already)",
               "---@param entity Entity\n---@param other Entity\nfunction OnCollisionExit(entity, other)\n\tif not other:IsValid() then return end\n\t$0\nend" },
             { "OnTriggerEnter", "A sensor (IsSensor) contact begins", "---@param entity Entity\n---@param other Entity\nfunction OnTriggerEnter(entity, other)\n\t$0\nend" },
+            { "OnControllerHit", "A character touched something (on both sides)",
+              "---@param entity Entity\n---@param other Entity\n---@param hit ContactHit Point, Normal (toward this entity), Speed\nfunction OnControllerHit(entity, other, hit)\n\t$0\nend" },
+            { "OnJointBreak", "One of this entity's joints broke",
+              "---@param entity Entity\n---@param jointName string\n---@param other Entity|nil Connected entity, nil for the world\nfunction OnJointBreak(entity, jointName, other)\n\t$0\nend" },
             { "OnTriggerExit", "A sensor contact ends ('other' may be destroyed already)",
               "---@param entity Entity\n---@param other Entity\nfunction OnTriggerExit(entity, other)\n\tif not other:IsValid() then return end\n\t$0\nend" },
             { "Properties", "Per-entity values edited in the Inspector", "Properties = {\n\t$0\n}" },

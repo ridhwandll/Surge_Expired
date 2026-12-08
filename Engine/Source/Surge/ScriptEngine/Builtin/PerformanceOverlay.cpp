@@ -38,7 +38,7 @@ local WIDTH, STRIP, MARGIN, PAD, GAP = 300, 24, 8, 10, 3
 local INNER = WIDTH - PAD * 2
 local GRAPH_BARS, GRAPH_HEIGHT = 60, 40
 local GROUP_ROWS, ROW_HEIGHT = 5, 16
-local COUNTER_HEIGHT = 126 -- Nine lines at 11
+local COUNTER_HEIGHT = 140 -- Ten lines at 11
 local TAG = 30 -- CPU/GPU tag column in front of the device names
 local COLUMN = (INNER - 16) / 2 -- Counters: two label/value columns with a gutter
 local TEXT_INTERVAL = 0.25
@@ -149,12 +149,12 @@ local function Build()
     Box(detail, PAD, y, INNER, 1, TRACK)
     y = y + 8
 
-    -- Counters: two columns, each a label text (left) and a value text (right aligned) of six lines
+    -- Counters: two columns, each a label text (left) and a value text (right aligned) of ten lines
     local top = TextVerticalAlignment.TOP
     local right = PAD + COLUMN + 16
-    Label(detail, PAD, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Draws / tris\nMeshes\nLights\nParticles\nUI items\nAnimators\nCPU threads\nNetwork\nLua scripts"
+    Label(detail, PAD, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Draws / tris\nMeshes\nLights\nParticles\nUI items\nAnimators\nCPU threads\nNetwork\nLua scripts\nAudio voices"
     ui.left = Label(detail, PAD, y, COLUMN, COUNTER_HEIGHT, 11, TEXT, TextAlignment.RIGHT, top)
-    Label(detail, right, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Entities\nGPU memory\nLua memory\nResolution\nRender scale\nThermal\nCPU load\nPing / KB/s\nLua alloc"
+    Label(detail, right, y, COLUMN, COUNTER_HEIGHT, 11, DIM, TextAlignment.LEFT, top).Text = "Entities\nGPU memory\nLua memory\nResolution\nRender scale\nThermal\nCPU load\nPing / KB/s\nLua alloc\nAudio memory"
     ui.right = Label(detail, right, y, COLUMN, COUNTER_HEIGHT, 11, TEXT, TextAlignment.RIGHT, top)
     y = y + COUNTER_HEIGHT + 6
 
@@ -227,15 +227,15 @@ local function UpdateText(target)
     ui.gpuTitle.Text = wait > 0.05 and format("GPU WORK  (DISPLAY WAIT %.2f MS)", wait) or "GPU WORK"
     UpdateGroups()
     local online = stats.NetRole ~= "none"
-    ui.left.Text = format("%d / %s\n%d\n%d / %d\n%s / %s\n%d\n%d\n%d\n%s\n%.2f ms", stats.DrawCalls, Count(stats.Triangles), stats.Meshes, stats.Lights, stats.MaxLights,
+    ui.left.Text = format("%d / %s\n%d\n%d / %d\n%s / %s\n%d\n%d\n%d\n%s\n%.2f ms\n%d / %d", stats.DrawCalls, Count(stats.Triangles), stats.Meshes, stats.Lights, stats.MaxLights,
                           Count(stats.Particles), Count(stats.MaxParticles), stats.UIItems, stats.Animators, stats.CPUThreads,
-                          online and format("%s %d", stats.NetRole, stats.NetPeers) or "off", stats.ScriptMs)
-    ui.right.Text = format("%d\n%d / %d MB\n%.1f MB\n%dx%d\n%.2fx\n%s\n%s\n%s\n%.1f KB/f", stats.Entities, stats.GPUMemoryMB, stats.GPUMemoryBudgetMB,
+                          online and format("%s %d", stats.NetRole, stats.NetPeers) or "off", stats.ScriptMs, stats.AudioVoices, stats.AudioMaxVoices)
+    ui.right.Text = format("%d\n%d / %d MB\n%.1f MB\n%dx%d\n%.2fx\n%s\n%s\n%s\n%.1f KB/f\n%.1f MB", stats.Entities, stats.GPUMemoryMB, stats.GPUMemoryBudgetMB,
                            stats.LuaMemoryMB, stats.RenderWidth, stats.RenderHeight, stats.RenderScale,
                            stats.Thermal ~= "" and stats.Thermal or "n/a",
                            stats.CPUUsage >= 0 and format("%d%%", floor(stats.CPUUsage + 0.5)) or "--", -- The first second has no sample yet
                            online and format("%d ms  %.1f/%.1f", floor(stats.NetPingMs + 0.5), stats.NetKBIn, stats.NetKBOut) or "--",
-                           stats.LuaAllocKB)
+                           stats.LuaAllocKB, stats.AudioMemoryMB)
 end
 
 local function Update(dt)

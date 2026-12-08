@@ -2,9 +2,11 @@
 #pragma once
 #include "Surge/Core/Defines.hpp"
 #include "Surge/Core/Vector.hpp"
+#include "Surge/Physics/PhysicsRuntime.hpp"
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
+#include <glm/ext/vector_float3.hpp>
 #include <mutex>
 #include <unordered_map>
 
@@ -22,6 +24,7 @@ namespace Surge
         uint64_t EnttIDB;
         CollisionEventType Type = CollisionEventType::ENTER;
         bool IsTrigger = false; // One of the bodies is a sensor
+        ContactPoint Contact; // From the first contact of the pair (EXIT carries the ENTER's), normal from B toward A
     };
 
     class ContactListener : public JPH::ContactListener
@@ -37,8 +40,8 @@ namespace Surge
         // Main thread: drops every pending event and open contact (a new play session starts)
         void Reset();
 
-        // Called by the Main Thread to get the events and clear the queue
-        Vector<CollisionEvent> FlushEvents();
+        // Main thread: swaps the queued events into 'out' (cleared first, capacities are kept on both sides: no allocation once warm)
+        void FlushEvents(Vector<CollisionEvent>& out);
 
     private:
         // Jolt reports contacts per sub shape pair, counted per body pair: ENTER on the first, EXIT when the last one ends
@@ -48,6 +51,7 @@ namespace Surge
             uint64_t EnttIDB;
             Uint SubShapeContacts = 0;
             bool IsTrigger = false;
+            ContactPoint Contact;
         };
 
         static uint64_t PairKey(uint32_t bodyA, uint32_t bodyB);

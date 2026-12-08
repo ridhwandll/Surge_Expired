@@ -7,6 +7,7 @@ namespace Surge
     // Project wide settings of the .surgeproj, one page per category (FILE > Project Settings...):
     //  - General: name, version, start scene
     //  - Physics: world, layers, collision matrix. Edits apply to the simulation immediately and are saved once the interaction ends
+    //  - Audio: voice limits and one-shot spam guards (buses, ducking and snapshots live in the Audio Mixer panel)
     class ProjectSettingsPanel : public IPanel
     {
     public:
@@ -14,6 +15,7 @@ namespace Surge
         {
             GENERAL = 0,
             PHYSICS,
+            AUDIO,
             COUNT
         };
 
@@ -34,6 +36,7 @@ namespace Surge
         bool DrawPhysicsWorld();
         bool DrawPhysicsLayers();
         bool DrawCollisionMatrix();
+        bool DrawAudio();
 
     private:
         PanelCode mCode;

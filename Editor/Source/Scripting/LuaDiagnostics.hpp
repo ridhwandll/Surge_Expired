@@ -35,7 +35,7 @@ namespace Surge::LuaDiagnostics
         String FixText;  // Replaces [Column, EndColumn)
     };
 
-    // What the project checks know about the project (the registry and the physics settings). Fill Assets/Layers/AssetsDirectory, then
+    // What the project checks know about the project (the registry, the physics and audio settings). Fill Assets/Layers/Buses/Snapshots/AssetsDirectory, then
     // Build() once: every check reads the lookups it makes, nothing is rebuilt per script
     struct Project
     {
@@ -45,7 +45,9 @@ namespace Surge::LuaDiagnostics
             AssetType Type = AssetType::NONE;
         };
         Vector<Asset> Assets;
-        Vector<String> Layers; // Named physics layers (unnamed slots are skipped)
+        Vector<String> Layers;    // Named physics layers (unnamed slots are skipped)
+        Vector<String> Buses;     // Audio mixer buses
+        Vector<String> Snapshots; // Audio snapshots, "Default" included
         Path AssetsDirectory;  // Files there that aren't registered yet get a hint instead of a warning
 
         // Indices into Assets

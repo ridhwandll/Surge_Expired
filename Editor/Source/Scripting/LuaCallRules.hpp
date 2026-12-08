@@ -7,7 +7,7 @@
 #include <string_view>
 
 // Calls whose string arguments name something of the project (Scene.Load("Scenes/Level2.srg"), FindEntity("Player"), require("...")):
-// the Script Editor completes those strings from the registry, the open scene, the UI layouts and the physics layers, and the project
+// the Script Editor completes those strings from the registry, the open scene, the UI layouts, the physics layers and the audio mixer, and the project
 // checks (LuaDiagnostics) verify them. A Lua binding taking an asset path or a script/entity/widget/layer name needs a rule here
 namespace Surge::LuaCallRules
 {
@@ -22,6 +22,8 @@ namespace Surge::LuaCallRules
         ENTITY_NAME,
         WIDGET_NAME,
         LAYER,          // A physics layer name
+        BUS,            // An audio mixer bus name (Audio Mixer panel)
+        SNAPSHOT,       // An audio mixer snapshot name, "Default" included
         OVERLAY_MODE
     };
 

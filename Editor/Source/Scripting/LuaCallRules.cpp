@@ -29,6 +29,10 @@ namespace Surge
             { nullptr, "AddScript", true, 0, Role::ASSET, AssetType::SCRIPT },
             { nullptr, "SetScript", true, 0, Role::ASSET, AssetType::SCRIPT },
             { nullptr, "SetAudioClip", true, 0, Role::ASSET, AssetType::AUDIO },
+            { "Audio", "PlayOneShot", false, 0, Role::ASSET, AssetType::AUDIO },
+            { nullptr, "PlayOneShot", true, 0, Role::ASSET, AssetType::AUDIO }, // AudioSourceC:PlayOneShot(path?)
+            { "Audio", "PlayMusic", false, 0, Role::ASSET, AssetType::AUDIO },
+            { "Audio", "Preload", false, 0, Role::ASSET, AssetType::AUDIO },
             { nullptr, "SetEffect", true, 0, Role::ASSET, AssetType::PARTICLE_EFFECT },
             { "Particles", "Play", false, 0, Role::ASSET, AssetType::PARTICLE_EFFECT },
             { nullptr, "SetTexture", true, 0, Role::ASSET, AssetType::TEXTURE2D },
@@ -54,6 +58,13 @@ namespace Surge
             { nullptr, "FindWidget", true, 0, Role::WIDGET_NAME, AssetType::NONE },
             { "Physics", "GetLayer", false, 0, Role::LAYER, AssetType::NONE },
             { "Physics", "GetLayerMask", false, -1, Role::LAYER, AssetType::NONE },
+            { "Audio", "SetBusVolume", false, 0, Role::BUS, AssetType::NONE },
+            { "Audio", "GetBusVolume", false, 0, Role::BUS, AssetType::NONE },
+            { "Audio", "SetBusMuted", false, 0, Role::BUS, AssetType::NONE },
+            { "Audio", "IsBusMuted", false, 0, Role::BUS, AssetType::NONE },
+            { "Audio", "PauseBus", false, 0, Role::BUS, AssetType::NONE },
+            { "Audio", "IsBusPaused", false, 0, Role::BUS, AssetType::NONE },
+            { "Audio", "SetSnapshot", false, 0, Role::SNAPSHOT, AssetType::NONE },
             { "Diagnostics", "SetOverlay", false, 0, Role::OVERLAY_MODE, AssetType::NONE },
         };
 

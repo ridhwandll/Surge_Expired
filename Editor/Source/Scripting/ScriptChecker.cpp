@@ -216,7 +216,7 @@ namespace Surge
         mModulePaths.clear();
         mProject = {};
         mRegistryVersion = UINT64_MAX;
-        mLayersHash = 0;
+        mNamesHash = 0;
         mProjectHash = 0;
         mContextHash = 0;
         mContextDirty = true;
@@ -236,17 +236,25 @@ namespace Surge
     void ScriptChecker::RefreshProject()
     {
         AssetManager* assetManager = Core::GetAssetManager();
-        const auto& layers = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings().LayerNames;
-        Hasher layersHasher;
+        Editor* editor = static_cast<Editor*>(Core::GetClient());
+        const auto& layers = editor->GetPhysicsSettings().LayerNames;
+        const AudioSettings& audio = editor->GetAudioSettings();
+        // Every name a string rule checks besides the registry: layers, buses, snapshots (a few dozen strings, no allocation)
+        Hasher namesHasher;
         for(const String& layer : layers)
-            layersHasher.Mix(layer);
-        if(assetManager->GetRegistryVersion() == mRegistryVersion && layersHasher.Value == mLayersHash)
+            namesHasher.Mix(layer);
+        namesHasher.Mix(static_cast<uint64_t>(audio.Buses.size()));
+        for(const AudioBusSettings& bus : audio.Buses)
+            namesHasher.Mix(bus.Name);
+        for(const AudioSnapshot& snapshot : audio.Snapshots)
+            namesHasher.Mix(snapshot.Name);
+        if(assetManager->GetRegistryVersion() == mRegistryVersion && namesHasher.Value == mNamesHash)
             return; // The usual frame: two comparisons
 
         if(mEngineGlobals.empty())
             SnapshotRuntimeGlobals();
         mRegistryVersion = assetManager->GetRegistryVersion();
-        mLayersHash = layersHasher.Value;
+        mNamesHash = namesHasher.Value;
 
         LuaDiagnostics::Project project;
         project.AssetsDirectory = assetManager->GetAssetsDirectory();
@@ -259,6 +267,13 @@ namespace Surge
         // Sorted: the registry map's order isn't stable, the hash must only change with its contents
         std::sort(project.Assets.begin(), project.Assets.end(), [](const LuaDiagnostics::Project::Asset& a, const LuaDiagnostics::Project::Asset& b) { return a.Path < b.Path; });
         project.Layers.assign(layers.begin(), layers.end());
+        project.Buses.reserve(audio.Buses.size());
+        for(const AudioBusSettings& bus : audio.Buses)
+            project.Buses.push_back(bus.Name);
+        project.Snapshots.reserve(audio.Snapshots.size() + 1);
+        project.Snapshots.emplace_back(AudioSettings::DEFAULT_SNAPSHOT);
+        for(const AudioSnapshot& snapshot : audio.Snapshots)
+            project.Snapshots.push_back(snapshot.Name);
         project.Build();
 
         Hasher projectHasher;
@@ -267,7 +282,7 @@ namespace Surge
             projectHasher.Mix(asset.Path);
             projectHasher.Mix(static_cast<uint64_t>(asset.Type));
         }
-        projectHasher.Mix(mLayersHash);
+        projectHasher.Mix(mNamesHash);
         projectHasher.Mix(project.AssetsDirectory.generic_string());
         mProject = std::move(project);
         if(projectHasher.Value != mProjectHash)

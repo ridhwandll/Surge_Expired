@@ -167,6 +167,7 @@ namespace Surge::EditorUI
             constexpr ImVec4 AudioRange = Rgba8(120, 205, 255);
             constexpr ImVec4 AudioRangeInner = Rgba8(70, 140, 235);
             constexpr ImVec4 Skeleton = Rgba8(190, 165, 255);
+            constexpr ImVec4 JointLimit = Rgba8(255, 220, 120);
             constexpr ImVec4 EnvironmentIcon = Rgba8(255, 200, 110);
             constexpr ImVec4 ParticleCollision = Rgba8(90, 220, 200);
             constexpr ImVec4 ParticleBounds = Rgba8(255, 210, 90);
@@ -188,6 +189,8 @@ namespace Surge::EditorUI
             constexpr ImVec4 Text = Rgba8(225, 225, 225);
             constexpr ImVec4 Physics = Rgba8(255, 125, 120);
             constexpr ImVec4 Collider = Rgba8(120, 215, 130);
+            constexpr ImVec4 Character = Rgba8(100, 200, 255);
+            constexpr ImVec4 Joint = Rgba8(255, 165, 90);
             constexpr ImVec4 Script = Rgba8(230, 220, 80);
             constexpr ImVec4 UICanvas = Rgba8(240, 130, 190);
             constexpr ImVec4 Audio = Rgba8(110, 215, 160);

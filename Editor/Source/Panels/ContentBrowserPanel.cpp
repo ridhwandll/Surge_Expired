@@ -1,6 +1,8 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Panels/ContentBrowserPanel.hpp"
 #include "Surge/Asset/AssetManager.hpp"
+#include "Surge/Audio/Audio.hpp"
+#include "Surge/Audio/AudioEngine.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
@@ -1341,6 +1343,32 @@ namespace Surge
                 const ImU32 textColor = item.IsRegistered || item.IsDirectory ? ImGui::GetColorU32(ImGuiCol_Text) : ImGui::GetColorU32(ImGuiCol_TextDisabled);
                 EditorUI::AddWrappedLabel(drawList, item.DisplayName, ImVec2(previewMin.x, previewMax.y + 7.0f), thumbnailSize, textColor);
             }
+
+            // Audio: a play/stop glyph in the preview's corner while hovered or playing (the Editor's preview bus, outside the mixer)
+            if(item.Type == AssetType::AUDIO && item.IsRegistered && !item.IsMissing)
+            {
+                const bool previewing = IsPreviewingAudio(item.ID);
+                if(hovered || previewing)
+                {
+                    const float radius = std::max(thumbnailSize * 0.14f, 8.0f);
+                    const ImVec2 center(previewMax.x - radius - 4.0f, previewMax.y - radius - 4.0f);
+                    const ImVec2 mouse = ImGui::GetMousePos();
+                    const bool overGlyph = hovered && (mouse.x - center.x) * (mouse.x - center.x) + (mouse.y - center.y) * (mouse.y - center.y) <= radius * radius;
+                    drawList->AddCircleFilled(center, radius, EditorUI::ToU32(overGlyph ? Colors::Accent : EditorUI::WithAlpha(Colors::Tone10, 0.9f)));
+                    const ImU32 glyphColor = EditorUI::ToU32(overGlyph ? Colors::OnAccent : Colors::Text);
+                    const float glyph = radius * 0.42f;
+                    if(previewing)
+                        drawList->AddRectFilled(ImVec2(center.x - glyph, center.y - glyph), ImVec2(center.x + glyph, center.y + glyph), glyphColor, 1.0f);
+                    else
+                        drawList->AddTriangleFilled(ImVec2(center.x - glyph * 0.7f, center.y - glyph), ImVec2(center.x - glyph * 0.7f, center.y + glyph), ImVec2(center.x + glyph, center.y), glyphColor);
+                    if(overGlyph)
+                    {
+                        ImGui::SetTooltip(previewing ? "Stop" : "Preview");
+                        if(ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                            ToggleAudioPreview(item.ID);
+                    }
+                }
+            }
         }
 
         if(renaming)
@@ -1659,6 +1687,24 @@ namespace Surge
         return true;
     }
 
+    bool ContentBrowserPanel::IsPreviewingAudio(AssetID id) const
+    {
+        const Audio* clip = Core::GetAudioEngine()->GetPreviewClip();
+        return clip && clip->GetID() == id;
+    }
+
+    void ContentBrowserPanel::ToggleAudioPreview(AssetID id)
+    {
+        AudioEngine* audioEngine = Core::GetAudioEngine();
+        if(IsPreviewingAudio(id))
+        {
+            audioEngine->StopPreview();
+            return;
+        }
+        if(Ref<Audio> clip = Core::GetAssetManager()->Load<Audio>(id))
+            audioEngine->PlayPreview(clip);
+    }
+
     void ContentBrowserPanel::DrawItemContextMenu()
     {
         if(mOpenItemContext)
@@ -1751,6 +1797,8 @@ namespace Surge
 
         if(single && single->IsRegistered && single->Type == AssetType::SCRIPT && EditorUI::StyledMenuItem("Open in Script Editor"))
             editor->GetPanelManager().GetPanel<ScriptEditorPanel>()->OpenScript(single->ID);
+        if(single && single->IsRegistered && !single->IsMissing && single->Type == AssetType::AUDIO && EditorUI::StyledMenuItem(IsPreviewingAudio(single->ID) ? "Stop Preview" : "Preview"))
+            ToggleAudioPreview(single->ID);
 
         if(single && single->IsRegistered && single->Type == AssetType::SCENE)
         {

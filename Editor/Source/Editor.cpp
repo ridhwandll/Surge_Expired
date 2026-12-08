@@ -31,6 +31,7 @@
 #include "Panels/DiagnosticsPanel.hpp"
 #include "Panels/ParticleEditorPanel.hpp"
 #include "Panels/ScriptEditorPanel.hpp"
+#include "Panels/AudioMixerPanel.hpp"
 #include "Console/EditorConsole.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
@@ -127,6 +128,7 @@ namespace Surge
         mPanelManager.PushPanel<ParticleEditorPanel>();
         mPanelManager.PushPanel<ProjectSettingsPanel>();
         mPanelManager.PushPanel<ScriptEditorPanel>();
+        mPanelManager.PushPanel<AudioMixerPanel>();
         Core::GetWindow()->SetFileDropEnabled(true); // Files dropped from Explorer are imported by the Content Browser
 
         ApplyDefaultPanelVisibility(); // A project's EditorSettings.json replaces these when it opens
@@ -310,6 +312,7 @@ namespace Surge
         if(mPanelManager.GetPanel<ConsolePanel>()->IsClearOnPlay())
             EditorConsole::Get().Clear();
         Core::GetScriptEngine()->ResetSession(); // Modules and _G start fresh, edited scripts are required again
+        Core::GetAudioEngine()->ResetSession();  // Bus volumes/mutes/pauses and the snapshot back to the project's mixer
         Core::SetTimeScale(1.0f);                // A script may have left slow motion on in the last session
 
         mRuntimeScene = Ref<Scene>::Create("RuntimeDummy", Core::GetSceneContext());
@@ -334,7 +337,9 @@ namespace Surge
         mRenderer->GetUIManager().ClearCanvases();
         Core::GetNetwork()->Reset();             // Closes the session's connections and discovery, drops pending HTTP callbacks (they hold Lua functions)
         Core::GetScriptEngine()->ResetSession(); // Releases the session's modules and globals (they may still reference runtime entities)
+        Core::GetAudioEngine()->ResetSession();  // Music and one-shots stop, the mixer goes back to the project's settings
         Core::SetTimeScale(1.0f);
+        Core::GetPhysics()->ApplySettings(mCurrentProject.Physics); // Gravity set by scripts goes back, a Max Bodies change applies now (no body left)
 
         mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(mActiveScene.Raw());
         mViewports.OnSceneContextChanged();
@@ -363,7 +368,8 @@ namespace Surge
         source->CopyTo(next.Raw());
         mRuntimeScene = next;
         mRenderer->GetUIManager().ClearCanvases();
-        Core::GetScriptEngine()->CollectGarbage(); // Like the Player: the old scene's garbage goes now, not during the next one
+        Core::GetAudioEngine()->ReleaseIdleSounds(); // Like the Player: cached one-shot sounds drop the old scene's clips
+        Core::GetScriptEngine()->CollectGarbage();   // Like the Player: the old scene's garbage goes now, not during the next one
 
         mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(mRuntimeScene.Raw());
         mViewports.OnSceneContextChanged();
@@ -382,10 +388,9 @@ namespace Surge
 
         mRuntimeScene->SetPaused(paused);
         Core::GetPhysics()->SetPaused(paused);
-        if(paused)
-            Core::GetAudioEngine()->Suspend();
-        else
-            Core::GetAudioEngine()->Resume();
+        // Master freezes every game sound where it is; the device keeps running for the Editor's previews (D4)
+        AudioEngine* audio = Core::GetAudioEngine();
+        audio->SetBusPaused(audio->FindBus(AudioSettings::GetBuiltinName(AudioSettings::MASTER)), AudioPauseReason::EDITOR, paused);
     }
 
     void Editor::StepFrame()
@@ -689,6 +694,7 @@ namespace Surge
         mCurrentProject = project;
         mProjectFilePath = projectFile;
         Core::GetPhysics()->ApplySettings(mCurrentProject.Physics);
+        Core::GetAudioEngine()->ApplySettings(mCurrentProject.Audio);
 
         // The theme is per project: one opened for the first time (no EditorSettings.json yet) keeps the one showing
         const bool currentTheme = mSettings.LightTheme;
@@ -1040,6 +1046,7 @@ namespace Surge
                 case PanelCode::Console:
                 case PanelCode::UIEditor:
                 case PanelCode::ParticleEditor:
+                case PanelCode::AudioMixer: // VIEW menu, Project Settings > Audio
                     panel.Show = false;
                     break;
                 default:
@@ -1111,6 +1118,7 @@ namespace Surge
         ImGui::DockBuilderDockWindow("Content Browser", bottom);
         ImGui::DockBuilderDockWindow("Asset Registry", bottom);
         ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::Console), bottom);
+        ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::AudioMixer), bottom);
 
         ImGui::DockBuilderDockWindow(PanelCodeToString(PanelCode::Inspector), right);
         ImGui::DockBuilderDockWindow("Material Editor", right);

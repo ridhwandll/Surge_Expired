@@ -14,10 +14,13 @@ namespace Surge
         static constexpr int MIN_FIXED_RATE = 20;
         static constexpr int MAX_FIXED_RATE = 240;
         static constexpr int MAX_SUBSTEPS = 4;
+        static constexpr int MIN_BODIES = 256;
+        static constexpr int MAX_BODIES = 65536;
 
         glm::vec3 Gravity = { 0.0f, -9.81f, 0.0f };
         int FixedRate = 60; // Simulation steps per second: 30 halves the physics CPU cost, at the price of stiffer/less precise contacts
         int CollisionSubsteps = 2;
+        int MaxBodies = 4096; // Jolt's body slots (character inner bodies included), allocated up front: about 200 bytes each. Applies when no body exists
 
         // Layer 0 is "Default", a layer without a name is unused. Bit b of CollisionMatrix[a]: layers a and b collide (kept symmetric)
         std::array<String, MAX_LAYERS> LayerNames;

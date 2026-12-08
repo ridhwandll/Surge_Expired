@@ -63,6 +63,8 @@ namespace Surge
             { "particles", [](Entity e) { return e.HasComponent<ParticleSystemComponent>(); } },
             { "animator", [](Entity e) { return e.HasComponent<AnimatorComponent>(); } },
             { "rigidbody", [](Entity e) { return e.HasComponent<RigidbodyComponent>(); } },
+            { "character", [](Entity e) { return e.HasComponent<CharacterControllerComponent>(); } },
+            { "joint", [](Entity e) { return e.HasComponent<JointComponent>(); } },
             { "collider", [](Entity e) {
                   return e.HasComponent<BoxColliderComponent>() || e.HasComponent<SphereColliderComponent>() || e.HasComponent<CapsuleColliderComponent>() ||
                          e.HasComponent<CylinderColliderComponent>() || e.HasComponent<ConvexColliderComponent>() || e.HasComponent<MeshColliderComponent>();

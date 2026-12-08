@@ -46,6 +46,7 @@ namespace Surge
         float PhysicsMs = 0.0f;          // Fixed steps per frame (snapshots + Jolt), without the scripts' OnFixedUpdate (in ScriptMs)
         float PhysicsMaxMs = 0.0f;
         float PhysicsStepsPerFrame = 0.0f;
+        float PhysicsQueriesPerFrame = 0.0f; // Raycasts, shape casts and overlaps (scripts and engine)
         float RenderMs = 0.0f;           // Renderer::EndFrame on the CPU (prepare, record, submit, present) without the RHI waits
         float RenderMaxMs = 0.0f;
         float NetworkMs = 0.0f;          // Network::Poll + Flush (ENet, discovery, finished HTTP callbacks, Lua message handlers)
@@ -90,6 +91,9 @@ namespace Surge
         Uint PhysicsBodies = 0;
         Uint PhysicsActiveBodies = 0;
         Uint PhysicsShapeCache = 0; // Convex/mesh collider shapes shared per mesh
+        Uint PhysicsCharacters = 0;
+        Uint PhysicsJoints = 0;
+        Uint PhysicsMaxBodies = 0;  // Body slots of the world (project Max Bodies once applied)
 
         Uint AudioSounds = 0;
         Uint AudioStreamingSounds = 0;
@@ -99,6 +103,14 @@ namespace Surge
         Uint AudioSampleRate = 0;
         Uint AudioChannels = 0;
         bool AudioRunning = false;
+        Uint AudioVoices = 0;         // Mixing now, of AudioMaxVoices (the project's limit for this platform)
+        Uint AudioMaxVoices = 0;
+        Uint AudioVirtualVoices = 0;  // Playing without a voice (limit reached, inaudible)
+        Uint AudioOneShots = 0;
+        Uint AudioCachedOneShots = 0; // Finished one-shot sounds kept for reuse
+        Uint AudioStolenPerSecond = 0;
+        Uint AudioDroppedPerSecond = 0;
+        bool AudioMusicPlaying = false;
 
         // Once a second
         Uint ScriptInstances = 0; // Instantiated entity scripts in the running scene
@@ -195,6 +207,7 @@ namespace Surge
         float mNetworkSum = 0.0f;
         float mNetworkFrameMs = 0.0f;   // AddNetworkTime of the current frame
         double mPhysicsStepsSum = 0.0;
+        double mPhysicsQueriesSum = 0.0;
         float mFrameScriptMs = 0.0f;    // This frame's, for the history
         float mFramePhysicsMs = 0.0f;
         float mFrameLuaAllocKB = 0.0f;
@@ -203,6 +216,7 @@ namespace Surge
         double mLastScriptSeconds = 0.0; // ScriptStats totals at the previous frame
         double mLastPhysicsSeconds = 0.0; // PhysicsStats/Renderer totals at the previous frame
         uint64_t mLastPhysicsSteps = 0;
+        uint64_t mLastPhysicsQueries = 0;
         double mLastRenderSeconds = 0.0;
         uint64_t mLastLuaBytes = 0;
         uint64_t mLastLuaAllocations = 0;
