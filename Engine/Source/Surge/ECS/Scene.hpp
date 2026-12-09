@@ -36,7 +36,13 @@ namespace Surge
         static Ref<Scene> Create(const String& name, const SceneContext& context, bool addStartupEntities = true) { return Ref<Scene>::Create(name, context, addStartupEntities); }
 
         const String& GetName() { return mName; }
+        void SetName(const String& name) { mName = name; }
         const SceneContext& GetContext() const { return mContext; } // The engine systems this scene drives
+
+        // Empties the scene for reuse (the SceneManager's runtime scenes) and frees its memory: every entity goes like in the destructor. The registry
+        // object stays (its hooks too) and clear() bumps every entity's version: a handle kept from the old scene (Lua modules survive Scene.Load)
+        // stops being valid instead of naming a new entity, which a fresh registry would do. Never while it is running or updating
+        void Reset();
         entt::registry& GetRegistry() { return mRegistry; }
         const entt::registry& GetRegistry() const { return mRegistry; }
 
@@ -66,6 +72,38 @@ namespace Surge
         void SetEntityID(Entity entity, UUID id);
         Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity(); // Camera - CameraTransform(view = glm::inverse(CameraTransform))
 
+        // ---- DontDestroyOnLoad (Scene.Load keeps these trees, SceneManager) ----------------------------------------------------------
+        bool HasPersistentEntities();                 // Any DontDestroyOnLoadComponent at all: false skips every check below
+        bool IsPersistent(entt::entity entity) const; // In a tree whose root has an active DontDestroyOnLoadComponent
+
+        // Scene-wide roles (primary camera, listener, environment, renderer settings, etc.): the first entity of 'view' that 'accept' takes, the loaded scene's before a carried
+        // one, so a DontDestroyOnLoad camera only shows when the new scene has none
+        template <typename EnTTView, typename Accept>
+        entt::entity FindSceneWide(const EnTTView& view, Accept&& accept)
+        {
+            const bool checkCarried = HasPersistentEntities();
+            entt::entity carried = entt::null;
+
+            for(const entt::entity entity : view)
+            {
+                if(!accept(entity))
+                    continue;
+                if(!checkCarried || !IsPersistent(entity))
+                    return entity;
+                if(carried == entt::null)
+                    carried = entity;
+            }
+            return carried;
+        }
+        // Scene.Load on a running scene: every root without an active DontDestroyOnLoadComponent goes with its tree (OnDisable/OnDestroy,
+        // bodies, joints, sounds, canvases), the carried trees keep running
+        void DestroyNonPersistent();
+        // Entities created between these come from another scene (SceneBinary::Read in APPEND mode, AppendTo) into this running one. EndAppend
+        // drops each one whose UUID a carried entity already has (a DontDestroyOnLoad tree whose scene is loaded again: the carried one is
+        // that entity), then creates the new bodies, characters and joints in one batch. Their scripts start in the next UpdateScripts
+        void BeginAppend();
+        void EndAppend();
+
         // ---- Hierarchy and transforms ---------------------------------------------------------------------------------------------------
         // Appends 'entity' as the last child of 'newParent' (null: root level) and marks its transform dirty. Refused (warning) under its own descendant
         void SetParent(Entity entity, Entity newParent);
@@ -75,7 +113,8 @@ namespace Surge
         glm::vec3 GetWorldPosition(entt::entity entity) const; // Roots read their transform, children walk the parent chain
 
         // ---- Copies and prefabs (SceneCopy.cpp) -----------------------------------------------------------------------------------------
-        void CopyTo(Scene* other);
+        void CopyTo(Scene* other);   // Replaces other's entities with copies of these, UUIDs kept
+        void AppendTo(Scene* other); // The same without clearing 'other' (Scene.Load of the Editor's open scene into the running one)
         // A copy of the prefab under 'parent' (root level when null), position/rotation (degrees) replace the root's when given. In a running scene
         // the copy's bodies start at the final pose and its scripts start right away: OnCreate + OnEnable ran when this returns
         Entity Instantiate(const Prefab& prefab, Entity parent, const glm::vec3* position = nullptr, const glm::vec3* rotation = nullptr);
@@ -172,6 +211,8 @@ namespace Surge
         Vector<entt::entity> mDestroyScratch; // ProcessPendingEntityDestructions() snapshot of the tagged entities, reused every frame
         std::unordered_map<UUID, entt::entity> mEntityMap; // FindEntityByUUID: kept by the IDComponent hooks, hits are checked against the IDComponent
         bool mEntityMapDirty = true; // An entity was created since the last rebuild (its ID may have been rewritten in place): a miss rebuilds
+        Vector<std::pair<uint64_t, entt::entity>> mAppendExisting; // BeginAppend(): (UUID, handle) of the entities already there, sorted by UUID
+        bool mAppending = false;
 
         // Scripts (SceneScripts.cpp)
         Vector<entt::entity> mScriptEntities;      // UpdateScripts() scratch, reused every frame

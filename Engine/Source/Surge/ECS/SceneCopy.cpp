@@ -8,8 +8,9 @@
 #include "Surge/Asset/Format/Scene/SerializableComponents.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Core/Profiler.hpp"
+#include "Surge/Physics/Physics.hpp"
+#include <algorithm>
 #include <regex>
-#include <unordered_map>
 #include <utility>
 
 namespace Surge
@@ -92,31 +93,40 @@ namespace Surge
 
     void Scene::CopyTo(Scene* other)
     {
+        SG_ASSERT(other && other != this, "[Scene] CopyTo needs another scene");
         other->mRegistry.clear();
         other->mName = mName;
+        AppendTo(other);
+    }
 
-        std::unordered_map<UUID, entt::entity> enttMap;
+    void Scene::AppendTo(Scene* other)
+    {
+        SURGE_PROFILE_FUNC("Scene::AppendTo");
+        SG_ASSERT(other && other != this, "[Scene] AppendTo needs another scene");
+
+        // Source entity -> copy, indexed by the source handle's entity index (dense, below mRegistry.size()): one flat table instead of a UUID
+        // hash map with a node per entity
+        Vector<entt::entity> copies(mRegistry.size(), entt::entity { entt::null }); // Typed: a bare entt::null converts to the allocator too
         auto idComponents = mRegistry.view<IDComponent>();
-        enttMap.reserve(idComponents.size());
         for(entt::entity entity : idComponents)
         {
-            const UUID uuid = mRegistry.get<IDComponent>(entity).ID;
             Entity e;
-            other->CreateEntityWithID(e, uuid, "");
-            enttMap[uuid] = e.Raw();
+            other->CreateEntityWithID(e, idComponents.get<IDComponent>(entity).ID, "");
+            copies[entt::to_entity(entity)] = e.Raw();
         }
 
-        // Links are entt handles: mapped through the UUIDs
-        auto mapEntity = [&](Uint oldEntity) -> Uint {
+        // Links are entt handles of this registry
+        auto mapEntity = [&copies](Uint oldEntity) -> Uint {
             if(oldEntity == RELATIONSHIP_NULL)
                 return RELATIONSHIP_NULL;
-            const UUID oldUUID = mRegistry.get<IDComponent>(static_cast<entt::entity>(oldEntity)).ID;
-            return static_cast<Uint>(enttMap.at(oldUUID));
+            const size_t index = entt::to_entity(static_cast<entt::entity>(oldEntity));
+            SG_ASSERT(index < copies.size() && copies[index] != entt::null, "[Scene] AppendTo: a relationship link names an entity the scene doesn't have");
+            return static_cast<Uint>(copies[index]);
         };
 
         for(entt::entity entity : idComponents)
         {
-            const entt::entity destEntity = enttMap.at(mRegistry.get<IDComponent>(entity).ID);
+            const entt::entity destEntity = copies[entt::to_entity(entity)];
             CopyComponents<SERIALIZABLE_COMPONENTS>(other->mRegistry, destEntity, mRegistry, entity);
 
             if(const RelationshipComponent* rel = mRegistry.try_get<RelationshipComponent>(entity))
@@ -130,6 +140,56 @@ namespace Surge
                 other->mRegistry.emplace_or_replace<RelationshipComponent>(destEntity, destRel);
             }
         }
+    }
+
+    void Scene::BeginAppend()
+    {
+        SG_ASSERT(mIsRunning && !mAppending && !mDeferBodies, "[Scene] BeginAppend() needs a running scene, outside another append or a tree copy");
+
+        // Few entities are left at this point (the DontDestroyOnLoad trees): their UUIDs, to recognize them when their scene comes back
+        auto ids = mRegistry.view<IDComponent>();
+        mAppendExisting.clear();
+        mAppendExisting.reserve(ids.size());
+        for(const auto [entity, id] : ids.each())
+            mAppendExisting.emplace_back(id.ID.Get(), entity);
+        std::sort(mAppendExisting.begin(), mAppendExisting.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+        mAppending = true;
+        mDeferBodies = true; // Bodies wait for EndAppend: the hierarchy and transforms are final there, and they are created in one batch
+    }
+
+    void Scene::EndAppend()
+    {
+        SURGE_PROFILE_FUNC("Scene::EndAppend");
+        SG_ASSERT(mAppending, "[Scene] EndAppend() without BeginAppend()");
+        mAppending = false;
+        mDeferBodies = false;
+
+        // An appended entity with a carried entity's UUID is that entity coming back with its scene: the carried one stays, the copy goes with
+        // its tree (no body or script of it started yet)
+        if(!mAppendExisting.empty())
+        {
+            mDestroyScratch.clear();
+            for(const auto [entity, id] : mRegistry.view<IDComponent>().each())
+            {
+                const uint64_t value = id.ID.Get();
+                const auto it = std::lower_bound(mAppendExisting.begin(), mAppendExisting.end(), value, [](const auto& entry, uint64_t v) { return entry.first < v; });
+                if(it != mAppendExisting.end() && it->first == value && it->second != entity)
+                    mDestroyScratch.push_back(entity);
+            }
+            for(const entt::entity entity : mDestroyScratch)
+            {
+                if(mRegistry.valid(entity)) // Gone already when an earlier one was its ancestor
+                    DestroyEntityImmediate(Entity(entity, this));
+            }
+            mDestroyScratch.clear();
+            mAppendExisting.clear();
+            mEntityMapDirty = true; // Two entities had one UUID for a moment: the map may name the copy that went, the next miss rebuilds it
+        }
+
+        LoadScriptAssets(); // Like a runtime start: a copied scene (Editor) may reference scripts re-cooked since
+        FlushDeferredBodies();
+        mContext.Physics_->OptimizeBroadPhase(); // Many bodies were added at once
     }
 
     // (Rid) Holyfkn brainfog, read these very useful comments for future undertanding of the prefab system

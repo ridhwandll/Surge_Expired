@@ -385,6 +385,16 @@ namespace Surge
         drawList->AddRectFilledMultiColor(min, max, left, right, right, left);
     }
 
+    void EditorUI::AddDiagonalStripes(ImDrawList* drawList, const ImVec2& min, const ImVec2& max, ImU32 color, float spacing, float thickness)
+    {
+        SG_ASSERT(spacing > 0.0f && thickness > 0.0f, "[EditorUI] Stripe spacing and thickness must be positive");
+        const float height = max.y - min.y;
+        drawList->PushClipRect(min, max, true);
+        for(float x = std::floor((min.x - height) / spacing) * spacing; x < max.x; x += spacing)
+            drawList->AddQuadFilled(ImVec2(x, max.y), ImVec2(x + thickness, max.y), ImVec2(x + thickness + height, min.y), ImVec2(x + height, min.y), color);
+        drawList->PopClipRect();
+    }
+
     void EditorUI::AddFadingRect(ImDrawList* drawList, const ImVec2& min, const ImVec2& max, float rounding, ImU32 color, float endFraction, bool fromRight)
     {
         const int firstVertex = drawList->VtxBuffer.Size;

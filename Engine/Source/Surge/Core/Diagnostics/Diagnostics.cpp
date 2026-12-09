@@ -1,7 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Surge/Core/Diagnostics/Diagnostics.hpp"
 #include "Surge/Core/Core.hpp"
-#include "Surge/Core/Client.hpp"
+#include "Surge/Core/SceneManager.hpp"
 #include "Surge/Core/Profiler.hpp"
 #include "Surge/Core/Time/Clock.hpp"
 #include "Surge/ECS/Scene.hpp"
@@ -312,7 +312,7 @@ namespace Surge
             mCounters.ScriptModules = scriptEngine->GetLoadedModuleCount();
 
         Uint instances = 0;
-        if(const Ref<Scene> scene = Core::GetClient()->GetRuntimeScene())
+        if(Scene* scene = Core::GetSceneManager()->GetActiveScene())
         {
             for(const auto& [entity, scripts] : scene->GetRegistry().view<ScriptComponent>().each())
             {
@@ -351,7 +351,7 @@ namespace Surge
         mCounters.RenderHeight = renderSize.y;
         mCounters.RenderScale = blackBoard.RenderScale;
 
-        const Ref<Scene> scene = Core::GetClient()->GetRuntimeScene();
+        Scene* scene = Core::GetSceneManager()->GetActiveScene();
         mCounters.Entities = scene ? static_cast<Uint>(scene->GetRegistry().alive()) : 0;
 
         Network* network = Core::GetNetwork();

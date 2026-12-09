@@ -464,6 +464,14 @@ namespace Surge
         SURGE_REFLECTION_ENABLE;
     };
 
+    // Scene.Load keeps the entity: on a root, its whole tree carries over to the next scene untouched, with everything it runs (scripts and
+    // their Lua state, bodies, joints, sounds, canvas). Ignored on a child. Removing it (or Active off) makes the tree part of the current scene
+    struct DontDestroyOnLoadComponent
+    {
+        bool Active = true;
+        SURGE_REFLECTION_ENABLE;
+    };
+
     // Plays an Audio clip, driven by Scene::UpdateAudio (ECS/SceneAudio.cpp) in running scenes
     struct AudioSourceComponent
     {

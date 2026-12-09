@@ -37,6 +37,22 @@ namespace Surge
         constexpr ImU32 DROP_INDICATOR = EditorUI::ToU32(Colors::Accent);
         constexpr float ROW_GRADIENT_WIDTH = 0.2f;  // Fraction of the row the type color fades over
         constexpr float ROW_GRADIENT_ALPHA = 0.22f; // Opacity at the left edge
+        constexpr float PERSISTENT_STRIPE_ALPHA = 0.16f; // DontDestroyOnLoad roots: amber stripes over the whole row
+        constexpr float PERSISTENT_STRIPE_SPACING = 10.0f;
+        constexpr float PERSISTENT_STRIPE_THICKNESS = 4.0f;
+        constexpr float PERSISTENT_BAR_WIDTH = 3.0f; // Solid edge on the root and every entity of its carried tree
+
+        // The DontDestroyOnLoad root e is carried by, if any (the tag counts on roots only)
+        NODISCARD Entity FindPersistentRoot(Entity e)
+        {
+            entt::registry& registry = e.GetScene()->GetRegistry();
+            entt::entity root = e.Raw();
+            for(Uint parent = registry.get<RelationshipComponent>(root).Parent; parent != RELATIONSHIP_NULL; parent = registry.get<RelationshipComponent>(root).Parent)
+                root = static_cast<entt::entity>(parent);
+
+            const DontDestroyOnLoadComponent* tag = registry.try_get<DontDestroyOnLoadComponent>(root);
+            return tag && tag->Active ? Entity(root, e.GetScene()) : Entity();
+        }
 
         using GizmoIcons::EntityIcon;
         using GizmoIcons::GetEntityIcon;
@@ -499,6 +515,16 @@ namespace Surge
             const ImU32 left = WithAlpha(icon.Color, ROW_GRADIENT_ALPHA);
             const ImU32 right = WithAlpha(icon.Color, 0.0f);
             EditorUI::AddHorizontalGradient(drawList, rowMin, ImVec2(gradientEnd, rowMax.y), left, right);
+        }
+
+        // DontDestroyOnLoad: the root striped with an amber edge, the tree it carries through Scene.Load the same edge
+        const Entity persistentRoot = FindPersistentRoot(e);
+        const bool isPersistentRoot = persistentRoot == e;
+        if(persistentRoot)
+        {
+            if(isPersistentRoot)
+                EditorUI::AddDiagonalStripes(drawList, rowMin, rowMax, EditorUI::ToU32(WithAlpha(Colors::Tone96, PERSISTENT_STRIPE_ALPHA)), PERSISTENT_STRIPE_SPACING, PERSISTENT_STRIPE_THICKNESS);
+            drawList->AddRectFilled(rowMin, ImVec2(rowMin.x + PERSISTENT_BAR_WIDTH, rowMax.y), EditorUI::ToU32(Colors::Accent));
         }
 
         // Type icon

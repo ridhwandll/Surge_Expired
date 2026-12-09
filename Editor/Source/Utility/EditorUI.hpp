@@ -396,6 +396,8 @@ namespace Surge::EditorUI
     void AddLabelBar(ImDrawList* drawList, float minX, float maxX, float bottomY, const char* text, ImU32 background, ImU32 textColor);
     // Left to right gradient
     void AddHorizontalGradient(ImDrawList* drawList, const ImVec2& min, const ImVec2& max, ImU32 left, ImU32 right);
+    // 45 degree stripes (rising to the right) clipped to the rect, one every spacing pixels, anchored to screen x so they don't crawl as the rect changes
+    void AddDiagonalStripes(ImDrawList* drawList, const ImVec2& min, const ImVec2& max, ImU32 color, float spacing, float thickness);
     // Rounded tint, strongest (the color's alpha) on the left edge (right edge when fromRight), fading to nothing at endFraction of the width (0..1)
     void AddFadingRect(ImDrawList* drawList, const ImVec2& min, const ImVec2& max, float rounding, ImU32 color, float endFraction = 1.0f, bool fromRight = false);
     // ImGui has no rotated text: lays the text out at layoutPos (must be visible, ImGui culls glyphs outside the clip rect), then turns it 90 degrees

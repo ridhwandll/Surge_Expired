@@ -1,11 +1,12 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Player.hpp"
 #include "Surge/Core/Core.hpp"
+#include "Surge/Core/SceneManager.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
+#include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Graphics/UISystem/UIManager.hpp"
-#include "Surge/ScriptEngine/ScriptEngine.hpp"
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -26,53 +27,6 @@ namespace Surge
         mCurrentProject = std::move(openedProject);
         Core::GetPhysics()->ApplySettings(mCurrentProject.Physics);
         Core::GetAudioEngine()->ApplySettings(mCurrentProject.Audio);
-        mActiveScene = CreateRuntimeScene(mCurrentProject.StartScene);
-        if(!mActiveScene)
-        {
-            // Keep running with the error in the log instead of crashing on a null scene
-            Log<Severity::Error>("[Player] Start scene {} could not be loaded ({}), running an empty scene", mCurrentProject.StartScene.Get(), projectPath.string());
-            mActiveScene = Ref<Scene>::Create("Empty", Core::GetSceneContext());
-        }
-    }
-
-    Ref<Scene> Player::CreateRuntimeScene(AssetID sceneID)
-    {
-        // The game runs a copy: loading the same scene again (Scene.Load) must start from the saved state, not from wherever the last run left it
-        Ref<Scene> source = mAssetManager->Load<Scene>(sceneID);
-        if(!source)
-            return nullptr;
-
-        Ref<Scene> runtime = Ref<Scene>::Create("Dummy", Core::GetSceneContext());
-        source->CopyTo(runtime.Raw());
-        source.Reset();
-        mAssetManager->Unload(sceneID);
-        return runtime;
-    }
-
-    void Player::ChangeRuntimeScene(AssetID sceneID)
-    {
-        Ref<Scene> next = CreateRuntimeScene(sceneID);
-        if(!next)
-        {
-            Log<Severity::Error>("[Player] Scene.Load: scene {} could not be loaded, staying in the current one", sceneID.Get());
-            return;
-        }
-
-        // Ends the old scene: destroying it runs OnDisable/OnDestroy and removes its bodies and canvases.
-        // Lua modules and Storage are untouched, they belong to the app session
-        mActiveScene->OnRuntimeEnd();
-        mActiveScene = next;
-        Core::GetRenderer()->GetUIManager().ClearCanvases(); // Roots set with SetUIRoot() by the old scene's scripts
-
-        // The old scene is gone: collect its Lua garbage first (dead userdata still hold asset Refs), then free what only it used
-        // (the next scene already holds its own assets, shared ones stay). Cached one-shot sounds let go of their clips too
-        Core::GetAudioEngine()->ReleaseIdleSounds();
-        Core::GetScriptEngine()->CollectGarbage();
-        mAssetManager->UnloadUnreferenced();
-
-        const glm::vec2 size = Core::GetWindow()->GetSize();
-        mActiveScene->OnResize(size.x, size.y);
-        mActiveScene->OnRuntimeStart();
     }
 
     void Player::OnInitialize()
@@ -81,25 +35,24 @@ namespace Surge
         SetMinLogSeverity(Severity::Warn);
 #endif
 
-        mRenderer = Core::GetRenderer();
+        mScenes = Core::GetSceneManager();
         mAssetManager = Core::GetAssetManager();
 
         OpenProject();
 
+        // One session for the app's whole life: Scene.Load switches scenes inside it, Lua modules and Storage carry on
         const glm::vec2 size = Core::GetWindow()->GetSize();
-        mActiveScene->OnResize(static_cast<float>(size.x), static_cast<float>(size.y));
-        //mRenderer->AddImGuiRenderCallback([this]() { OnImGuiRender(); });
-        mActiveScene->OnRuntimeStart();
-        Resize(INITIAL_WIDTH, INITIAL_HEIGHT);
+        Resize(static_cast<Uint>(size.x), static_cast<Uint>(size.y));
+        mScenes->StartSession();
+        mScenes->LoadScene(mCurrentProject.StartScene);
+        mScenes->ApplyPendingChanges(); // The start scene now, not at the end of the first frame
+        if(!mScenes->GetRuntimeScene())
+            Log<Severity::Error>("[Player] Start scene {} could not be loaded, running without a scene", mCurrentProject.StartScene.Get());
     }
 
     void Player::OnUpdate()
     {
-        mActiveScene->Update();
-    }
-
-    void Player::OnImGuiRender()
-    {
+        mScenes->Update();
     }
 
     void Player::OnEvent(Event& e)
@@ -113,18 +66,12 @@ namespace Surge
 
     void Player::Resize(Uint width, Uint height)
     {
-        if(width != 0 && height != 0)
-        {
-            mActiveScene->OnResize(static_cast<float>(width), static_cast<float>(height));
-            const float windowW = Core::GetWindow()->GetSize().x;
-            const float windowH = Core::GetWindow()->GetSize().y;
-            Core::GetRenderer()->GetUIManager().SetViewportBounds(0.0f, 0.0f, windowW, windowH);
-        }
-    }
+        if(width == 0 || height == 0)
+            return;
 
-    void Player::OnShutdown()
-    {
-        mActiveScene->OnRuntimeEnd();
+        mScenes->SetViewportSize(static_cast<float>(width), static_cast<float>(height));
+        const glm::vec2 windowSize = Core::GetWindow()->GetSize();
+        Core::GetRenderer()->GetUIManager().SetViewportBounds(0.0f, 0.0f, windowSize.x, windowSize.y);
     }
 
 } // namespace Surge

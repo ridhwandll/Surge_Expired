@@ -43,18 +43,15 @@ namespace Surge
         AudioEngine* audioEngine = mContext.AudioEngine_;
         SG_ASSERT(audioEngine, "[Scene] A running scene needs the AudioEngine in its SceneContext");
 
-        // Listener: the first active AudioListener, else the primary camera (a scene without a listener still hears its sources)
-        bool hasListener = false;
-        for(auto [entity, transform, listener] : mRegistry.view<TransformComponent, AudioListenerComponent>().each())
+        // Listener: the first active AudioListener (the loaded scene's before a carried one), else the primary camera (a scene without a listener still hears its sources)
+        auto listeners = mRegistry.view<TransformComponent, AudioListenerComponent>();
+        const entt::entity listener = FindSceneWide(listeners, [&listeners](entt::entity e) { return listeners.get<AudioListenerComponent>(e).Active; });
+        if(listener != entt::null)
         {
-            if(!listener.Active)
-                continue;
-            const glm::mat4 world = GetWorldMatrix(entity);
+            const glm::mat4 world = GetWorldMatrix(listener);
             audioEngine->SetListener(glm::vec3(world[3]), -glm::normalize(glm::vec3(world[2])), glm::normalize(glm::vec3(world[1])));
-            hasListener = true;
-            break;
         }
-        if(!hasListener)
+        else
         {
             const Pair<RuntimeCamera*, glm::mat4> camera = GetMainCameraEntity();
             if(camera.Data1)

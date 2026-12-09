@@ -3,7 +3,7 @@
 #include "Surge/ScriptEngine/Lua.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 #include "Surge/Core/Core.hpp"
-#include "Surge/Core/Client.hpp"
+#include "Surge/Core/SceneManager.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/ECS/Prefab.hpp"
@@ -11,16 +11,11 @@
 
 namespace Surge::ScriptBinding
 {
-    static AssetID sPendingScene = AssetID(AssetID::INVALID);
-
-    // The scene scripts run in (owned by the client)
+    // The scene scripts run in (the SceneManager's active scene: a cached pointer, no refcount per call)
     static Scene* RuntimeScene()
     {
-        Client* client = Core::GetClient();
-        if(!client)
-            return nullptr;
-        Ref<Scene> scene = client->GetRuntimeScene(); // The client keeps its own reference, the pointer stays valid
-        return scene ? scene.Raw() : nullptr;
+        const SceneManager* scenes = Core::GetSceneManager();
+        return scenes ? scenes->GetActiveScene() : nullptr;
     }
 
     static sol::object EntityOrNil(sol::this_state s, Entity entity)
@@ -92,17 +87,7 @@ namespace Surge::ScriptBinding
                 return false;
             }
 
-            const bool alreadyScheduled = sPendingScene.IsValid();
-            sPendingScene = id;
-            if(!alreadyScheduled)
-            {
-                Core::AddFrameEndCallback([]() {
-                    const AssetID target = sPendingScene;
-                    sPendingScene = AssetID(AssetID::INVALID);
-                    Core::GetClient()->ChangeRuntimeScene(target);
-                });
-            }
-            return true;
+            return Core::GetSceneManager()->LoadScene(id);
         };
     }
 }

@@ -8,8 +8,6 @@
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
-#include "Surge/Network/Network.hpp"
-#include "Surge/ScriptEngine/ScriptEngine.hpp"
 
 #include "Surge/Utility/Platform.hpp"
 #include "Surge/Utility/Filesystem.hpp"
@@ -89,9 +87,8 @@ namespace Surge
 
     void Editor::OnInitialize()
     {
-        // Dummy Scene to render the project browser ImGui. We can probably find a better way to do this later, but for now it works and doesn't cause any issues
-        mActiveScene = Ref<Scene>::Create("Dummy", Core::GetSceneContext());
-
+        // No scene until a project opens: the SceneManager still runs the Renderer's frame for the Project Browser
+        mScenes = Core::GetSceneManager();
         mAssetManager = Core::GetAssetManager();
         mRenderer = Core::GetRenderer();
 
@@ -134,8 +131,6 @@ namespace Surge
         ApplyDefaultPanelVisibility(); // A project's EditorSettings.json replaces these when it opens
         mPanelManager.GetAllPanels()[PanelCode::ScriptEditor].Show = false; // Opens with a script (restored tabs show it again)
 
-        mHistory.SetScene(mActiveScene.Raw());
-
         mProjectBrowser.Init();
 
         mRenderer->AddImGuiRenderCallback([this]() { OnImGuiRender(); });
@@ -175,28 +170,24 @@ namespace Surge
 
     void Editor::OnUpdate()
     {
-        // No scene is updating here, scenes replaced during the last frame can go now
-        mRetiredScenes.clear();
+        // Scenes replaced during the last frame were released at its end (SceneManager), discarded edits can leave the asset cache now
         for(AssetID sceneID : mScenesToUnload)
             mAssetManager->Unload(sceneID);
         mScenesToUnload.clear();
 
         if(mCurrentProject.IsValid())
         {
+            SyncSceneContext(); // A Play deferred to the last frame end (Stop + Play in one frame) started the runtime scene there
             mScriptChecker.Update();
             mLightBaker.Update();
             mViewports.OnUpdate();
             UpdateGameResolution();
 
             // The running scene keeps simulating without a camera, Scene views still show it and Game views say so
-            Scene& scene = mRuntimeScene ? *mRuntimeScene : *mActiveScene;
-            scene.Update(mFrameCamera, mSceneRenderHook);
+            mScenes->Update({ .Camera = &mFrameCamera, .EditorDraw = &mSceneRenderHook });
         }
         else
-        {
-            // (Rid) We have to do this to render the ImGUI! Is this a design flaw? Maybe. But it works for now and we can refactor later if needed
-            mActiveScene->Update(mFrameCamera);
-        }
+            mScenes->Update({ .Camera = &mFrameCamera }); // The Project Browser's ImGui renders in the Renderer's frame
     }
 
     void Editor::OnImGuiRender()
@@ -312,85 +303,28 @@ namespace Surge
         mHistory.ResetTracking();
         if(mPanelManager.GetPanel<ConsolePanel>()->IsClearOnPlay())
             EditorConsole::Get().Clear();
-        Core::GetScriptEngine()->ResetSession(); // Modules and _G start fresh, edited scripts are required again
-        Core::GetAudioEngine()->ResetSession();  // Bus volumes/mutes/pauses and the snapshot back to the project's mixer
-        Core::SetTimeScale(1.0f);                // A script may have left slow motion on in the last session
-
-        mRuntimeScene = Ref<Scene>::Create("RuntimeDummy", Core::GetSceneContext());
-        mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(mRuntimeScene.Raw());
-        mViewports.OnSceneContextChanged();
-
-        mActiveScene->CopyTo(mRuntimeScene.Raw());
-
-        mRuntimeScene->OnRuntimeStart();
-        mRuntimeScene->OnResize(mGameResolution.x, mGameResolution.y);
+        mScenes->StartSession();          // Modules and _G start fresh (edited scripts are required again), the project's mixer, time scale 1
+        mScenes->PlayCopyOf(*mEditScene); // The scene as the Editor shows it, unsaved edits included
+        SyncSceneContext();
         mViewports.OnPlay(); // Brings the Game view to front, like Unity
     }
 
     void Editor::OnRuntimeEnd()
     {
-        SetPaused(false); // Physics and audio are global, they must not stay paused for the next session
-        mRuntimeScene->OnRuntimeEnd();
-        mRuntimeScene->SetRunning(false);
-        // The Stop button and FILE menu run from ImGui, i.e. inside this scene's Update(): destroying it here left Update() running on a
-        // freed scene (crashed in ProcessPendingEntityDestructions). Released at the start of the next OnUpdate()
-        mRetiredScenes.emplace_back(std::move(mRuntimeScene));
-
-        // The runtime scene removed its canvases, this also drops roots set with SetUIRoot() from regular scripts so no UI leaks into edit mode
-        mRenderer->GetUIManager().ClearCanvases();
-        Core::GetNetwork()->Reset();             // Closes the session's connections and discovery, drops pending HTTP callbacks (they hold Lua functions)
-        Core::GetScriptEngine()->ResetSession(); // Releases the session's modules and globals (they may still reference runtime entities)
-        Core::GetAudioEngine()->ResetSession();  // Music and one-shots stop, the mixer goes back to the project's settings
-        Core::SetTimeScale(1.0f);
-        Core::GetPhysics()->ApplySettings(mCurrentProject.Physics); // Gravity set by scripts goes back, a Max Bodies change applies now (no body left)
-
-        mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(mActiveScene.Raw());
-        mViewports.OnSceneContextChanged();
+        SetPaused(false); // The Master bus' editor pause too: the next session must not start paused
+        // Ends the runtime scene now (the Stop button runs from ImGui inside its Update(): its slot is emptied at the frame end), then resets
+        // the session: UI canvases, network, Lua modules and globals, audio, time scale, the project's physics settings
+        mScenes->EndSession();
+        SyncSceneContext();
         mViewports.OnPlayStop();
-    }
-
-    void Editor::ChangeRuntimeScene(AssetID sceneID)
-    {
-        if(!IsPlaying())
-            return;
-
-        Ref<Scene> source = mAssetManager->Load<Scene>(sceneID);
-        if(!source)
-        {
-            Log<Severity::Error>("[Editor] Scene.Load: scene {} could not be loaded, staying in the current one", sceneID.Get());
-            return;
-        }
-
-        // Same as a scene switch in the Player: the old runtime scene ends, the Lua session (modules, _G, Storage) carries on
-        const bool paused = IsPaused();
-        SelectEntity(Entity());
-        mRuntimeScene->OnRuntimeEnd();
-        mRuntimeScene->SetRunning(false);
-
-        Ref<Scene> next = Ref<Scene>::Create("Dummy", Core::GetSceneContext());
-        source->CopyTo(next.Raw());
-        mRuntimeScene = next;
-        mRenderer->GetUIManager().ClearCanvases();
-        Core::GetAudioEngine()->ReleaseIdleSounds(); // Like the Player: cached one-shot sounds drop the old scene's clips
-        Core::GetScriptEngine()->CollectGarbage();   // Like the Player: the old scene's garbage goes now, not during the next one
-
-        mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(mRuntimeScene.Raw());
-        mViewports.OnSceneContextChanged();
-        mRuntimeScene->OnRuntimeStart();
-        mRuntimeScene->OnResize(mGameResolution.x, mGameResolution.y);
-        if(paused)
-            mRuntimeScene->SetPaused(true);
-
-        Log<Severity::Info>("[Editor] Scene.Load: switched to {}", mAssetManager->GetMetadata(sceneID).RelativePath);
     }
 
     void Editor::SetPaused(bool paused)
     {
-        if(!IsPlaying() || mRuntimeScene->IsPaused() == paused)
+        if(!IsPlaying() || mScenes->IsPaused() == paused)
             return;
 
-        mRuntimeScene->SetPaused(paused);
-        Core::GetPhysics()->SetPaused(paused);
+        mScenes->SetPaused(paused); // The runtime scene and physics
         // Master freezes every game sound where it is; the device keeps running for the Editor's previews (D4)
         AudioEngine* audio = Core::GetAudioEngine();
         audio->SetBusPaused(audio->FindBus(AudioSettings::GetBuiltinName(AudioSettings::MASTER)), AudioPauseReason::EDITOR, paused);
@@ -401,35 +335,29 @@ namespace Surge
         if(!IsPlaying())
             return;
 
-        SetPaused(true);
-        mRuntimeScene->Step(1);
-        Core::GetPhysics()->RequestStep(); // One fixed tick, simulated at the start of the next frame before the scene reads the bodies back
+        SetPaused(true);       // Through the Editor first: the Master bus pauses too
+        mScenes->StepFrame(); // One frame + one fixed physics tick
     }
 
     void Editor::LoadScene(Ref<Scene>&& scene)
     {
         // Discarded edits must not survive in the asset cache, reopening the scene has to read the file again
-        const AssetID previousID = mActiveScene ? mActiveScene->GetID() : AssetID(AssetID::INVALID);
+        const AssetID previousID = mEditScene ? mEditScene->GetID() : AssetID(AssetID::INVALID);
         if(previousID && mHistory.IsDirty() && previousID != scene->GetID())
             mScenesToUnload.push_back(previousID);
 
-        mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSceneContext(scene.Raw());
+        // This usually runs from ImGui, i.e. inside the previous scene's Update(): the SceneManager keeps that one alive until the frame end
+        mEditScene = std::move(scene);
+        mScenes->SetEditScene(mEditScene); // Also sizes its cameras to the Game view
+        mHistory.SetScene(mEditScene.Raw());
+        SyncSceneContext();
 
-        // This usually runs from ImGui, i.e. inside the previous scene's Update(), it is released at the start of the next update
-        if(mActiveScene)
-            mRetiredScenes.emplace_back(std::move(mActiveScene));
-
-        mActiveScene = std::move(scene);
-        mHistory.SetScene(mActiveScene.Raw());
-        mViewports.OnSceneContextChanged();
-        mActiveScene->OnResize(mGameResolution.x, mGameResolution.y);
-
-        if(mActiveScene->GetID() && mAssetManager->IsRegistered(mActiveScene->GetID()))
-            mSettings.LastScene = mActiveScene->GetID();
+        if(mEditScene->GetID() && mAssetManager->IsRegistered(mEditScene->GetID()))
+            mSettings.LastScene = mEditScene->GetID();
 
         // Instances older than their prefab (changed outside the Editor, or the scene missed a save) catch up, overrides kept
         if(!IsEditingPrefab())
-            PrefabEditing::SyncScene(*mActiveScene, AssetID(AssetID::INVALID), nullptr, true);
+            PrefabEditing::SyncScene(*mEditScene, AssetID(AssetID::INVALID), nullptr, true);
     }
 
     void Editor::UpdateGameResolution()
@@ -441,9 +369,18 @@ namespace Surge
 
         mGameResolution = resolution;
         mFrameCamera.SetViewportSize(resolution);
-        mActiveScene->OnResize(resolution.x, resolution.y);
-        if(mRuntimeScene)
-            mRuntimeScene->OnResize(resolution.x, resolution.y);
+        mScenes->SetViewportSize(resolution.x, resolution.y); // The edited and the runtime scene, and every scene a Scene.Load starts
+    }
+
+    void Editor::SyncSceneContext()
+    {
+        Scene* scene = mScenes->GetActiveScene();
+        SceneHierarchyPanel* hierarchy = mPanelManager.GetPanel<SceneHierarchyPanel>();
+        if(!scene || hierarchy->GetSceneContext() == scene)
+            return;
+
+        hierarchy->SetSceneContext(scene); // Clears the selection: it belongs to the previous scene
+        mViewports.OnSceneContextChanged();
     }
 
     //////////////////////////////////////////////////////////////////////////
@@ -475,7 +412,7 @@ namespace Surge
 
     void Editor::SelectEntityByUUID(UUID id)
     {
-        SelectEntity(SceneEditUtils::FindEntity(*mActiveScene.Raw(), id));
+        SelectEntity(SceneEditUtils::FindEntity(*mEditScene.Raw(), id));
     }
 
     void Editor::OnEntityCreated(Entity entity)
@@ -552,7 +489,7 @@ namespace Surge
             return {};
         }
 
-        Entity clone = EntityTreeSnapshot::Capture(entity).Instantiate(*mActiveScene.Raw(), SceneEditUtils::GetParent(entity), entity);
+        Entity clone = EntityTreeSnapshot::Capture(entity).Instantiate(*mEditScene.Raw(), SceneEditUtils::GetParent(entity), entity);
         String& cloneName = clone.GetComponent<NameComponent>().Name;
         cloneName = MakeDuplicateName(cloneName);
 
@@ -577,7 +514,7 @@ namespace Surge
         if(!mClipboard.IsValid() || IsPlaying())
             return;
 
-        Scene& scene = *mActiveScene.Raw();
+        Scene& scene = *mEditScene.Raw();
         Entity selected = GetSelectedEntity();
         if(selected && selected.GetScene() != &scene)
             selected = {};
@@ -673,7 +610,7 @@ namespace Surge
             return;
         }
 
-        const AssetID sceneID = mActiveScene->GetID();
+        const AssetID sceneID = mEditScene->GetID();
         if(!sceneID || !mAssetManager->GetMetadata(sceneID).IsValid())
         {
             Log<Severity::Warn>("[Editor] The current scene is not a registered asset, nothing to save");
@@ -804,7 +741,7 @@ namespace Surge
             });
             return;
         }
-        if(IsPlaying() || !sceneID || sceneID == mActiveScene->GetID())
+        if(IsPlaying() || !sceneID || sceneID == mEditScene->GetID())
             return;
 
         ConfirmDiscardChanges("Open another scene", [this, sceneID]() {
@@ -847,7 +784,7 @@ namespace Surge
             return;
 
         mHistory.FlushTracked();
-        mActiveScene->CopyTo(newScene.Raw());
+        mEditScene->CopyTo(newScene.Raw());
         AssetDatabase::Get().Save(newScene->GetID());
 
         // The original file keeps its last saved state, LoadScene() drops its unsaved in-memory edits
@@ -931,13 +868,13 @@ namespace Surge
         }
 
         mPrefabStage.Prefab = prefabID;
-        mPrefabStage.ReturnScene = mActiveScene;
+        mPrefabStage.ReturnScene = mEditScene;
         mPrefabStage.Root = prefab->GetRootID();
         mPrefabStage.PreviewEntities = std::move(preview);
         LoadScene(std::move(working));
         RefreshCameraViewports();
 
-        Entity root = mActiveScene->FindEntityByUUID(prefab->GetRootID());
+        Entity root = mEditScene->FindEntityByUUID(prefab->GetRootID());
         SelectEntity(root);
         if(root)
             FocusEntity(root);
@@ -976,7 +913,7 @@ namespace Surge
             return;
 
         mHistory.FlushTracked();
-        if(PrefabEditing::SaveFromWorkingScene(mPrefabStage.Prefab, *mActiveScene, mPrefabStage.PreviewEntities))
+        if(PrefabEditing::SaveFromWorkingScene(mPrefabStage.Prefab, *mEditScene, mPrefabStage.PreviewEntities))
         {
             mHistory.MarkSaved();
             const String name = Filesystem::GetFilenameWithExt(mAssetManager->GetMetadata(mPrefabStage.Prefab).RelativePath);
@@ -994,7 +931,7 @@ namespace Surge
     {
         if(!IsEditingPrefab() || IsPlaying())
             return {};
-        return mActiveScene->FindEntityByUUID(mPrefabStage.Root);
+        return mEditScene->FindEntityByUUID(mPrefabStage.Root);
     }
 
     void Editor::SaveProject()
@@ -1163,7 +1100,7 @@ namespace Surge
     void Editor::RefreshCameraViewports()
     {
         // RuntimeCamera's viewport size is not serialized, cameras recreated from a snapshot need it again
-        mActiveScene->OnResize(mGameResolution.x, mGameResolution.y);
+        mEditScene->OnResize(mGameResolution.x, mGameResolution.y);
     }
 
     void Editor::ConfirmDiscardChanges(const char* action, std::function<void()> onConfirm)
@@ -1242,7 +1179,7 @@ namespace Surge
         if(mOpenSaveSceneAsPopup)
         {
             mOpenSaveSceneAsPopup = false;
-            const AssetID sceneID = mActiveScene->GetID();
+            const AssetID sceneID = mEditScene->GetID();
             const String current = sceneID && mAssetManager->IsRegistered(sceneID) ? mAssetManager->GetMetadata(sceneID).RelativePath : String("Scenes/NewScene");
             const Path currentPath(current);
             mSaveSceneAsPath = (currentPath.parent_path() / (currentPath.stem().string() + " Copy")).generic_string();

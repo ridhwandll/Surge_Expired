@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Surge/Core/Client.hpp"
+#include "Surge/Core/SceneManager.hpp"
 #include "Surge/Graphics/Camera/EditorCamera.hpp"
 #include "Surge/Graphics/RHI/RHIHandle.hpp"
 #include "Panels/PanelManager.hpp"
@@ -42,17 +43,15 @@ namespace Surge
         virtual void OnUpdate() override;
         virtual void OnEvent(Event& e) override;
         virtual void OnShutdown() override;
-        virtual Ref<Scene> GetRuntimeScene() const override { return mRuntimeScene ? mRuntimeScene : mActiveScene; }
 
-        bool IsPlaying() const { return (bool)mRuntimeScene; }
+        bool IsPlaying() const { return mScenes->IsSessionRunning(); } // A Play session: the SceneManager runs a copy of the edited scene
         void ShowTitlebar(bool show); // Hidden (with the status bar) while a viewport is fullscreen
         bool IsTitlebarShown() const { return mShowTitlebar; }
         void OnRuntimeStart();
         void OnRuntimeEnd();
-        virtual void ChangeRuntimeScene(AssetID sceneID) override; // Scene.Load from Lua while playing, the edited scene stays as it is
 
         // Play mode pause: the runtime scene keeps rendering, physics/scripts/audio stop. StepFrame() pauses first if needed
-        bool IsPaused() const { return mRuntimeScene && mRuntimeScene->IsPaused(); }
+        bool IsPaused() const { return mScenes->IsPaused(); }
         void SetPaused(bool paused);
         void StepFrame();
 
@@ -96,13 +95,13 @@ namespace Surge
         ImageHandle LoadEditorIcon(const String& path); // Mipmapped, sampled with GetIconSampler(): for images drawn smaller than their source, caller destroys it
         SamplerHandle GetIconSampler() const { return mIconSampler; }
 
-        Ref<Scene> GetCurrentScene() { return mActiveScene; }
+        Ref<Scene> GetCurrentScene() { return mEditScene; } // The edited scene (or Prefab Mode's working copy), also while playing
         PanelManager& GetPanelManager() { return mPanelManager; }
         ViewportManager& GetViewports() { return mViewports; }
         SceneGizmos& GetGizmos() { return mGizmos; }
 
         // Scene editing: every operation below is recorded into the undo history while in edit mode
-        Scene* GetContextScene() { return mRuntimeScene ? mRuntimeScene.Raw() : mActiveScene.Raw(); } // The scene the panels show
+        Scene* GetContextScene() { return mScenes->GetActiveScene(); } // The scene the panels show: the runtime scene while playing, the edited one otherwise
         Entity GetSelectedEntity();
         void SelectEntity(Entity entity);
         void OnEntityCreated(Entity entity);   // Called after the entity got its components, records "Create" and selects it
@@ -140,6 +139,7 @@ namespace Surge
         Uint GetPanelShowMask();            // Bit per PanelCode of the open panels
         void EnterPrefabMode(AssetID prefabID);
         void LeavePrefabMode();
+        void SyncSceneContext(); // The Hierarchy and the viewports follow the SceneManager's active scene (Play, Stop, Scene.Load, a scene opened)
     private:
         bool mShowTitlebar = true;
         Uint mPanelShowMask = 0; // Open panels at the last save: a panel opened or closed saves the settings
@@ -151,7 +151,8 @@ namespace Surge
         SamplerHandle mIconSampler; // Linear + mipmapped, icons are drawn well below their source size
         ImageHandle mToolIcons[static_cast<size_t>(ToolIcon::COUNT)];
 
-        Ref<Scene> mRuntimeScene;
+        SceneManager* mScenes = nullptr; // Shows mEditScene, or the runtime scene of a Play session
+        Ref<Scene> mEditScene;           // The scene being edited: an asset, or Prefab Mode's working copy
 
         EditorCamera mFrameCamera; // Only drives Renderer::BeginFrame, the viewports draw the scene with their own cameras
         Renderer* mRenderer;
@@ -178,8 +179,6 @@ namespace Surge
         };
         PrefabStage mPrefabStage;
 
-        // Scenes replaced or ended from ImGui (LoadScene, OnRuntimeEnd), i.e. inside their own Update(): kept alive until the next OnUpdate()
-        Vector<Ref<Scene>> mRetiredScenes;
         Vector<AssetID> mScenesToUnload;   // Scenes whose unsaved edits were discarded, dropped from the asset cache next OnUpdate()
 
         Path mProjectFilePath;

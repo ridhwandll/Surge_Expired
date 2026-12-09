@@ -2,7 +2,7 @@
 #include "ParticleBindings.hpp"
 #include "BindingUtils.hpp"
 #include "Surge/Core/Core.hpp"
-#include "Surge/Core/Client.hpp"
+#include "Surge/Core/SceneManager.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/ECS/Components/Components.hpp"
@@ -62,8 +62,8 @@ namespace Surge::ScriptBinding
         // Particles: fire-and-forget effects in the running scene
         sol::table particles = lua.create_named_table("Particles");
         particles["Play"] = [](const String& effectPath, const glm::vec3& position, sol::optional<glm::vec3> rotation, sol::this_state s) -> sol::object {
-            Client* client = Core::GetClient();
-            Ref<Scene> scene = client ? client->GetRuntimeScene() : nullptr;
+            const SceneManager* scenes = Core::GetSceneManager();
+            Scene* scene = scenes ? scenes->GetActiveScene() : nullptr;
             Ref<ParticleEffect> effect = scene ? LoadEffect(effectPath) : nullptr;
             if(!effect)
                 return sol::make_object(s, sol::lua_nil);

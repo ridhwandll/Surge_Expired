@@ -212,6 +212,10 @@ SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::AudioListenerComponent)
     .AddVariable<&Surge::AudioListenerComponent::Active>("Active")
 SURGE_REFLECT_CLASS_REGISTER_END()
 
+SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::DontDestroyOnLoadComponent)
+    .AddVariable<&Surge::DontDestroyOnLoadComponent::Active>("Active")
+SURGE_REFLECT_CLASS_REGISTER_END()
+
 SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::AudioSourceComponent)
     .AddVariable<&Surge::AudioSourceComponent::Active>("Active")
     .AddVariable<&Surge::AudioSourceComponent::AudioClip>("AudioClipAsset")

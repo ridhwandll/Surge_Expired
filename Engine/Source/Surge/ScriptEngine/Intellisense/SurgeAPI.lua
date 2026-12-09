@@ -203,7 +203,9 @@ function Scene.CreateEntity(name) end
 ---@return Entity|nil
 function Scene.Instantiate(prefabPath, position, rotation, parent) end
 --- Switches to a fresh copy of a scene asset at the end of the frame. Modules, _G and Storage survive the switch,
---- the old scene's scripts get OnDisable/OnDestroy. Returns false if the path is not a scene asset.
+--- the old scene's entities are destroyed (OnDisable/OnDestroy) except DontDestroyOnLoad ones (entity:DontDestroyOnLoad()),
+--- which keep running. Entities you kept from the old scene turn invalid (check :IsValid()). A scene file that can't be read
+--- leaves the current scene running. Returns false if the path is not a scene asset.
 ---   Scene.Load("Scenes/Level2.srg")   -- or a Property.Asset("SCENE") value
 ---@param scenePath string
 ---@return boolean
@@ -3503,6 +3505,19 @@ function Entity:DestroyImmediate() end
 ---@param targetName string
 ---@return Entity
 function Entity:FindEntityByName(targetName) end
+
+--- Scene.Load keeps this entity and its children: they carry over to the next scene untouched, scripts keep running with their state,
+--- bodies, joints, sounds and its UI canvas stay. Only root entities carry over (a warning on a child). Adds a DontDestroyOnLoad
+--- component, which can also be added in the Inspector. Loading the entity's own scene again doesn't duplicate it: the scene's copy
+--- of it is skipped. A DontDestroyOnLoad camera, listener or environment is only used when the loaded scene has none.
+function Entity:DontDestroyOnLoad() end
+
+--- The entity belongs to the current scene again: the next Scene.Load destroys it.
+function Entity:RemoveDontDestroyOnLoad() end
+
+--- True when the next Scene.Load keeps this entity (it, or the root above it, is DontDestroyOnLoad).
+---@return boolean
+function Entity:IsDontDestroyOnLoad() end
 
 --- Asset path of the prefab this entity is the root of (placed in the Editor or spawned with Scene.Instantiate), nil otherwise.
 ---@return string|nil

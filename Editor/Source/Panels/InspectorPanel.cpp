@@ -112,6 +112,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, AudioListenerComponent>)     return { GizmoIcon::AUDIO_LISTENER, ToU32(Colors::Component::Audio) };
             else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return { GizmoIcon::PARTICLES, ToU32(Colors::Component::Particles) };
             else if constexpr(std::is_same_v<T, AnimatorComponent>)          return { GizmoIcon::PLAY, ToU32(Colors::Component::Animator) };
+            else if constexpr(std::is_same_v<T, DontDestroyOnLoadComponent>) return { GizmoIcon::LINK, ToU32(Colors::Component::Entity) };
             else                                                             return { GizmoIcon::COLLIDER, ToU32(Colors::Component::Collider) }; // Colliders
         }
 
@@ -141,7 +142,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, AudioSourceComponent>)       return "AudioSourceC";
             else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return "ParticleSystemC";
             else if constexpr(std::is_same_v<T, AnimatorComponent>)          return "AnimatorC";
-            else                                                             return nullptr; // AudioListener
+            else                                                             return nullptr; // AudioListener, DontDestroyOnLoad (entity:DontDestroyOnLoad())
         }
 
         template <typename T>
@@ -156,7 +157,7 @@ namespace Surge
             return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, LightProbeVolumeComponent, RendererSettingsComponent,
                                    RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
                                    ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ScriptComponent, TextComponent, UICanvasComponent,
-                                   AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent>(e);
+                                   AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent, DontDestroyOnLoadComponent>(e);
         }
 
         // ------------------------------------------------------------------ Component clipboard
@@ -787,6 +788,8 @@ namespace Surge
 
             { "Audio Source", "AUDIO", StyleOf<AudioSourceComponent>(), &HasComponentOf<AudioSourceComponent>, &AddDefault<AudioSourceComponent>, nullptr },
             { "Audio Listener", "AUDIO", StyleOf<AudioListenerComponent>(), &HasComponentOf<AudioListenerComponent>, &AddDefault<AudioListenerComponent>, nullptr },
+
+            { "Dont Destroy On Load", "SCENE", StyleOf<DontDestroyOnLoadComponent>(), &HasComponentOf<DontDestroyOnLoadComponent>, &AddDefault<DontDestroyOnLoadComponent>, nullptr },
         };
 
         // One row of the Add Component list: glyph, name, and why it is unavailable. Returns true when clicked
@@ -2170,6 +2173,18 @@ namespace Surge
                 if(active > 1)
                     EditorUI::THint("More than one active Audio Listener in this scene: only the first one is used", Colors::Warning, 14.0f, "Warning");
                 EditorUI::THint("Hears the scene's 3D sounds from this entity (position + facing). Without one, the primary camera listens", Colors::TextMuted, 14.0f, "Hint");
+            });
+        }
+
+        if(entity.HasComponent<DontDestroyOnLoadComponent>())
+        {
+            DrawComponent<DontDestroyOnLoadComponent>(entity, "Dont Destroy On Load", [&entity]() {
+                if(entity.GetComponent<RelationshipComponent>().Parent != RELATIONSHIP_NULL)
+                    EditorUI::THint("Add DontDestroyOnLoad to the Root entity! DontDestroyOnLoadComponent is ignored otherwise!", Colors::Warning, 14.0f, "WARNING");
+                else
+                    EditorUI::THint("Doing Scene.Load in Lua keeps this entity and its children: scripts keep running with their state, bodies, sounds and its UI canvas stay. "
+                                "Loading this scene again skips its copy of the entity. Its camera, listener or environment is only used when the loaded scene has none",
+                                Colors::TextMuted, 15.0f, "Hint");
             });
         }
     }

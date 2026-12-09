@@ -114,6 +114,48 @@ namespace Surge
         return asset;
     }
 
+    bool AssetManager::ReadCooked(AssetID id, AssetType type, CookedFile& outFile)
+    {
+        AssetMetadata* metadata = GetMetadataForEdit(id);
+        if(!metadata || metadata->Type != type)
+        {
+            Log<Severity::Error>("[AssetManager] ReadCooked: {} is not a registered {} asset!", id.Get(), SurgeReflect::EnumToString(type).data());
+            return false;
+        }
+
+        if(mCookHook)
+        {
+            // Same as Load: the Editor re-cooks a stale file first. Cooking may register other assets, which rehashes the registry
+            const AssetMetadata copy = *metadata;
+            mCookHook->OnLoad(id, copy, mLoadedAssets.contains(id));
+            metadata = GetMetadataForEdit(id);
+            if(!metadata)
+                return false;
+        }
+        else if(HasFlag(metadata->Flags, AssetFlags::MISSING))
+        {
+            Log<Severity::Error>("[AssetManager] ReadCooked: {} is marked as MISSING!", metadata->RelativePath);
+            return false;
+        }
+
+        const AssetFormat* format = GetFormat(type);
+        if(!format || HasFlag(metadata->Flags, AssetFlags::MEMORY))
+        {
+            Log<Severity::Error>("[AssetManager] ReadCooked: {} has no cooked file!", metadata->RelativePath);
+            return false;
+        }
+
+        const String path = GetSidecarPath(id);
+        const CookedFileError error = CookedFileIO::Read(path, type, format->GetFormatVersion(), outFile);
+        if(error != CookedFileError::NONE)
+        {
+            Log<Severity::Error>("[AssetManager] Can't read {} ({}): {}. Re-cook it in the Editor (or export the game again)", metadata->RelativePath, path, CookedFileErrorToString(error));
+            metadata->Flags |= AssetFlags::MISSING;
+            return false;
+        }
+        return true;
+    }
+
     AssetID AssetManager::GetBuiltin(const String& name, AssetType type)
     {
         if(!name.starts_with(SURGE_MEMORY_ASSET_PREFIX))

@@ -9,10 +9,13 @@
 #define USE_WINMAIN 1
 
 #if USE_WINMAIN
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 #else
 int main()
 #endif
+
 {
     Surge::ClientOptions clientOptions;
     clientOptions.EnableImGui = false;
@@ -26,4 +29,5 @@ int main()
     Surge::Core::Run();
     Surge::Core::Shutdown();
 }
-#endif
+
+#endif // SURGE_PLATFORM_WINDOWS

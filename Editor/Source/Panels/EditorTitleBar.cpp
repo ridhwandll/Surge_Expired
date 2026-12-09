@@ -375,9 +375,10 @@ namespace Surge
 
         {
             EditorUI::ScopedBoldFont font(FONT_SIZE);
-            const char* projectName = mEditor->GetCurrentProject().Name.c_str();
-            const ImVec2 textSize = ImGui::CalcTextSize(projectName);
-            drawList->AddText(ImVec2(cursor, std::floor(centerY - textSize.y * 0.5f)), ImGui::GetColorU32(sPalette.Text), projectName);
+            const String& name = mEditor->GetCurrentProject().Name;
+            const String projectName = mEditor->GetHistory().IsDirty() ? name + "*" : name;
+            const ImVec2 textSize = ImGui::CalcTextSize(projectName.c_str());
+            drawList->AddText(ImVec2(cursor, std::floor(centerY - textSize.y * 0.5f)), ImGui::GetColorU32(sPalette.Text), projectName.c_str());
             cursor += textSize.x + 9.0f;
         }
 
@@ -396,11 +397,6 @@ namespace Surge
         const ImVec2 sceneSize = ImGui::CalcTextSize(sceneName.c_str());
         drawList->AddText(ImVec2(cursor, std::floor(centerY - sceneSize.y * 0.5f)), prefabMode ? EditorUI::ToU32(Colors::Asset::Prefab) : ImGui::GetColorU32(sPalette.DimText), sceneName.c_str());
         ImGui::PopFont();
-        cursor += sceneSize.x;
-
-        // Unsaved changes
-        if(mEditor->GetHistory().IsDirty())
-            drawList->AddCircleFilled(ImVec2(cursor + 9.0f, centerY + 1.0f), 3.5f, ImGui::GetColorU32(sPalette.Accent));
 
         drawList->PopClipRect();
     }

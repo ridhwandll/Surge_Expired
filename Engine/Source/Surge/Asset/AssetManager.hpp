@@ -22,7 +22,7 @@ namespace Surge
     public:
         virtual ~AssetCookHook() = default;
 
-        // Called by Load before it returns an asset. Cooks the asset when its cooked file is missing or older than its source.
+        // Called by AssetManager::Load & AssetManager::ReadCooked before it returns an asset. Cooks the asset when its cooked file is missing or older than its source.
         // cached: the asset is loaded already. Return true when the cooked file was rewritten, a cached asset is then read again
         virtual bool OnLoad(AssetID id, const AssetMetadata& metadata, bool cached) = 0;
     };
@@ -111,6 +111,12 @@ namespace Surge
                 return nullptr;
             return cacheIt->second.As<T>();
         }
+
+        // ReadCooked
+        // Reads an asset's cooked file into outFile without creating or caching the asset, for code that builds it into an object of its own (SceneManager reads scenes
+        // straight into its reused runtime scenes). Runs the cook hook like Load. outFile's buffer is resized, not replaced: a reused CookedFile allocates nothing once it is big enough
+        // @return      false (logged) when the asset isn't registered, has another type, lives in memory, is MISSING (Player) or its file can't be read
+        bool ReadCooked(AssetID id, AssetType type, CookedFile& outFile);
 
         // GetBuiltin
         // Registers (once) and returns the ID of an asset made in code, name is an "Engine://" path e.g. DefaultMesh::CUBE

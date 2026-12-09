@@ -25,12 +25,6 @@ namespace Surge
         virtual void OnEvent(Event& e) { (void)e; };
         virtual void OnShutdown() {};
 
-        virtual Ref<Scene> GetRuntimeScene() const { return mActiveScene; }
-
-        // Replaces the running scene with a fresh copy of the scene asset (Lua: Scene.Load). Called at the end of a frame,
-        // never while a scene is updating. The default does nothing: clients without a runtime scene ignore it
-        virtual void ChangeRuntimeScene(AssetID sceneID) { (void)sceneID; }
-
         const Project& GetProject() const { return mCurrentProject; }
 
         void SetOptions(const ClientOptions& appCreateInfo) { mClientOptions = appCreateInfo; }
@@ -38,7 +32,6 @@ namespace Surge
 
     protected:
         Project mCurrentProject;
-        Ref<Scene> mActiveScene;
 
     private:
         ClientOptions mClientOptions;

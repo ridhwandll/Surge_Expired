@@ -9,6 +9,7 @@
 #include "BindingUtils.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Asset/AssetManager.hpp"
+#include <utility>
 #include "Surge/ScriptEngine/ScriptAsset.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 #include <glm/glm.hpp>
@@ -50,6 +51,18 @@ namespace Surge::ScriptBinding
         entityType["Destroy"] = [](Entity& e) { if(e) e.GetScene()->DestroyEntity(e); };
         entityType["DestroyImmediate"] = [](Entity& e) { if(e) e.GetScene()->DestroyEntityImmediate(e); };
         entityType["FindEntityByName"] = [](Entity& e, const String& targetName) -> Entity { return e.GetScene()->GetEntityByName(targetName); };
+        // Scene.Load keeps the entity's tree (roots only, like Unity): DontDestroyOnLoadComponent
+        entityType["DontDestroyOnLoad"] = [](Entity& e) {
+            if(!e)
+                return;
+            if(e.GetComponent<RelationshipComponent>().Parent != RELATIONSHIP_NULL)
+                Log<Severity::Warn>("[Script] DontDestroyOnLoad() on '{}': only root entities carry over, unparent it first OR add DontDestroyOnLoad Component to Root entity!", e.GetComponent<NameComponent>().Name);
+
+            e.GetScene()->GetRegistry().emplace_or_replace<DontDestroyOnLoadComponent>(e.Raw()).Active = true;
+        };
+        entityType["RemoveDontDestroyOnLoad"] = [](Entity& e) { if(e) e.GetScene()->GetRegistry().remove<DontDestroyOnLoadComponent>(e.Raw()); };
+        entityType["IsDontDestroyOnLoad"] = [](Entity& e) { return e && e.GetScene()->IsPersistent(e.Raw()); }; // Children of a carried root too
+
         // Asset path of the prefab this entity is an instance root of (placed in the Editor or Scene.Instantiate), nil otherwise
         entityType["GetPrefab"] = [](Entity& e, sol::this_state s) -> sol::object {
             const PrefabInstanceComponent* link = e ? e.TryGetComponent<PrefabInstanceComponent>() : nullptr;

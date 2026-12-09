@@ -353,7 +353,8 @@ namespace Surge
     {
         if(mDeferBodies)
         {
-            if(std::find(mDeferredBodies.begin(), mDeferredBodies.end(), entity) == mDeferredBodies.end())
+            // An entity's components arrive one after another: skipping a repeat of the last one keeps the list short, the flush removes the rest
+            if(mDeferredBodies.empty() || mDeferredBodies.back() != entity)
                 mDeferredBodies.push_back(entity);
             return;
         }
@@ -391,6 +392,10 @@ namespace Surge
     {
         // In place: mDeferBodies is off here, so the hooks create directly and never append. clear() keeps the capacity
         SG_ASSERT(!mDeferBodies, "[Scene] FlushDeferredBodies called while bodies are deferred: the hooks would append to the list being iterated");
+
+        // Once per entity (the hooks only skip consecutive repeats): a whole scene appended at once would make a search per hook quadratic
+        std::sort(mDeferredBodies.begin(), mDeferredBodies.end());
+        mDeferredBodies.erase(std::unique(mDeferredBodies.begin(), mDeferredBodies.end()), mDeferredBodies.end());
         for(const entt::entity entity : mDeferredBodies)
         {
             if(!mRegistry.valid(entity))
@@ -485,7 +490,7 @@ namespace Surge
     {
         if(mDeferBodies)
         {
-            if(std::find(mDeferredBodies.begin(), mDeferredBodies.end(), entity) == mDeferredBodies.end())
+            if(mDeferredBodies.empty() || mDeferredBodies.back() != entity)
                 mDeferredBodies.push_back(entity);
             return;
         }

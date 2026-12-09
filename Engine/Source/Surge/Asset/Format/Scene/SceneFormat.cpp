@@ -5,7 +5,7 @@
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Scene/SerializableComponents.hpp"
 #include "Surge/ECS/Scene.hpp"
-#include <unordered_map>
+#include <algorithm>
 #include <cstring>
 
 namespace Surge::SceneBinary
@@ -42,6 +42,14 @@ namespace Surge::SceneBinary
         uint64_t NextSibling = 0;
         Uint ChildrenCount = 0;
     };
+    using EntityList = Vector<std::pair<uint64_t, entt::entity>>; // (UUID, handle) of every entity read, sorted by UUID
+
+    // UUID -> handle through the read's sorted list, entt::null when the file has no such entity
+    static entt::entity FindEntity(const EntityList& entities, uint64_t id)
+    {
+        const auto it = std::lower_bound(entities.begin(), entities.end(), id, [](const auto& entry, uint64_t value) { return entry.first < value; });
+        return it != entities.end() && it->first == id ? it->second : entt::null;
+    }
 
     //////////////////////////////////////////////////////////////////////////
     // Schema
@@ -448,12 +456,9 @@ namespace Surge::SceneBinary
             writer.Write(registry.get<IDComponent>(entity).ID, instance.ContentHash, instance.Overrides);
     }
 
-    static void ReadEditorSection(Rapt0R::Reader& reader, entt::registry& registry, const std::unordered_map<uint64_t, entt::entity>& entitiesByID)
+    static void ReadEditorSection(Rapt0R::Reader& reader, entt::registry& registry, const EntityList& entities)
     {
-        auto find = [&entitiesByID](uint64_t id) -> entt::entity {
-            const auto it = entitiesByID.find(id);
-            return it != entitiesByID.end() ? it->second : entt::null;
-        };
+        auto find = [&entities](uint64_t id) -> entt::entity { return FindEntity(entities, id); };
 
         Uint linkCount = 0;
         if(!reader.Read(linkCount) || !reader.EnsureElements(linkCount, 3 * sizeof(uint64_t)))
@@ -526,8 +531,7 @@ namespace Surge::SceneBinary
         Uint schemaHash = 0;
         Uint entityCount = 0;
         constexpr size_t HEADER_SIZE = 3 * sizeof(Uint); // SchemaHash, EntityCount, RuntimeSize
-        return reader.Read(schemaHash, entityCount, outSize) && schemaHash == GetSchemaHash() && outSize >= HEADER_SIZE &&
-               outSize <= reader.RemainingBytes() + HEADER_SIZE;
+        return reader.Read(schemaHash, entityCount, outSize) && schemaHash == GetSchemaHash() && outSize >= HEADER_SIZE && outSize <= reader.RemainingBytes() + HEADER_SIZE;
     }
 
     void WriteEntity(Rapt0R::Writer& writer, Entity entity)
@@ -536,7 +540,7 @@ namespace Surge::SceneBinary
         WriteComponents<SERIALIZABLE_COMPONENTS>(writer, entity);
     }
 
-    bool Read(Rapt0R::Reader& reader, Scene* outScene)
+    bool Read(Rapt0R::Reader& reader, Scene* outScene, ReadMode mode)
     {
         SG_ASSERT_NOMSG(outScene);
 
@@ -554,12 +558,13 @@ namespace Surge::SceneBinary
             return false;
 
         entt::registry& registry = outScene->GetRegistry();
-        registry.clear();
+        if(mode == ReadMode::REPLACE)
+            registry.clear();
 
         Vector<PendingLinks> links;
         links.reserve(entityCount);
-        std::unordered_map<uint64_t, entt::entity> entitiesByID;
-        entitiesByID.reserve(entityCount);
+        EntityList entities;
+        entities.reserve(entityCount);
 
         for(Uint i = 0; i < entityCount && !reader.HasError(); i++)
         {
@@ -571,25 +576,30 @@ namespace Surge::SceneBinary
                 break;
             }
 
+            // Listed before its components are read: a failed read finds every entity it created
             Entity entity;
             outScene->CreateEntity(entity, "");
+            auto& entry = entities.emplace_back(0, entity.Raw());
             ReadComponents<SERIALIZABLE_COMPONENTS>(reader, entity, mask, links);
-            entitiesByID[entity.GetComponent<IDComponent>().ID.Get()] = entity.Raw();
+            entry.first = entity.GetComponent<IDComponent>().ID.Get();
         }
 
         if(reader.HasError())
         {
-            registry.clear();
+            if(mode == ReadMode::REPLACE)
+                registry.clear();
+            else
+            {
+                // Links are unresolved: no hierarchy to unhook, each one goes on its own (registry hooks included)
+                for(const auto& created : entities)
+                    registry.destroy(created.second);
+            }
             return false;
         }
 
-        auto GetHandle = [&entitiesByID](uint64_t id) -> entt::entity
-        {
-            if(id == UUID::INVALID)
-                return entt::null;
-            auto it = entitiesByID.find(id);
-            return it != entitiesByID.end() ? it->second : entt::null;
-        };
+        // One sort, then every link is a binary search (a hash map would allocate a node per entity)
+        std::sort(entities.begin(), entities.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        auto GetHandle = [&entities](uint64_t id) -> entt::entity { return id == UUID::INVALID ? entt::null : FindEntity(entities, id); };
 
         for(const PendingLinks& pending : links)
         {
@@ -605,7 +615,7 @@ namespace Surge::SceneBinary
         if(!outScene->GetContext().AssetManager_->IsEditorDataEnabled() || reader.RemainingBytes() == 0)
             return true;
 
-        ReadEditorSection(reader, registry, entitiesByID);
+        ReadEditorSection(reader, registry, entities);
         if(reader.HasError())
             Log<Severity::Warn>("[SceneBinary] '{}': its editor data (prefab links and overrides) is corrupt, re-save the scene", outScene->GetName());
         return true; // The scene itself is complete

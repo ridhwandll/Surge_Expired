@@ -47,6 +47,34 @@ namespace Surge
         mRegistry.clear();
     }
 
+    void Scene::Reset()
+    {
+        SURGE_PROFILE_FUNC("Scene::Reset");
+        SG_ASSERT(!mIsRunning, "[Scene] Reset() on a running scene: end it first (OnRuntimeEnd)");
+
+        // Like the destructor: bodies before their components, then every entity through the destroy hooks (UUID map, scripts, canvases, sounds)
+        StopPhysics();
+        mRegistry.clear();
+        for(auto&& pool : mRegistry.storage())
+            pool.second.shrink_to_fit(); // clear() keeps the pools' memory: the next scene allocates its own
+
+        // Back to a fresh scene's state. Per-frame scratch buffers are cleared after every use
+        mName.clear();
+        mIsPaused = false;
+        mStepFrames = 0;
+        mEntityMap = {};
+        mEntityMapDirty = true;
+        mAppendExisting.clear();
+        mAppending = false;
+        mCreatedScripts.clear();
+        mDeferBodies = false;
+        mDeferredBodies.clear();
+        mSeenShapeDirtyCount = 0;
+        mShapeRebuilds.clear();
+        mJointBreaks.clear();
+        mDispatchedJointBreaks.clear();
+    }
+
     void Scene::OnRuntimeStart()
     {
         mIsRunning = true;
@@ -65,24 +93,26 @@ namespace Surge
 
     void Scene::DestroyEntityImmediate(Entity entity)
     {
+        const entt::entity handle = entity.Raw();
+        SG_ASSERT(mRegistry.valid(handle), "[Scene] DestroyEntityImmediate() on a destroyed entity");
+
+        // (Rid) The parent's OnDestroy runs first, then its children's in sibling order
         if(entity.HasComponent<ScriptComponent>())
-            OnScriptDestroyed(mRegistry, entity.Raw());
+            OnScriptDestroyed(mRegistry, handle);
 
-        auto& rel = entity.GetComponent<RelationshipComponent>();
-
-        entt::entity currentChild = (entt::entity)rel.FirstChild;
-        while(currentChild != entt::null)
+        while(mRegistry.valid(handle))
         {
-            Entity child(currentChild, this);
-            entt::entity nextChild = (entt::entity)child.GetComponent<RelationshipComponent>().NextSibling;
-
-            // (Every child will loop back to the top of this function and fire its own script callback)
-            DestroyEntityImmediate(child);
-            currentChild = nextChild;
+            const Uint firstChild = mRegistry.get<RelationshipComponent>(handle).FirstChild;
+            if(firstChild == RELATIONSHIP_NULL)
+                break;
+            DestroyEntityImmediate(Entity(static_cast<entt::entity>(firstChild), this));
         }
 
+        if(!mRegistry.valid(handle))
+            return; // Destroyed by a script while its children went
+
         SetParent(entity, Entity {});
-        mRegistry.destroy(entity.Raw());
+        mRegistry.destroy(handle);
     }
 
     void Scene::ProcessPendingEntityDestructions()
@@ -355,18 +385,65 @@ namespace Surge
 
     Pair<RuntimeCamera*, glm::mat4> Scene::GetMainCameraEntity()
     {
-        Pair<RuntimeCamera*, glm::mat4> result = {nullptr, glm::mat4(1.0f)};
         auto view = mRegistry.view<TransformComponent, CameraComponent>();
-        for (auto& entity : view)
+        const entt::entity entity = FindSceneWide(view, [&view](entt::entity e) {
+            const CameraComponent& camera = view.get<CameraComponent>(e);
+            return camera.Primary && camera.Active;
+        });
+        if(entity == entt::null)
+            return { nullptr, glm::mat4(1.0f) };
+
+        const auto& [transform, camera] = view.get<TransformComponent, CameraComponent>(entity);
+        return { &camera.Camera, transform.GetTransform() };
+    }
+
+    bool Scene::HasPersistentEntities()
+    {
+        return !mRegistry.storage<DontDestroyOnLoadComponent>().empty();
+    }
+
+    bool Scene::IsPersistent(entt::entity entity) const
+    {
+        // Only a root's component counts: up to the root first (hierarchies are shallow)
+        Uint parent = mRegistry.get<RelationshipComponent>(entity).Parent;
+        while(parent != RELATIONSHIP_NULL)
         {
-            const auto& [transform, camera] = view.get<TransformComponent, CameraComponent>(entity);
-            if (camera.Primary && camera.Active)
+            entity = static_cast<entt::entity>(parent);
+            parent = mRegistry.get<RelationshipComponent>(entity).Parent;
+        }
+        const DontDestroyOnLoadComponent* persistent = mRegistry.try_get<DontDestroyOnLoadComponent>(entity);
+        return persistent && persistent->Active;
+    }
+
+    void Scene::DestroyNonPersistent()
+    {
+        SURGE_PROFILE_FUNC("Scene::DestroyNonPersistent");
+        SG_ASSERT(!mAppending, "[Scene] DestroyNonPersistent() between BeginAppend() and EndAppend()");
+
+        // Roots snapshotted first: destroying rewrites the hierarchy. An OnDestroy may spawn new roots while this runs, the next pass takes them
+        constexpr Uint MAX_PASSES = 4;
+        for(Uint pass = 0; pass < MAX_PASSES; pass++)
+        {
+            mDestroyScratch.clear();
+            for(const auto [entity, relationship] : mRegistry.view<RelationshipComponent>().each())
             {
-                result = {&camera.Camera, transform.GetTransform()};
-                break;
+                if(relationship.Parent != RELATIONSHIP_NULL)
+                    continue;
+                const DontDestroyOnLoadComponent* persistent = mRegistry.try_get<DontDestroyOnLoadComponent>(entity);
+                if(!persistent || !persistent->Active)
+                    mDestroyScratch.push_back(entity);
+            }
+            if(mDestroyScratch.empty())
+                return;
+
+            for(const entt::entity entity : mDestroyScratch)
+            {
+                if(mRegistry.valid(entity)) // An earlier OnDestroy may have destroyed it already
+                    DestroyEntityImmediate(Entity(entity, this));
             }
         }
-        return result;
+        mDestroyScratch.clear();
+        Log<Severity::Warn>("[Scene] Scene.Load: OnDestroy callbacks kept creating entities, the ones created last are carried over to the next scene");
     }
 
     void Scene::UpdateTransforms()

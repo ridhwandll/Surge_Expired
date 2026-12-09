@@ -3,7 +3,7 @@
 #include "BindingUtils.hpp"
 #include "Surge/ScriptEngine/Lua.hpp"
 #include "Surge/Core/Core.hpp"
-#include "Surge/Core/Client.hpp"
+#include "Surge/Core/SceneManager.hpp"
 #include "Surge/ECS/Scene.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/Physics/Physics.hpp"
@@ -29,14 +29,11 @@ namespace Surge::ScriptBinding
             }
         };
 
-        // The scene scripts run in (owned by the client): the only one with bodies
+        // The scene scripts run in (the SceneManager's active scene): the only one with bodies
         Scene* RuntimeScene()
         {
-            Client* client = Core::GetClient();
-            if(!client)
-                return nullptr;
-            Ref<Scene> scene = client->GetRuntimeScene(); // The client keeps its own reference, the pointer stays valid
-            return scene ? scene.Raw() : nullptr;
+            const SceneManager* scenes = Core::GetSceneManager();
+            return scenes ? scenes->GetActiveScene() : nullptr;
         }
 
         Entity EntityFromUserData(Scene* scene, uint64_t userData)

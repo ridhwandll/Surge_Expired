@@ -10,6 +10,7 @@ namespace Surge
     class Physics;
     class Renderer;
     class AssetManager;
+    class SceneManager;
     class ScriptEngine;
     class AudioEngine;
     class Network;
@@ -40,6 +41,7 @@ namespace Surge
         Physics* GetPhysics();
         Renderer* GetRenderer();
         AssetManager* GetAssetManager();
+        SceneManager* GetSceneManager(); // The scene the app shows + the game session (Scene.Load, Editor Play)
         ScriptEngine* GetScriptEngine();
         AudioEngine* GetAudioEngine();
         Network* GetNetwork();

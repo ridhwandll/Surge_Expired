@@ -26,9 +26,16 @@ namespace Surge
         // VERSION mixed with the hash of the serializable component layout, the SceneCooker version: a component change re-cooks every scene
         Uint GetSchemaVersion();
 
+        enum class ReadMode : uint8_t
+        {
+            REPLACE, // outScene is cleared first
+            APPEND   // The entities join what outScene has (Scene.Load next to DontDestroyOnLoad trees): links only resolve inside the file
+        };
+
         void Write(Rapt0R::Writer& writer, Scene* scene);
-        // Fails on a payload written with another component layout. Reads the editor section only when the AssetManager has editor data enabled
-        bool Read(Rapt0R::Reader& reader, Scene* outScene);
+        // Fails on a payload written with another component layout. Reads the editor section only when the AssetManager has editor data enabled.
+        // On failure outScene is left without any of the file's entities
+        bool Read(Rapt0R::Reader& reader, Scene* outScene, ReadMode mode = ReadMode::REPLACE);
 
         // RuntimeSize of a scene payload (export: the payload cut to this size has no editor data). False on another layout or a bad size
         bool ReadRuntimeSize(Rapt0R::Reader reader, Uint& outSize);

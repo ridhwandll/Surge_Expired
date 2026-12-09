@@ -8,6 +8,7 @@
 #include "Surge/Core/FrameCapper.hpp"
 #include "Surge/Core/Diagnostics/Diagnostics.hpp"
 #include "Surge/Core/Input/InputState.hpp"
+#include "Surge/Core/SceneManager.hpp"
 
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Asset/AssetManager.hpp"
@@ -87,6 +88,7 @@ namespace Surge::Core
         Diagnostics* GetDiagnostics() const { return mDiagnostics.Get(); }
         ScriptEngine* GetScriptEngine() const { return mScriptEngine.Get(); }
         AssetManager* GetAssetManager() const { return mAssetManager.Get(); }
+        SceneManager* GetSceneManager() const { return mSceneManager.Get(); }
         const SceneContext& GetSceneContext() const { return mSceneContext; }
 
     private:
@@ -99,7 +101,8 @@ namespace Surge::Core
         Subsystem<Network> mNetwork;           // The Lua bindings install its event handler and hold HTTP callbacks: ScriptEngine goes first
         Subsystem<Diagnostics> mDiagnostics;   // Reads the RHI
         Subsystem<ScriptEngine> mScriptEngine; // Closes the Lua state: everything holding Lua references must be gone by then
-        Subsystem<AssetManager> mAssetManager; // Shut down first: the scenes and scripts it frees hold Lua references and GPU resources
+        Subsystem<AssetManager> mAssetManager; // The scenes and scripts it frees hold Lua references and GPU resources
+        Subsystem<SceneManager> mSceneManager; // Shut down first (Core does it even before the client): its scenes hold assets, Lua references, bodies and sounds
 
         SceneContext mSceneContext; // Pointers into the subsystems above, handed to every Scene
     };
@@ -172,6 +175,9 @@ namespace Surge::Core
         mSceneContext = { .Window_ = mWindow.Get(), .Clock_ = &sCoreData.SurgeClock, .Renderer_ = mRenderer.Get(), .Physics_ = mPhysics.Get(),
                           .AudioEngine_ = mAudioEngine.Get(), .ScriptEngine_ = mScriptEngine.Get(), .AssetManager_ = mAssetManager.Get() };
         mAssetManager->Initialize("Engine/Assets", { .AssetManager_ = mAssetManager.Get(), .Renderer_ = mRenderer.Get(), .Scenes = mSceneContext });
+
+        mSceneManager.Create();
+        mSceneManager->Initialize(mSceneContext, mNetwork.Get());
     }
 
     Engine::~Engine()
@@ -182,6 +188,9 @@ namespace Surge::Core
 
         // TODO: Remove this
         mRenderer->GetRHI()->WaitIdle();
+
+        // The game session ends while the client still exists: OnDisable/OnDestroy of the running scripts may read it (Storage uses the project's name)
+        mSceneManager->Shutdown();
 
         mClient->OnShutdown();
         delete mClient;
@@ -280,6 +289,7 @@ namespace Surge::Core
 
                 sCoreData.FrameEndCallbacks.clear();
             }
+            engine.GetSceneManager()->ApplyPendingChanges(); // Scene.Load, ended and replaced scenes: after the callbacks, nothing updates a scene now
 
             timeNetwork([&]() { engine.GetNetwork()->Flush(); }); // Every send of the frame (frame-end callbacks included) leaves in one datagram per peer
             diagnostics->EndFrame(frameCapper.GetElapsedMilliseconds()); // The whole frame, before the cap sleeps
@@ -309,6 +319,7 @@ namespace Surge::Core
     Physics* GetPhysics() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetPhysics() : nullptr; }
     Renderer* GetRenderer() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetRenderer() : nullptr; }
     AssetManager* GetAssetManager() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetAssetManager() : nullptr; }
+    SceneManager* GetSceneManager() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetSceneManager() : nullptr; }
     ScriptEngine* GetScriptEngine() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetScriptEngine() : nullptr; }
     AudioEngine* GetAudioEngine() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetAudioEngine() : nullptr; }
     Network* GetNetwork() { return sCoreData.SurgeEngine ? sCoreData.SurgeEngine->GetNetwork() : nullptr; }

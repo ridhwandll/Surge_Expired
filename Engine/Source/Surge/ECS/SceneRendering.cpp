@@ -24,20 +24,13 @@ namespace Surge
             Uint Frame; // Scene::mRenderFrame it was drawn at: a gap means PreviousTransform is older than last frame
         };
 
-        // First active one wins
-        void SubmitRenderSettings(entt::registry& registry, Renderer& renderer)
+        // First active one wins (the loaded scene's before a carried one)
+        void SubmitRenderSettings(Scene& scene, Renderer& renderer)
         {
             const RenderProfile profile = renderer.GetRenderProfile();
-            const RenderSettings* settings = &RenderSettings::GetDefault(profile);
-            for(const auto& [entity, component] : registry.view<RendererSettingsComponent>().each())
-            {
-                if(component.Active)
-                {
-                    settings = &component.GetProfileSettings(profile);
-                    break;
-                }
-            }
-            renderer.SubmitRenderSettings(*settings);
+            auto view = scene.GetRegistry().view<RendererSettingsComponent>();
+            const entt::entity entity = scene.FindSceneWide(view, [&view](entt::entity e) { return view.get<RendererSettingsComponent>(e).Active; });
+            renderer.SubmitRenderSettings(entity != entt::null ? view.get<RendererSettingsComponent>(entity).GetProfileSettings(profile) : RenderSettings::GetDefault(profile));
         }
 
         void SubmitSprites(entt::registry& registry, Renderer& renderer)
@@ -66,15 +59,12 @@ namespace Surge
             }
         }
 
-        // Only the first active environment is submitted, FollowSun lights take its sun
-        const EnvironmentComponent* FindActiveEnvironment(entt::registry& registry)
+        // Only the first active environment is submitted (the loaded scene's before a carried one), FollowSun lights take its sun
+        const EnvironmentComponent* FindActiveEnvironment(Scene& scene)
         {
-            for(const auto& [entity, env] : registry.view<EnvironmentComponent>().each())
-            {
-                if(env.Active)
-                    return &env;
-            }
-            return nullptr;
+            auto view = scene.GetRegistry().view<EnvironmentComponent>();
+            const entt::entity entity = scene.FindSceneWide(view, [&view](entt::entity e) { return view.get<EnvironmentComponent>(e).Active; });
+            return entity != entt::null ? &view.get<EnvironmentComponent>(entity) : nullptr;
         }
 
         void SubmitLights(entt::registry& registry, Renderer& renderer, const EnvironmentComponent* activeEnv)
@@ -236,7 +226,7 @@ namespace Surge
         Renderer& renderer = *mContext.Renderer_;
         renderer.BeginFrame(viewMatrix, projectionMatrix, cameraNearFar);
         mRenderFrame++;
-        SubmitRenderSettings(mRegistry, renderer);
+        SubmitRenderSettings(*this, renderer);
 
         // After BeginFrame: culled with this frame's camera (transforms are final atp)
         const Frustum* frustum = cull ? &renderer.GetRenderGraphBlackBoard().CameraFrustum : nullptr;
@@ -246,7 +236,7 @@ namespace Surge
         SubmitSprites(mRegistry, renderer);
         SubmitText(mRegistry, renderer);
 
-        const EnvironmentComponent* activeEnv = FindActiveEnvironment(mRegistry);
+        const EnvironmentComponent* activeEnv = FindActiveEnvironment(*this);
         SubmitLights(mRegistry, renderer, activeEnv);
         if(activeEnv)
             SubmitEnvironment(renderer, *activeEnv);
