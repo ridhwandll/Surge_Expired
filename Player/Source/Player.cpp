@@ -2,6 +2,7 @@
 #include "Player.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/SceneManager.hpp"
+#include "Surge/Core/Input/Input.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
@@ -52,6 +53,13 @@ namespace Surge
 
     void Player::OnUpdate()
     {
+        // Alt+Enter: the PC convention for fullscreen <-> window (no-op on Android)
+        if(Input::WasKeyPressed(Key::Enter) && (Input::IsKeyPressed(Key::LeftAlt) || Input::IsKeyPressed(Key::RightAlt)))
+        {
+            Window* window = Core::GetWindow();
+            window->SetFullscreen(!window->IsFullscreen());
+        }
+
         mScenes->Update();
     }
 

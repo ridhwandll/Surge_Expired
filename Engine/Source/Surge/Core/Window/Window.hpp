@@ -12,7 +12,9 @@ namespace Surge
         MINIMIZED = BIT(1),
         MAXIMIZED = BIT(2),
         DEFAULT = BIT(3),
-        NO_TITLEBAR = BIT(4) // Only works when ImGui is enabled, otherwise it will be ignored
+        NO_TITLEBAR = BIT(4), // Only works when ImGui is enabled, otherwise it will be ignored
+        DARK_TITLEBAR = BIT(5), // Windows: dark caption buttons, black caption + white title on Windows 11. No-op elsewhere
+        FULLSCREEN = BIT(6)     // Start in borderless fullscreen (Window::SetFullscreen)
     };
     MAKE_BIT_ENUM(WindowFlags, Uint);
 
@@ -71,6 +73,11 @@ namespace Surge
 
         // WindowFlags::NO_TITLEBAR: height (pixels) of the band at the top that drags the window where ImGui doesn't use the mouse. No-op where unsupported
         virtual void SetCaptionHeight(float) {}
+
+        // Borderless fullscreen on the window's monitor, applied at the frame end (IsFullscreen returns the request right away).
+        // Android is always fullscreen
+        virtual void SetFullscreen(bool) {}
+        virtual bool IsFullscreen() const { return false; }
 
         const WindowDesc& GetData() const { return mWindowData; }
 

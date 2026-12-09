@@ -92,6 +92,36 @@ namespace Surge
         return true;
     }
 
+    // Shift/Ctrl/Alt as their left/right keys, the same way for presses and releases: InputState pairs them by code
+    static Key TranslateKey(WPARAM virtualKey, LPARAM lParam)
+    {
+        const bool isExtended = (lParam & 0x01000000) != 0;
+        switch (virtualKey)
+        {
+            case VK_SHIFT: return static_cast<Key>(MapVirtualKey(static_cast<UINT>((lParam & 0x00ff0000) >> 16), MAPVK_VSC_TO_VK_EX)); // From the scancode
+            case VK_CONTROL: return static_cast<Key>(isExtended ? VK_RCONTROL : VK_LCONTROL);
+            case VK_MENU: return static_cast<Key>(isExtended ? VK_RMENU : VK_LMENU);
+            default: return static_cast<Key>(virtualKey);
+        }
+    }
+
+    // The executable's first icon group. The Editor's .rc declares it as ID 1, rcedit (Windows export) adds it as ID 0 to a Player without one
+    static BOOL CALLBACK LoadFirstIconGroup(HMODULE module, LPCSTR, LPSTR name, LONG_PTR param)
+    {
+        HICON* icons = reinterpret_cast<HICON*>(param);
+        icons[0] = static_cast<HICON>(LoadImage(module, name, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));
+        icons[1] = static_cast<HICON>(LoadImage(module, name, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+        return FALSE; // Stop at the first one
+    }
+
+    static std::wstring Utf8ToWide(const String& text)
+    {
+        const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+        std::wstring result(static_cast<size_t>(length), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), length);
+        return result;
+    }
+
     WindowsWindow::WindowsWindow(const WindowDesc& windowData)
     {
         mWindowData = windowData;
@@ -110,28 +140,29 @@ namespace Surge
         wc.style = CS_CLASSDC;
         wc.hInstance = hInstance;
         wc.lpszClassName = "Surge Win32Window";
-        wc.hbrBackground = (HBRUSH)GetStockObject(DKGRAY_BRUSH);
+        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject((mWindowData.Flags & WindowFlags::DARK_TITLEBAR) ? BLACK_BRUSH : DKGRAY_BRUSH));
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
 
-        // Icon resource ID 1 of the executable
-        wc.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(1));
-        wc.hIconSm = static_cast<HICON>(LoadImage(hInstance, MAKEINTRESOURCE(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
-        if(!wc.hIconSm)
-            wc.hIconSm = wc.hIcon;
+        HICON icons[2] = {};
+        EnumResourceNames(hInstance, RT_GROUP_ICON, LoadFirstIconGroup, reinterpret_cast<LONG_PTR>(icons));
+        SetLastError(0); // Stopping the enumeration early reports ERROR_RESOURCE_ENUM_USER_STOP
+        wc.hIcon = icons[0];
+        wc.hIconSm = icons[1] ? icons[1] : icons[0];
         wc.cbClsExtra = 0;
 
         RegisterClassEx(&wc);
         SURGE_GET_WIN32_LAST_ERROR;
 
-        String windowTitle = GetWindowTitle();
+        // Created hidden: title and caption colors are set before the first paint, no light caption flashing
         glm::ivec2 screenSize = Platform::GetScreenSize();
-        mWin32Window = CreateWindow(wc.lpszClassName, windowTitle.c_str(),
-                                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, (screenSize.x - mWindowData.Width) / 2, (screenSize.y - mWindowData.Height) / 2, mWindowData.Width,
+        mWin32Window = CreateWindow(wc.lpszClassName, "",
+                                    WS_OVERLAPPEDWINDOW, (screenSize.x - mWindowData.Width) / 2, (screenSize.y - mWindowData.Height) / 2, mWindowData.Width,
                                     mWindowData.Height, nullptr, NULL, wc.hInstance, this);
 
         SURGE_GET_WIN32_LAST_ERROR
-        ApplyFlags();
         SG_ASSERT(mWin32Window, "WindowsWindow creation failure!");
+        ApplyTitle(GetWindowTitle());
+        ApplyTitlebarStyle();
 
         // Fix missing drop shadow and Windows 11 Rounded corners
         MARGINS ShadowMargins;
@@ -145,6 +176,20 @@ namespace Surge
             DwmSetWindowAttribute(mWin32Window, DWMWA_BORDER_COLOR, &borderColor, sizeof(borderColor));
             SURGE_GET_WIN32_LAST_ERROR
         }
+
+        if(mWindowData.Flags & WindowFlags::FULLSCREEN)
+        {
+            // Still hidden: the first frame shows fullscreen. No ApplyFlags, maximizing would shrink it to the work area
+            mWantsFullscreen = true;
+            ApplyFullscreen(true);
+            ShowWindow(mWin32Window, SW_SHOW);
+        }
+        else
+        {
+            ApplyFlags();
+            if(!IsWindowVisible(mWin32Window)) // No show flag (Editor: NO_TITLEBAR only)
+                ShowWindow(mWin32Window, SW_SHOW);
+        }
     }
 
     WindowsWindow::~WindowsWindow()
@@ -156,14 +201,16 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("WindowsWindow::Update()");
 
+#ifdef SURGE_DEBUG
         constexpr Uint updateTitleEveryNFrames = 60;
         static Uint frameCount = updateTitleEveryNFrames;
         frameCount++;
-        if(frameCount >= updateTitleEveryNFrames) // Update every 300 frames
+        if(frameCount >= updateTitleEveryNFrames)
         {
-            SetWindowText(mWin32Window, GetWindowTitle().c_str());
+            ApplyTitle(GetWindowTitle());
             frameCount = 0;
         }
+#endif
 
         // Nothing to draw while minimized
         if (IsIconic(mWin32Window))
@@ -208,7 +255,7 @@ namespace Surge
     void WindowsWindow::SetTitle(const String& name)
     {
         mWindowData.Title = name;
-        SetWindowText(mWin32Window, mWindowData.Title.c_str());
+        ApplyTitle(GetWindowTitle());
     }
 
     glm::vec2 WindowsWindow::GetPos() const
@@ -268,15 +315,86 @@ namespace Surge
         }
     }
 
+    void WindowsWindow::SetFullscreen(bool fullscreen)
+    {
+        if(fullscreen == mWantsFullscreen)
+            return;
+
+        // The style/size change resizes the swapchain: at the frame end, like SetSize. The last request of a frame wins
+        mWantsFullscreen = fullscreen;
+        Core::AddFrameEndCallback([this]() { ApplyFullscreen(mWantsFullscreen); });
+    }
+
+    void WindowsWindow::ApplyFullscreen(bool fullscreen)
+    {
+        if(fullscreen == mFullscreen)
+            return;
+
+        // Borderless fullscreen (a popup covering the monitor): DWM flips it like exclusive fullscreen, Alt+Tab stays instant
+        const LONG_PTR style = GetWindowLongPtr(mWin32Window, GWL_STYLE);
+        if(fullscreen)
+        {
+            mWindowedPlacement.length = sizeof(WINDOWPLACEMENT);
+            GetWindowPlacement(mWin32Window, &mWindowedPlacement);
+            if(mWindowedPlacement.showCmd != SW_SHOWMAXIMIZED) // Hidden at startup or minimized: come back as a normal window
+                mWindowedPlacement.showCmd = SW_SHOWNORMAL;
+
+            SetWindowLongPtr(mWin32Window, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+            mFullscreen = true;
+            FitToMonitor();
+        }
+        else
+        {
+            SetWindowLongPtr(mWin32Window, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
+            mFullscreen = false;
+            SetWindowPlacement(mWin32Window, &mWindowedPlacement);
+            SetWindowPos(mWin32Window, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+    }
+
+    void WindowsWindow::FitToMonitor() const
+    {
+        MONITORINFO monitor = {};
+        monitor.cbSize = sizeof(MONITORINFO);
+        if(!GetMonitorInfo(MonitorFromWindow(mWin32Window, MONITOR_DEFAULTTONEAREST), &monitor))
+            return;
+
+        const RECT& r = monitor.rcMonitor;
+        SetWindowPos(mWin32Window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+
+    void WindowsWindow::ApplyTitlebarStyle() const
+    {
+        if(!(mWindowData.Flags & WindowFlags::DARK_TITLEBAR))
+            return;
+
+        // Dark caption buttons and title (Windows 10 1809-1909 only know the undocumented attribute 19)
+        const BOOL darkMode = TRUE;
+        if(FAILED(DwmSetWindowAttribute(mWin32Window, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode))))
+            DwmSetWindowAttribute(mWin32Window, 19, &darkMode, sizeof(darkMode));
+
+        // Windows 11: pure black caption, white title. Fails harmlessly on Windows 10, which keeps the dark grey caption
+        const COLORREF captionColor = RGB(0, 0, 0);
+        const COLORREF textColor = RGB(255, 255, 255);
+        DwmSetWindowAttribute(mWin32Window, DWMWA_CAPTION_COLOR, &captionColor, sizeof(captionColor));
+        DwmSetWindowAttribute(mWin32Window, DWMWA_TEXT_COLOR, &textColor, sizeof(textColor));
+    }
+
+    void WindowsWindow::ApplyTitle(const String& title) const
+    {
+        // The window class is ANSI: SetWindowTextA would show UTF-8 titles garbled and SetWindowTextW converts to the ANSI code page
+        // on its way through our window proc. DefWindowProcW stores the UTF-16 text directly
+        const std::wstring wideTitle = Utf8ToWide(title);
+        DefWindowProcW(mWin32Window, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(wideTitle.c_str()));
+    }
+
     String WindowsWindow::GetWindowTitle() const
     {
 #ifdef SURGE_DEBUG
-        String config = "DEBUG";
-#elif defined(SURGE_RELEASE)
-        String config = "RELEASE";
+        return std::format("{} <DEBUG> {:.2f}ms", mWindowData.Title, Core::GetClock().GetMilliseconds());
+#else
+        return mWindowData.Title;
 #endif
-        String windowTitle = std::format("{} <{}> {:.2f}ms", mWindowData.Title, config, Core::GetClock().GetMilliseconds());
-        return windowTitle;
     }
 
     void WindowsWindow::SetFileDropEnabled(bool enabled)
@@ -287,7 +405,8 @@ namespace Surge
     LRESULT WindowsWindow::WindowProcWithoutImGui(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
         // Input of a floating ImGui viewport window (VulkanImGui): ImGui handled it there, only the engine's events are made here
-        if (msg == SURGE_WM_FORWARDED_INPUT)
+        const bool forwarded = msg == SURGE_WM_FORWARDED_INPUT;
+        if (forwarded)
         {
             const ForwardedInput* input = reinterpret_cast<const ForwardedInput*>(lParam);
             msg = input->Message;
@@ -367,12 +486,21 @@ namespace Surge
                 triggerResizeCallback(LOWORD(lParam), HIWORD(lParam));
                 break;
             }
+            case WM_DISPLAYCHANGE:
+            {
+                // Resolution changed or a monitor went away: cover the monitor again
+                WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
+                if(data && data->mFullscreen)
+                    data->FitToMonitor();
+                return DefWindowProc(hWnd, msg, wParam, lParam);
+            }
             case WM_KEYUP:
+            case WM_SYSKEYUP: // Keys released while Alt is held (Enter let go before Alt in Alt+Enter), Alt itself, F10
             {
                 WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
-                KeyReleasedEvent event(static_cast<KeyCode>(wParam));
+                KeyReleasedEvent event(static_cast<KeyCode>(TranslateKey(wParam, lParam)));
                 data->mEventCallback(event);
-                break;
+                break; // Not to DefWindowProc: a lone Alt/F10 release would enter menu mode, which eats the next key press
             }
             case WM_CHAR:
             {
@@ -393,27 +521,12 @@ namespace Surge
             case WM_SYSKEYDOWN: // For Alt key
             {
                 WindowsWindow* data = reinterpret_cast<WindowsWindow*>(GetWindowLongPtr(hWnd, GWLP_USERDATA));
-                WPARAM virtualKeyCode = wParam;
-                Uint scancode = (lParam & 0x00ff0000) >> 16;
-                bool isExtended = (lParam & 0x01000000) != 0;
-
-                if (virtualKeyCode == VK_SHIFT)
-                {
-                    // MapVirtualKey translates the scancode to the specific L/R version
-                    virtualKeyCode = MapVirtualKey(scancode, MAPVK_VSC_TO_VK_EX);
-                }
-                else if (virtualKeyCode == VK_CONTROL)
-                {
-                    virtualKeyCode = isExtended ? VK_RCONTROL : VK_LCONTROL;
-                }
-                else if (virtualKeyCode == VK_MENU) // Alt key
-                {
-                    virtualKeyCode = isExtended ? VK_RMENU : VK_LMENU;
-                }
-
-                int repeatCount = (lParam & 0xffff);
-                KeyPressedEvent event(static_cast<Key>(virtualKeyCode), repeatCount);
+                const uint16_t repeatCount = static_cast<uint16_t>(lParam & 0xffff);
+                KeyPressedEvent event(TranslateKey(wParam, lParam), repeatCount);
                 data->mEventCallback(event);
+                // Alt+F4 closes the window. Not with NO_TITLEBAR: the Editor closes through its unsaved changes prompt
+                if (msg == WM_SYSKEYDOWN && !forwarded && !(data->mWindowData.Flags & WindowFlags::NO_TITLEBAR))
+                    return DefWindowProc(hWnd, msg, wParam, lParam);
                 break;
             }
             case WM_POINTERDOWN:

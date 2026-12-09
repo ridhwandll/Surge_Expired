@@ -294,6 +294,37 @@ namespace Surge
         drawList->AddRectFilled(ImVec2(left, top), ImVec2(left + width, top + height), color);
     }
 
+    void EditorUI::AddPixelCross(ImDrawList* drawList, const ImVec2& min, int size, ImU32 color)
+    {
+        // Each row holds one pixel of both diagonals at full color with softer neighbors (a ~2 px stroke), the edges first so the centers cover them
+        const ImU32 alpha = (color >> IM_COL32_A_SHIFT) & 0xFF;
+        const ImU32 edgeColor = (color & ~IM_COL32_A_MASK) | (((alpha * 115) / 255) << IM_COL32_A_SHIFT);
+        auto fillPixel = [&](int x, int y, ImU32 pixelColor)
+        {
+            if(x < 0 || x >= size)
+                return;
+            const ImVec2 pixel(min.x + static_cast<float>(x), min.y + static_cast<float>(y));
+            drawList->AddRectFilled(pixel, ImVec2(pixel.x + 1.0f, pixel.y + 1.0f), pixelColor);
+        };
+
+        for(const bool edges : { true, false })
+        {
+            for(int row = 0; row < size; row++)
+            {
+                for(const int column : { row, size - 1 - row })
+                {
+                    if(edges)
+                    {
+                        fillPixel(column - 1, row, edgeColor);
+                        fillPixel(column + 1, row, edgeColor);
+                    }
+                    else
+                        fillPixel(column, row, color);
+                }
+            }
+        }
+    }
+
     void EditorUI::AddSidePanelShadow(ImDrawList* drawList, const ImVec2& min, const ImVec2& max)
     {
         AddHorizontalGradient(drawList, min, max, ToU32(WithAlpha(Colors::Black, 0.04f)), ToU32(WithAlpha(Colors::Black, 0.78f)));
@@ -743,6 +774,37 @@ namespace Surge
         const float centerY = std::floor(min.y + size * 0.5f);
         for(int i = -1; i <= 1; i++)
             AddPixelRect(drawList, centerX - 1.0f + static_cast<float>(i) * 6.0f, centerY - 1.0f, 3.0f, 3.0f, color);
+        return pressed;
+    }
+
+    bool EditorUI::CrossButton(const char* id, float size, const char* tooltip)
+    {
+        const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+        const bool hovered = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+
+        // Whole pixels: after a field sized from the available width the button starts at a fractional x, the rasterizer fills the
+        // frame on whole pixels anyway, so a cross centered on the unsnapped rect sat up to a pixel off the frame's center
+        const ImVec2 min(std::round(ImGui::GetItemRectMin().x), std::round(ImGui::GetItemRectMin().y));
+        const ImVec2 max(min.x + std::round(size), min.y + std::round(size));
+
+        // GetColorU32 applies the style alpha, so the button fades inside BeginDisabled like the ImGui ones
+        constexpr float rounding = 2.0f;
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImVec4 background = held ? Scale(Colors::ErrorDark, 0.85f) : (hovered ? Colors::ErrorDark : Colors::Tone20);
+        drawList->AddRectFilled(min, max, ImGui::GetColorU32(background), rounding);
+        drawList->AddRect(min, max, ImGui::GetColorU32(hovered ? Colors::ErrorMuted : Colors::Tone30), rounding, 0, 1.0f);
+
+        // Same parity as the button so the cross sits exactly in the middle (8 px in a 22 px button)
+        const int buttonPixels = static_cast<int>(max.x - min.x);
+        int crossPixels = std::max(5, static_cast<int>(std::round(static_cast<float>(buttonPixels) * 0.36f)));
+        if((buttonPixels - crossPixels) % 2 != 0)
+            crossPixels--;
+        const float inset = static_cast<float>((buttonPixels - crossPixels) / 2);
+        AddPixelCross(drawList, ImVec2(min.x + inset, min.y + inset), crossPixels, ImGui::GetColorU32(hovered ? Colors::TextBright : Colors::TextMuted));
+
+        if(tooltip)
+            ItemTooltip(tooltip);
         return pressed;
     }
 

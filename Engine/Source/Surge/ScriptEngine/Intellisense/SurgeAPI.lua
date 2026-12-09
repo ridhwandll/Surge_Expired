@@ -186,6 +186,12 @@ Scene = {}
 ---@param name string
 ---@return Entity|nil
 function Scene.FindEntity(name) end
+--- The camera the game renders from (the first active Primary CameraC, a DontDestroyOnLoad one only when the loaded scene has
+--- none), nil when there is none. Handy for triggers that shake or move the camera without owning it.
+---   local cam = Scene.GetPrimaryCamera()
+---   if cam then cam.CameraC:Shake(0.6, 0.4) end
+---@return Entity|nil
+function Scene.GetPrimaryCamera() end
 --- Creates an empty entity (with a Name and Transform) in the running scene. Add components with entity:AddMeshC() & co.
 --- nil when no scene is running.
 ---@param name string
@@ -2610,6 +2616,17 @@ Application = {}
 --- Closes the app (Android: finishes the activity). Careful: in Play mode it closes the Editor itself, without a save prompt.
 function Application.RequestExit() end
 
+--- Windows: switches between borderless fullscreen and a window at the end of the frame (Alt+Enter toggles it too).
+--- The exported game starts the way the Windows export's "Start in fullscreen" says; save the player's choice with Storage
+--- and apply it at startup to remember it. No-op on Android (always fullscreen). In the Editor's Play mode the request is
+--- only remembered (IsFullscreen returns it), the Editor window doesn't change.
+---@param fullscreen boolean
+function Application.SetFullscreen(fullscreen) end
+
+--- True while fullscreen, or after SetFullscreen(true) earlier in the same frame. Always true on Android.
+---@return boolean
+function Application.IsFullscreen() end
+
 -- ==============================================================================
 -- ECS COMPONENTS
 -- ==============================================================================
@@ -2733,6 +2750,42 @@ local CameraComponent = {}
 --- Tells the renderer the camera jumped (a cut or a teleport): temporal anti-aliasing starts over next frame instead of
 --- blending the old view in. Costs nothing without TAA (mobile).
 function CameraComponent:Cut() end
+
+--- Options of CameraComponent:Shake. Every field is optional, other keys are ignored. Read once when Shake is called (the shake
+--- keeps its own copy), so one table can be kept and reused: reading it allocates nothing.
+---@class CameraShakeOptions
+---@field Frequency? number Noise speed in Hz, 14 by default, clamped to 0.1..60. Low (2-5) sways like a boat or a giant's step, high (15-30) rattles like an explosion or an engine
+---@field Angle? number Max yaw/pitch in degrees at strength 1, 3 by default (roll gets 2/3 of it), at least 0. Perspective cameras only: orthographic ones keep roll and drop yaw/pitch
+---@field Offset? number Max sideways/vertical slide at strength 1, 0.08 by default, at least 0. World units for perspective cameras, a share of the orthographic size for orthographic ones (0.08 = 8% of the view height)
+---@field FadeIn? number Seconds to ramp up from 0 before the shake starts decaying, 0 by default. A one-shot then lasts FadeIn + duration
+---@field Loop? boolean false by default. true holds the strength (after FadeIn) until CameraC:StopShake fades it out; duration is ignored
+
+--- Shakes the rendered view on top of the camera's transform. The transform itself never moves: scripts, physics and the audio
+--- listener keep the steady pose. A one-shot decays with a soft tail over 'duration' seconds. Shakes add up (at most 4 at once,
+--- a 5th replaces the weakest). Follows the time scale: slow motion slows it, pause freezes it. Only runs while the game runs.
+--- Nothing happens with strength <= 0, or with duration <= 0 without Loop.
+--- Accepted options (CameraShakeOptions, all optional):
+---   Frequency  number   Hz, 14 (0.1..60)         low sways, high rattles
+---   Angle      number   degrees, 3 (>= 0)        max yaw/pitch at strength 1, roll 2/3 of it (perspective only)
+---   Offset     number   0.08 (>= 0)              max slide at strength 1: units (perspective), share of ortho size (orthographic)
+---   FadeIn     number   seconds, 0 (>= 0)        ramp up before the decay
+---   Loop       boolean  false                    hold until StopShake, duration ignored
+--- Examples:
+---   cam.CameraC:Shake(0.8, 0.5)                                -- explosion nearby
+---   cam.CameraC:Shake(0.3, 1.2, { Frequency = 4 })             -- heavy footstep
+---   cam.CameraC:Shake(0.25, 0, { Loop = true, FadeIn = 2 })    -- earthquake until StopShake
+---@param strength number 1 = a hard hit, higher values are allowed
+---@param duration? number Seconds of decay, 0.5 by default, ignored with Loop
+---@param options? CameraShakeOptions
+function CameraComponent:Shake(strength, duration, options) end
+
+--- Fades every running shake out over 'fadeOut' seconds (default 0 = stops at once).
+---@param fadeOut? number Seconds, 0 by default
+function CameraComponent:StopShake(fadeOut) end
+
+--- True while any shake is running (looping ones until StopShake has faded them out).
+---@return boolean
+function CameraComponent:IsShaking() end
 
 --- Draws a mesh asset at the entity's transform. Skinned meshes need an AnimatorC to move.
 ---@class MeshComponent

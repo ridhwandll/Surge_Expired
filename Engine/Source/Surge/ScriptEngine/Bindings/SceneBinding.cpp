@@ -44,6 +44,11 @@ namespace Surge::ScriptBinding
             Scene* runtime = RuntimeScene();
             return runtime ? EntityOrNil(s, runtime->GetEntityByName(name)) : sol::make_object(s, sol::lua_nil);
         };
+        // The camera the game renders from (the first active Primary one), nil when there is none
+        scene["GetPrimaryCamera"] = [](sol::this_state s) -> sol::object {
+            Scene* runtime = RuntimeScene();
+            return runtime ? EntityOrNil(s, runtime->GetPrimaryCameraEntity()) : sol::make_object(s, sol::lua_nil);
+        };
         scene["CreateEntity"] = [](const String& name, sol::this_state s) -> sol::object {
             Entity entity;
             if(Scene* runtime = RuntimeScene())

@@ -9,14 +9,18 @@ namespace Surge
     {
         String IconPath; // .ico
         bool StampExecutable = true;
+        bool StartFullscreen = true;
     };
 
-    // Copies the prebuilt Release Player, stages the content next to it and stamps icon/version info with rcedit
+    // Copies the prebuilt Release Player, stages the content next to it and stamps the title (+ icon/version info) with rcedit
     class WindowsExporter : public PlatformExporter
     {
     public:
         static constexpr const char* PLAYER_DIR = "build/Player/Release";
         static constexpr const char* RCEDIT_PATH = "Editor/Tools/rcedit-x64.exe";
+        // String resources the Player reads at startup (Player/Source/WindowsMain.cpp)
+        static constexpr int TITLE_STRING_ID = 1;      // The title bar
+        static constexpr int FULLSCREEN_STRING_ID = 2; // "1": start in borderless fullscreen
 
         static ExportPlatform GetStaticPlatform() { return ExportPlatform::WINDOWS; }
 

@@ -38,6 +38,7 @@ namespace Surge
         virtual WindowState GetWindowState() const override { return IsVisible() ? WindowState::NORMAL : WindowState::MINIMIZED; }
         virtual void ShowConsole(bool) const override {}
         virtual void* GetNativeWindowHandle() override { return static_cast<void*>(mNativeWindow); }
+        virtual bool IsFullscreen() const override { return true; }
 
     private:
         bool IsVisible() const { return mNativeWindow != nullptr && mResumed; }

@@ -24,7 +24,6 @@ namespace Surge
             {
                 const Path out = mSettings.OutputPath;
                 const Path playerDir = WindowsExporter::PLAYER_DIR;
-                const bool stamp = !mSettings.IconPath.empty() || mSettings.StampExecutable;
 
                 if(!fs::exists(playerDir / "Player.exe"))
                 {
@@ -47,16 +46,13 @@ namespace Surge
                 if(session.IsCancelled())
                     return false;
 
-                session.SetStep("Staging content", 0.20f, stamp ? 0.80f : 0.95f);
+                session.SetStep("Staging content", 0.20f, 0.80f);
                 if(!ExportUtils::StageRuntimeContent(session, out, job) || session.IsCancelled())
                     return false;
 
-                if(stamp)
-                {
-                    session.SetStep("Stamping executable", 0.80f, 0.95f);
-                    if(!Stamp(job, session, stagedExe))
-                        return false;
-                }
+                session.SetStep("Stamping executable", 0.80f, 0.95f);
+                if(!Stamp(job, session, stagedExe))
+                    return false;
 
                 session.SetStep("Finalizing", 0.95f, 1.0f);
                 const Path exe = out / (SanitizeFileName(job.Branding.AppName) + ".exe");
@@ -84,6 +80,10 @@ namespace Surge
                 }
 
                 String args = Quote(Path(exe).make_preferred().string());
+
+                // Always: the title bar shows it (the exe name can't hold every character of the AppName)
+                args += std::format(" --set-resource-string {} {}", WindowsExporter::TITLE_STRING_ID, Quote(b.AppName));
+                args += std::format(" --set-resource-string {} {}", WindowsExporter::FULLSCREEN_STRING_ID, mSettings.StartFullscreen ? "1" : "0");
 
                 if(!mSettings.IconPath.empty())
                     args += " --set-icon " + Quote(mSettings.IconPath);
@@ -130,6 +130,7 @@ namespace Surge
             {"IconPath", mSettings.IconPath},
             {"CleanOutput", mSettings.CleanOutput},
             {"StampExecutable", mSettings.StampExecutable},
+            {"StartFullscreen", mSettings.StartFullscreen},
         };
     }
 
@@ -139,6 +140,7 @@ namespace Surge
         ExportSettingsIO::Read(in, "IconPath", mSettings.IconPath);
         ExportSettingsIO::Read(in, "CleanOutput", mSettings.CleanOutput);
         ExportSettingsIO::Read(in, "StampExecutable", mSettings.StampExecutable);
+        ExportSettingsIO::Read(in, "StartFullscreen", mSettings.StartFullscreen);
     }
 
     void WindowsExporter::CollectIssues(Vector<String>& issues)
@@ -147,7 +149,7 @@ namespace Surge
             issues.push_back("Choose a build destination");
         if(!mPlayerExists.Check(String(PLAYER_DIR) + "/Player.exe"))
             issues.push_back(std::format("Build the Player target (Release) first - {}/Player.exe not found", PLAYER_DIR));
-        if((mSettings.StampExecutable || !mSettings.IconPath.empty()) && !mRceditExists.Check(RCEDIT_PATH))
+        if(!mRceditExists.Check(RCEDIT_PATH))
             issues.push_back(std::format("rcedit not found at {}", RCEDIT_PATH));
         if(!mSettings.IconPath.empty() && !mIconExists.Check(mSettings.IconPath))
             issues.push_back("Icon file not found");

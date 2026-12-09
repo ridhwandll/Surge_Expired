@@ -307,18 +307,11 @@ namespace Surge
             if(hasAsset)
             {
                 ImGui::SameLine(0.0f, spacing);
-                ImGui::PushStyleColor(ImGuiCol_Button, Colors::Tone20);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Colors::ErrorDark);
-                ImGui::PushStyleColor(ImGuiCol_Border, Colors::Tone30);
-                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
-                if(ImGui::Button("x", ImVec2(clearWidth, 0.0f)))
+                if(EditorUI::CrossButton("##Clear", clearWidth, "Clear"))
                 {
                     assetPtr = nullptr;
                     modified = true;
                 }
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor(3);
-                EditorUI::DelayedToolTip("Clear");
             }
 
             ImGui::PopStyleVar(3);
@@ -493,7 +486,7 @@ namespace Surge
             if(connected.Get() != 0)
             {
                 ImGui::SameLine();
-                if(ImGui::Button("X", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
+                if(EditorUI::CrossButton("##Clear", ImGui::GetFrameHeight(), "Back to the world"))
                 {
                     connected = UUID(0);
                     changed = true;
@@ -1014,16 +1007,8 @@ namespace Surge
                 if(overridden)
                 {
                     ImGui::SameLine(0.0f, spacing);
-                    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 2.0f);
-                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, OUTLINE_THICKNESS);
-                    ImGui::PushStyleColor(ImGuiCol_Button, Colors::Tone20);
-                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Colors::ErrorDark);
-                    ImGui::PushStyleColor(ImGuiCol_Border, Colors::Tone30);
-                    if(ImGui::Button("x", ImVec2(frameHeight, frameHeight)))
+                    if(EditorUI::CrossButton("##ResetOverride", frameHeight, "Remove the override: back to the mesh's own material"))
                         resetSlot = static_cast<int>(i);
-                    ImGui::PopStyleColor(3);
-                    ImGui::PopStyleVar(2);
-                    EditorUI::DelayedToolTip("Remove the override: back to the mesh's own material");
                 }
 
                 ImGui::PopID();
@@ -1031,6 +1016,27 @@ namespace Surge
 
             if(resetSlot >= 0)
                 ResetMaterialOverride(mesh, static_cast<Uint>(resetSlot));
+        }
+
+        // A SCRIPT dropped on the Inspector fills the first empty slot of the Script component (added when missing), else gets a new slot
+        void AddDroppedScript(Entity entity, AssetID scriptID)
+        {
+            SG_ASSERT(Core::GetAssetManager()->GetMetadata(scriptID).Type == AssetType::SCRIPT, "AddDroppedScript expects a SCRIPT asset");
+            ScriptComponent& component = entity.HasComponent<ScriptComponent>() ? entity.GetComponent<ScriptComponent>() : entity.AddComponent<ScriptComponent>();
+            const auto emptySlot = std::find_if(component.Scripts.begin(), component.Scripts.end(), [](const ScriptEntry& entry) { return !entry.ScriptAsset; });
+            ScriptEntry& entry = emptySlot != component.Scripts.end() ? *emptySlot : component.Scripts.emplace_back();
+            entry.ScriptAsset = Core::GetAssetManager()->Load<Script>(scriptID);
+        }
+
+        // The SCRIPT asset dragged from the Content Browser right now, or an invalid ID
+        AssetID GetDraggedScript()
+        {
+            const ImGuiPayload* drag = ImGui::GetDragDropPayload();
+            if(!drag || !drag->IsDataType(CONTENT_BROWSER_PAYLOAD))
+                return AssetID(0);
+
+            const AssetID dragged = *static_cast<const AssetID*>(drag->Data);
+            return Core::GetAssetManager()->GetMetadata(dragged).Type == AssetType::SCRIPT ? dragged : AssetID(0);
         }
     } // namespace
 
@@ -1069,6 +1075,14 @@ namespace Surge
                 DrawComponents(entity);
                 DrawAddComponentButton(entity);
                 sPrefabInfo = {};
+
+                // A SCRIPT dropped anywhere on the panel is added to the entity (slots and the Add Script button take it themselves: the smallest target wins)
+                if(GetDraggedScript().Get() != 0 && !static_cast<Editor*>(Core::GetClient())->IsPlaying() && ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect, ImGui::GetID("##InspectorScriptDrop")))
+                {
+                    if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(CONTENT_BROWSER_PAYLOAD))
+                        AddDroppedScript(entity, *static_cast<const AssetID*>(payload->Data));
+                    ImGui::EndDragDropTarget();
+                }
             }
         }
         ImGui::End();
@@ -1828,15 +1842,14 @@ namespace Surge
                     ImGui::TableNextColumn();
                     if(ImGui::Button("+ Add Script", ImVec2(-FLT_MIN, 0.0f)))
                         component.Scripts.emplace_back();
-                    EditorUI::ItemTooltip("Adds an empty slot, or drop a SCRIPT from the Content Browser here");
+                    EditorUI::ItemTooltip("Adds an empty slot. Drop a SCRIPT from the Content Browser anywhere on the Inspector to add it");
                     if(ImGui::BeginDragDropTarget())
                     {
                         if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(CONTENT_BROWSER_PAYLOAD))
                         {
-                            AssetManager* am = Core::GetAssetManager();
                             const AssetID dropped = *static_cast<const AssetID*>(payload->Data);
-                            if(am->GetMetadata(dropped).Type == AssetType::SCRIPT)
-                                component.Scripts.emplace_back().ScriptAsset = am->Load<Script>(dropped);
+                            if(Core::GetAssetManager()->GetMetadata(dropped).Type == AssetType::SCRIPT)
+                                AddDroppedScript(entity, dropped);
                             else
                                 EditorStatusBar::Get().Notify(Severity::Warn, "Only SCRIPT assets can be added to a Script component");
                         }

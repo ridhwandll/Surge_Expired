@@ -10,6 +10,7 @@
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include <utility>
+#include <algorithm>
 #include "Surge/ScriptEngine/ScriptAsset.hpp"
 #include "Surge/ScriptEngine/ScriptEngine.hpp"
 #include <glm/glm.hpp>
@@ -33,6 +34,28 @@ namespace Surge::ScriptBinding
                 return &e.GetComponent<T>();
             return nullptr;
          });
+    }
+
+    // CameraC:Shake(strength, duration?, options?): bad values are dropped or clamped here, CameraShake::Add asserts on them
+    static void ShakeCamera(CameraComponent& camera, float strength, sol::optional<float> duration, sol::optional<sol::table> options)
+    {
+        CameraShakeDesc desc;
+        desc.Strength = strength;
+        desc.Duration = duration.value_or(desc.Duration);
+        if(options)
+        {
+            desc.Frequency = std::clamp(options->get_or("Frequency", desc.Frequency), 0.1f, 60.0f);
+            desc.Angle = std::max(options->get_or("Angle", desc.Angle), 0.0f);
+            desc.Offset = std::max(options->get_or("Offset", desc.Offset), 0.0f);
+            desc.FadeIn = std::max(options->get_or("FadeIn", desc.FadeIn), 0.0f);
+            desc.Loop = options->get_or("Loop", desc.Loop);
+        }
+
+        // Nothing to show: a zero strength, or a one-shot without a duration
+        if(desc.Strength <= 0.0f || (!desc.Loop && desc.Duration <= 0.0f))
+            return;
+
+        camera.Shake.Add(desc);
     }
 
     void BindEntity(void* luaState)
@@ -303,6 +326,10 @@ namespace Surge::ScriptBinding
                                           ),
                                           // (Rid) A camera cut: TAA forgets its history, else the old view smears into the new one for a few frames
                                           "Cut", [](CameraComponent&) { if(Renderer* renderer = Core::GetRenderer()) renderer->ResetTemporalHistory(); },
+                                          // Render-only shake on top of the transform (CameraShake), advanced with scaled time in running scenes
+                                          "Shake", &ShakeCamera,
+                                          "StopShake", [](CameraComponent& c, sol::optional<float> fadeOut) { c.Shake.Stop(fadeOut.value_or(0.0f)); },
+                                          "IsShaking", [](const CameraComponent& c) { return c.Shake.IsShaking(); },
                                           STRICT_READ(CameraComponent));
 
         // Material Asset
@@ -635,5 +662,17 @@ namespace Surge::ScriptBinding
         // TODO: MOVE to Application Binding
         sol::table application = lua["Application"].get_or_create<sol::table>();
         application.set_function("RequestExit", []() { return Platform::RequestExit(); });
+
+        // The Editor's window is the Editor itself: Play only keeps the request, so a settings menu still reads back what it set
+        static bool sEditorFullscreen = false;
+        application.set_function("SetFullscreen", [](bool fullscreen)
+                                 {
+                                     if(Core::GetClient()->GetClientOptions().EnableImGui)
+                                         sEditorFullscreen = fullscreen;
+                                     else
+                                         Core::GetWindow()->SetFullscreen(fullscreen);
+                                 });
+        application.set_function("IsFullscreen", []()
+                                 { return Core::GetClient()->GetClientOptions().EnableImGui ? sEditorFullscreen : Core::GetWindow()->IsFullscreen(); });
     }
 }

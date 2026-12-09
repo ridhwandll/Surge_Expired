@@ -1,7 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Surge/Core/Window/Window.hpp"
-#include <wtypes.h>
+#include <Windows.h>
 
 namespace Surge
 {
@@ -33,9 +33,15 @@ namespace Surge
         virtual void* GetNativeWindowHandle() override { return mWin32Window; }
         virtual void SetFileDropEnabled(bool enabled) override;
         virtual void SetCaptionHeight(float height) override { mCaptionHeight = height; }
+        virtual void SetFullscreen(bool fullscreen) override;
+        virtual bool IsFullscreen() const override { return mWantsFullscreen; }
 
     private:
         void ApplyFlags();
+        void ApplyFullscreen(bool fullscreen);
+        void FitToMonitor() const;
+        void ApplyTitlebarStyle() const;
+        void ApplyTitle(const String& title) const;
         String GetWindowTitle() const;
         static LRESULT CALLBACK WindowProcBorderless(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
         static LRESULT CALLBACK WindowProcWithoutImGui(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -46,6 +52,9 @@ namespace Surge
         HWND mWin32Window;
         float mCaptionHeight = 35.0f;
         bool mIsWindowResizing = false;
+        bool mFullscreen = false;      // Applied
+        bool mWantsFullscreen = false; // Requested, applied at the frame end
+        WINDOWPLACEMENT mWindowedPlacement = {}; // Restored when leaving fullscreen
 
         HBITMAP mSplashBitmap;         //Image when Resizing
     };

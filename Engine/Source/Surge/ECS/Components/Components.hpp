@@ -4,6 +4,7 @@
 #include "Surge/Core/UUID.hpp"
 #include "Surge/Core/Vector.hpp"
 #include "Surge/Graphics/Camera/RuntimeCamera.hpp"
+#include "Surge/Graphics/Camera/CameraShake.hpp"
 
 #include "Surge/Graphics/Renderer/Lights.hpp"
 #include "Surge/Graphics/Renderer/Text.hpp"
@@ -136,6 +137,10 @@ namespace Surge
         RuntimeCamera Camera;
         bool Primary = true;
         bool FixedAspectRatio = false;
+        CameraShake Shake; // Runtime only (Lua CameraC:Shake): not reflected, a copy starts empty
+
+        // The transform the frame renders from: 'worldTransform' (the entity's) with the shake on top. The audio listener and scripts keep the steady one
+        glm::mat4 GetViewTransform(const glm::mat4& worldTransform) const { return Shake.IsShaking() ? worldTransform * Shake.GetMatrix() : worldTransform; }
 
         SURGE_REFLECTION_ENABLE;
     };

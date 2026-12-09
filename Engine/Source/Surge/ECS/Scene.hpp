@@ -70,7 +70,8 @@ namespace Surge
         Entity GetEntityByName(const String& name);
         // Gives an entity another UUID, references to the old one are not updated (Editor: building a prefab template)
         void SetEntityID(Entity entity, UUID id);
-        Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity(); // Camera - CameraTransform(view = glm::inverse(CameraTransform))
+        Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity(); // Camera - CameraTransform(view = glm::inverse(CameraTransform)), without the camera shake
+        Entity GetPrimaryCameraEntity();                       // The camera the game renders from: the first active Primary one, null when there is none
 
         // ---- DontDestroyOnLoad (Scene.Load keeps these trees, SceneManager) ----------------------------------------------------------
         bool HasPersistentEntities();                 // Any DontDestroyOnLoadComponent at all: false skips every check below
@@ -159,6 +160,8 @@ namespace Surge
         void UpdateParticles(float deltaTime, const Frustum* frustum, bool submit);
         // Advances + evaluates every AnimatorComponent, the mesh loop submits their poses. frustum = null: no culling
         void UpdateAnimation(float deltaTime, const Frustum* frustum);
+        // Advances every shaking CameraComponent (running scenes, after the scripts, so a Shake called this frame shows this frame)
+        void UpdateCameraShake(float deltaTime);
 
         // ---- SceneAudio.cpp -----------------------------------------------------------------------------------------------------
         void UpdateAudio();  // Listener + every AudioSourceComponent's sound (after the scripts)

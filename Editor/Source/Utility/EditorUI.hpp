@@ -386,6 +386,8 @@ namespace Surge::EditorUI
     void AddTextCentered(ImDrawList* drawList, ImFont* font, float fontSize, float centerX, float y, ImU32 color, const char* text);
     // Pixel rect ImGui draws without anti-aliasing, stays sharp
     void AddPixelRect(ImDrawList* drawList, float x, float y, float width, float height, ImU32 color);
+    // Bold cross filled pixel by pixel in the size x size block at min (whole pixels): mirror symmetric, unlike ImGui's anti-aliased lines at this scale
+    void AddPixelCross(ImDrawList* drawList, const ImVec2& min, int size, ImU32 color);
     // Darkens towards the right edge of a side panel (folder tree, project list sidebar)
     void AddSidePanelShadow(ImDrawList* drawList, const ImVec2& min, const ImVec2& max);
     // Up to two lines centered in width, the last one ends with "..." when the text doesn't fit
@@ -518,6 +520,8 @@ namespace Surge::EditorUI
     bool KebabButton(const char* id, float size);
     // "..." button, three pixel squares
     bool MoreButton(const char* id, float size, bool menuOpen);
+    // Square button with a drawn cross (clear a slot, remove an entry), framed like the Inspector's slots, red while hovered
+    bool CrossButton(const char* id, float size, const char* tooltip = nullptr);
     float BadgeWidth(const char* text);
     float AddBadge(ImDrawList* drawList, const ImVec2& pos, const char* text, const ImVec4& color); // Returns the width taken
     // Small bold caption above a field

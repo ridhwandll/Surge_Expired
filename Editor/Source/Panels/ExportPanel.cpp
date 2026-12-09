@@ -156,6 +156,7 @@ namespace Surge
             EditorUI::FormLabel("Architecture", sLabelWidth);
             ImGui::TextDisabled("Windows x86_64");
 
+            EditorUI::FormCheckbox("Start in fullscreen", "##WinFullscreen", w.StartFullscreen, sLabelWidth, "Borderless fullscreen on launch, otherwise a window. Players toggle it with Alt+Enter, scripts with Application.SetFullscreen.");
             EditorUI::FormCheckbox("Clean destination", "##WinClean", w.CleanOutput, sLabelWidth, "Delete everything inside the destination folder before exporting.");
             EditorUI::FormCheckbox("Stamp executable info", "##WinStamp", w.StampExecutable, sLabelWidth, "Write product name, company, description, copyright and version into the exe via rcedit.");
             EditorUI::FormCheckbox("Open folder when done", "##WinOpen", options.OpenFolderWhenDone, sLabelWidth, "Show the exported executable in Explorer after a successful export.");

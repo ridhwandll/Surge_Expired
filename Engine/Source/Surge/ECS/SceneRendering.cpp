@@ -219,6 +219,17 @@ namespace Surge
         mContext.Renderer_->GetRenderGraphBlackBoard().AnimationStatistics = stats;
     }
 
+    void Scene::UpdateCameraShake(float deltaTime)
+    {
+        SG_ASSERT(mIsRunning, "[Scene] Camera shakes only advance in a running scene");
+
+        for(auto&& [entity, camera] : mRegistry.view<CameraComponent>().each())
+        {
+            if(camera.Shake.IsShaking())
+                camera.Shake.Update(deltaTime, camera.Camera);
+        }
+    }
+
     void Scene::UpdateRendering(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw)
     {
         SURGE_PROFILE_FUNC("Scene::UpdateRendering");

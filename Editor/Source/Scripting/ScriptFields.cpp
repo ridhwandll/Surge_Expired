@@ -440,7 +440,7 @@ return Marker, {
             if(value.EntityID)
             {
                 ImGui::SameLine();
-                if(ImGui::Button("X", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
+                if(EditorUI::CrossButton("##Clear", ImGui::GetFrameHeight(), "Clear"))
                 {
                     value.EntityID = 0;
                     changed = true;
@@ -484,7 +484,7 @@ return Marker, {
             if(value.AssetID)
             {
                 ImGui::SameLine();
-                if(ImGui::Button("X", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
+                if(EditorUI::CrossButton("##Clear", ImGui::GetFrameHeight(), "Clear"))
                 {
                     value.AssetID = 0;
                     changed = true;
@@ -546,7 +546,7 @@ return Marker, {
                 changed |= DrawValue(elementInfo, value.Elements[i], scene);
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
-                if(ImGui::Button("-", ImVec2(ImGui::GetFrameHeight(), 0.0f)))
+                if(EditorUI::CrossButton("##Remove", ImGui::GetFrameHeight(), "Remove this item"))
                     removeIndex = static_cast<int>(i);
                 ImGui::PopID();
             }
