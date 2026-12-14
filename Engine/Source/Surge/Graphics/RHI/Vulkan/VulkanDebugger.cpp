@@ -81,9 +81,9 @@ namespace Surge
         }
 
         if (!validationLayerPresent)
-            Log<Severity::Error>("Validation layer requested, but it is not present ({0}), validation is disabled", validationLayerName);
+            Log<Severity::Error>("[VulkanDebugger] Validation layer requested, but {} is not installed: validation is off", validationLayerName);
         else
-            Log<Severity::Info>("Vulkan Validation layer enabled");
+            Log<Severity::Info>("[VulkanDebugger] Validation layer on");
     }
 
     static VkResult CreateDebugUtilsMessenger(VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkDebugUtilsMessengerEXT* pDebugMessenger)

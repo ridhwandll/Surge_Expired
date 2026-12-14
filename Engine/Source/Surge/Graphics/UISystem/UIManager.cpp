@@ -305,6 +305,7 @@ namespace Surge::UI
         mTargetResolution = { blackboard.ScreenWidth, blackboard.ScreenHeight };
         UpdateFrameInfo();
         PollTextInput();
+        mScreenEffects.Update(GetFrameInfo().DeltaTime); // Real time: a fade finishes while the game is paused
 
         if(!mUIVisible)
             return;
@@ -333,6 +334,7 @@ namespace Surge::UI
             root->GenerateDrawCommands(drawList);
         };
 
+        mScreenEffects.DrawBelowUI(drawList, mTargetResolution);
         for(Canvas& canvas : mCanvases)
         {
             if(!canvas.Visible)
@@ -350,6 +352,8 @@ namespace Surge::UI
             drawList.CurrentClipIndex = UI_NO_CLIP;
             overlay->GenerateOverlayDrawCommands(drawList);
         }
+        drawList.CurrentClipIndex = UI_NO_CLIP;
+        mScreenEffects.DrawAboveUI(drawList, mTargetResolution);
 
         drawList.CurrentClipIndex = UI_NO_CLIP;
         generateRootDrawCommands(mEditorPreviewRoot.get(), mEditorPreviewScaler);

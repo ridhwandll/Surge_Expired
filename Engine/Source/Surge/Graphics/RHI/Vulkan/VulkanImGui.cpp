@@ -267,7 +267,7 @@ namespace Surge
 
         SetDarkThemeColors();
         mInitialized = true;
-        Log<Severity::Debug>("ImGuiLayer initialized ({} swapchain images)", swapchainImageCount);
+        Log<Severity::Debug>("[VulkanImGui] Initialized ({} swapchain images)", swapchainImageCount);
     }
 
     void VulkanImGuiContext::Shutdown(const VulkanRHI& rhi)
@@ -296,7 +296,7 @@ namespace Surge
         }
 
         mInitialized = false;
-        Log<Severity::Debug>("ImGuiLayer shutdown");
+        Log<Severity::Debug>("[VulkanImGui] Shut down");
     }
 
     void VulkanImGuiContext::BeginFrame()

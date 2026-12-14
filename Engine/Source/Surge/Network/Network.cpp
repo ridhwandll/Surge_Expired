@@ -17,7 +17,12 @@ namespace Surge
 
     void Network::Initialize()
     {
-        Log<Severity::Info>("[Network] Initialized (ENet {}.{}.{}, protocol {})", ENET_VERSION_MAJOR, ENET_VERSION_MINOR, ENET_VERSION_PATCH, PROTOCOL_VERSION);
+        // Idle until used: no thread or socket before the first request/session
+    }
+
+    String Network::GetInitSummary() const
+    {
+        return std::format("ENet {}.{}.{}, protocol {}", ENET_VERSION_MAJOR, ENET_VERSION_MINOR, ENET_VERSION_PATCH, PROTOCOL_VERSION);
     }
 
     void Network::Shutdown()

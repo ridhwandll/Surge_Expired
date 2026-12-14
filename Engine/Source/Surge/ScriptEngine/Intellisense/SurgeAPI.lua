@@ -2787,6 +2787,217 @@ function CameraComponent:StopShake(fadeOut) end
 ---@return boolean
 function CameraComponent:IsShaking() end
 
+--- True while this camera is easing in from the previous one (Camera.Switch with a blend time, a zone, Camera.FrameDialogue).
+---@return boolean
+function CameraComponent:IsBlending() end
+
+--- Easing curves of camera blends, dolly moves and screen fades (the shapes of Math.Easing).
+---@enum CameraEasing
+CameraEasing = { LINEAR = 0, SINE_IN_OUT = 1, QUAD_IN_OUT = 2, CUBIC_IN_OUT = 3, CUBIC_IN = 4, CUBIC_OUT = 5, EXPO_OUT = 6 }
+
+--- Where a dolly camera looks (CameraDollyComponent.LookMode).
+--- PATH: the rotations of the path's points, blended along the curve. TARGET: at LookAt (+ LookAtOffset). ALONG_PATH: down the curve, like a ride.
+---@enum CameraLookMode
+CameraLookMode = { PATH = 0, TARGET = 1, ALONG_PATH = 2 }
+
+--- Shots of Camera.FrameDialogue.
+--- OVER_SHOULDER: behind the listener's shoulder at the speaker's face. CLOSE_UP: the speaker alone. TWO_SHOT: both, side on.
+---@enum DialogueShot
+DialogueShot = { OVER_SHOULDER = 0, CLOSE_UP = 1, TWO_SHOT = 2 }
+
+--- Options of Camera.FrameDialogue, every field optional. Read once per call.
+---@class DialogueFramingOptions
+---@field Shot? DialogueShot OVER_SHOULDER by default
+---@field Side? number 1 (default) or -1: the side of the line between the two characters the camera stays on. Keep it for a whole conversation (180 degree rule): reverse shots then cut naturally
+---@field EyeHeight? number Eyes above each character's origin (feet), 1.6 by default
+---@field Distance? number From the framed face (two shot: from the pair's middle), 0 = the shot's default (0.8 / 1.3 / grows with their distance)
+---@field ShoulderOffset? number OVER_SHOULDER: how far beside the listener's head, 0.45 by default
+---@field FieldOfView? number Degrees, sets the camera's lens when > 0
+---@field BlendTime? number Seconds of eased move from the current view, 0 (default) cuts
+---@field Easing? CameraEasing SINE_IN_OUT by default
+
+--- Camera direction: which camera the game shows, blends between them, dialogue framing and world <-> screen conversions. Every
+--- function works on what the player sees (the primary camera with its blend and shake, at the game view's size).
+Camera = {}
+
+--- Makes 'camera' the game's camera (the only Primary one, Active). blendTime > 0 eases from the view on screen now into the
+--- new camera's live pose (it may keep moving: a follow rig is caught up with), 0 (default) cuts and resets TAA's history.
+--- Blends follow the time scale. Switching mid blend starts the new one from the mixed view: no pop.
+---   Camera.Switch(Scene.FindEntity("BalconyCam"), 1.5, CameraEasing.SINE_IN_OUT)
+---@param camera Entity An entity with a CameraC
+---@param blendTime? number Seconds, 0 by default (cut)
+---@param easing? CameraEasing SINE_IN_OUT by default
+function Camera.Switch(camera, blendTime, easing) end
+
+--- True while the primary camera is blending in.
+---@return boolean
+function Camera.IsBlending() end
+
+--- Places 'camera' for a dialogue shot of 'speaker' talking to 'listener' and switches to it. The side of the line comes from
+--- the pair (not who speaks), so alternating speakers gives proper reverse shots. Character origins are their feet; they
+--- don't need to face each other. A follow rig or dolly on the camera would move it again: use a dedicated dialogue camera.
+---   local opts = { Shot = DialogueShot.OVER_SHOULDER, BlendTime = 0 }
+---   Camera.FrameDialogue(dialogueCam, npc, player, opts)     -- npc speaks
+---   Camera.FrameDialogue(dialogueCam, player, npc, opts)     -- reverse shot, same side
+---@param camera Entity
+---@param speaker Entity
+---@param listener Entity
+---@param options? DialogueFramingOptions
+---@return boolean framed false when an entity is invalid or the camera has no CameraC
+function Camera.FrameDialogue(camera, speaker, listener, options) end
+
+--- World position -> window coordinates (the space of Input.GetMousePosition and touches) and whether it is on screen. Behind
+--- the camera the point is mirrored back so it still gives the direction (clamp it to the edge for off-screen markers).
+--- nil, false without a camera. For widget positions use entity.UICanvasC:WorldToCanvas.
+---@param position Vec3
+---@return Vec2|nil screen
+---@return boolean visible
+function Camera.WorldToScreen(position) end
+
+--- Window coordinates (a touch, the mouse) -> world ray from the near plane, for Physics.Raycast (tap to select, point and click).
+---   local mouse = Input.GetMousePosition()
+---   local origin, dir = Camera.ScreenToRay(mouse.x, mouse.y)
+---   local hit = Physics.Raycast(origin, dir, 100)
+---@param x number
+---@param y number
+---@return Vec3|nil origin
+---@return Vec3|nil direction Unit length
+function Camera.ScreenToRay(x, y) end
+
+--- Full screen fades and cinematic letterbox bars, drawn by the UI pass (no extra render pass, nothing while idle). They run on
+--- real time (a fade finishes while the game is paused) and reset when the session ends (Editor Play stop). Scene.Load keeps them:
+--- fade out, load, fade in.
+Screen = {}
+
+--- Fades to an opaque color (black by default) over 'duration' seconds (1 by default), from the current fade.
+---@param duration? number Seconds, 1 by default, 0 = at once
+---@param color? Vec3|Vec4 Black by default (alpha ignored)
+---@param easing? CameraEasing SINE_IN_OUT by default
+function Screen.FadeOut(duration, color, easing) end
+
+--- Fades the cover away over 'duration' seconds (1 by default), keeping its color.
+---@param duration? number
+---@param easing? CameraEasing
+function Screen.FadeIn(duration, easing) end
+
+--- Fades the cover to 'alpha' (0 clear .. 1 opaque): a dim behind a menu, a red flash with a short FadeTo + FadeIn.
+---@param alpha number
+---@param duration? number Seconds, 1 by default
+---@param color? Vec3|Vec4 Black by default
+---@param easing? CameraEasing
+function Screen.FadeTo(alpha, duration, color, easing) end
+
+---@return boolean
+function Screen.IsFading() end
+
+--- Current cover opacity, 0..1.
+---@return number
+function Screen.GetFadeAlpha() end
+
+--- true (default): the fade covers the game UI too. false: it sits under the canvases, so a chapter title on a canvas shows over black.
+---@param above boolean
+function Screen.SetFadeAboveUI(above) end
+
+--- Slides black bars in at the top and bottom, each 'amount' of the screen height (0.12 by default, at most 0.45), over
+--- 'duration' seconds (0.6 by default). Drawn under the canvases: subtitles stay on top.
+---@param amount? number
+---@param duration? number
+function Screen.Letterbox(amount, duration) end
+
+--- Slides the bars out over 'duration' seconds (0.6 by default).
+---@param duration? number
+function Screen.HideLetterbox(duration) end
+
+--- Current bar height, share of the screen height.
+---@return number
+function Screen.GetLetterbox() end
+
+--- Third person / orbit rig on a camera entity: follows Target with damping, orbits it by Yaw/Pitch (feed player input with
+--- Orbit) and pulls in front of walls (a sphere cast). It writes the camera's transform every frame while the game runs; a
+--- playing CameraDollyC on the same camera wins.
+---@class CameraFollowComponent
+---@field Active boolean
+---@field Target Entity|nil The followed entity, nil = off
+---@field Distance number Orbit radius, 4.5 by default
+---@field Yaw number Degrees around world up. With FollowTargetYaw: added to the target's heading (0 = behind it)
+---@field Pitch number Degrees, positive looks down, clamped to MinPitch..MaxPitch
+---@field MinPitch number
+---@field MaxPitch number
+---@field PivotOffset Vec3 World space offset from the target's origin to the orbited point (roughly the head)
+---@field FramingOffset Vec3 Camera space shift of the orbit, the view stays parallel: x 0.6 = over the right shoulder
+---@field FollowTargetYaw boolean Swings behind the target as it turns
+---@field PositionSmoothTime number Seconds the pivot lags behind the target, 0 = rigid
+---@field RotationSmoothTime number Seconds the yaw lags behind the target's heading (FollowTargetYaw)
+---@field AvoidObstacles boolean Pull in front of colliders between the pivot and the camera
+---@field CollisionRadius number
+---@field CollisionLayers integer Physics layer bit mask the cast hits, -1 = all
+---@field MinDistance number Closest pull-in
+local CameraFollowComponent = {}
+
+--- Adds orbit input in degrees (mouse delta, right stick): yaw wraps, pitch is clamped.
+---@param yawDegrees number
+---@param pitchDegrees number
+function CameraFollowComponent:Orbit(yawDegrees, pitchDegrees) end
+
+--- Jumps to the target on the next update instead of easing (after a teleport, or switching back to this camera).
+function CameraFollowComponent:SnapToTarget() end
+
+--- A camera track: the entity's children are its control points in hierarchy order (move them with the gizmos, their rotations
+--- are the shot directions for CameraLookMode.PATH). A smooth curve runs through them, travelled at even speed.
+---@class CameraPathComponent
+---@field Active boolean
+---@field Closed boolean The last point runs back into the first (3+ points)
+---@field ShowPath boolean Editor: drawn when not selected too
+local CameraPathComponent = {}
+
+--- Moves its camera along a CameraPathC over Duration seconds (scaled time). Overrides a CameraFollowC on the same camera while playing.
+---@class CameraDollyComponent
+---@field Active boolean
+---@field Path Entity|nil The entity with the CameraPathC
+---@field Duration number Seconds for the whole path
+---@field Easing CameraEasing
+---@field PlayOnStart boolean
+---@field Loop boolean
+---@field LookMode CameraLookMode
+---@field LookAt Entity|nil CameraLookMode.TARGET: what the camera looks at
+---@field LookAtOffset Vec3 Added to LookAt's origin (aim at a face, not the feet)
+local CameraDollyComponent = {}
+
+--- Plays from the start, or from 'fromProgress' (0..1).
+---@param fromProgress? number
+function CameraDollyComponent:Play(fromProgress) end
+--- Holds where it is.
+function CameraDollyComponent:Stop() end
+--- Plays on from where Stop left it.
+function CameraDollyComponent:Resume() end
+---@return boolean
+function CameraDollyComponent:IsPlaying() end
+--- 0..1 of the duration (before easing).
+---@return number
+function CameraDollyComponent:GetProgress() end
+--- Places the camera at 'progress' (0..1) now, playing or not: scrubbing, scroll or trigger driven shots.
+---@param progress number
+function CameraDollyComponent:SetProgress(progress) end
+
+--- A box (Size, in the entity's local space, scaled by it) that switches the game to its Camera while the activator is inside,
+--- and back to the previous camera when it leaves. Overlapping zones: the highest Priority wins.
+---@class CameraZoneComponent
+---@field Active boolean
+---@field Camera Entity|nil The camera shown inside
+---@field Size Vec3
+---@field BlendTime number Seconds, 0 = cut
+---@field Easing CameraEasing
+---@field Priority integer
+---@field Activator Entity|nil Who triggers it, nil = the first entity with a CharacterControllerC (the player)
+local CameraZoneComponent = {}
+
+--- The activator is inside the box (as of this frame).
+---@return boolean
+function CameraZoneComponent:IsInside() end
+--- This zone's camera is the one zones switched to.
+---@return boolean
+function CameraZoneComponent:IsCurrent() end
+
 --- Draws a mesh asset at the entity's transform. Skinned meshes need an AnimatorC to move.
 ---@class MeshComponent
 ---@field Active boolean Inactive meshes are not drawn
@@ -3358,6 +3569,15 @@ function UICanvasComponent:ScreenToCanvas(x, y) end
 ---@return Vec2
 function UICanvasComponent:GetCanvasSize() end
 
+--- World position -> canvas units + whether it is on screen, to place a widget over an object (a name tag, a quest marker).
+---   local pos, visible = canvas.UICanvasC:WorldToCanvas(npc.TransformC.Position + Math.Vec3.new(0, 2.2, 0))
+---   marker.Visible = visible
+---   if visible then marker.Offset = pos end
+---@param position Vec3
+---@return Vec2|nil
+---@return boolean visible
+function UICanvasComponent:WorldToCanvas(position) end
+
 --- Plays an audio clip from the entity. Its fields are read every frame while the scene runs: change Volume, Pitch, Bus, ... directly.
 --- Play/Stop/Seek right after the entity was created (or the clip set) are kept until the sound exists next frame.
 ---   local src = entity.AudioSourceC
@@ -3534,6 +3754,10 @@ function Particles.Play(effectAssetPath, position, rotation) end
 ---@field MeshColliderC MeshColliderComponent|nil
 ---@field CharacterControllerC CharacterControllerComponent|nil
 ---@field JointC JointComponent|nil
+---@field CameraFollowC CameraFollowComponent|nil
+---@field CameraPathC CameraPathComponent|nil
+---@field CameraDollyC CameraDollyComponent|nil
+---@field CameraZoneC CameraZoneComponent|nil
 ---@field ScriptC ScriptComponent|nil
 ---@field TextC TextComponent|nil
 ---@field UICanvasC UICanvasComponent|nil
@@ -3707,6 +3931,30 @@ function Entity:HasJointC() end
 ---@return JointComponent
 function Entity:AddJointC() end
 function Entity:RemoveJointC() end
+
+---@return boolean
+function Entity:HasCameraFollowC() end
+---@return CameraFollowComponent
+function Entity:AddCameraFollowC() end
+function Entity:RemoveCameraFollowC() end
+
+---@return boolean
+function Entity:HasCameraPathC() end
+---@return CameraPathComponent
+function Entity:AddCameraPathC() end
+function Entity:RemoveCameraPathC() end
+
+---@return boolean
+function Entity:HasCameraDollyC() end
+---@return CameraDollyComponent
+function Entity:AddCameraDollyC() end
+function Entity:RemoveCameraDollyC() end
+
+---@return boolean
+function Entity:HasCameraZoneC() end
+---@return CameraZoneComponent
+function Entity:AddCameraZoneC() end
+function Entity:RemoveCameraZoneC() end
 
 ---@return boolean
 function Entity:HasScriptC() end

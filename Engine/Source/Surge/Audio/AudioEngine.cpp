@@ -51,7 +51,13 @@ namespace Surge
             mState->PreviewBusReady = true;
         }
         ApplySettings(AudioSettings());
-        Log<Severity::Info>("AudioEngine Initialized");
+    }
+
+    String AudioEngine::GetInitSummary() const
+    {
+        if(!mState || !mState->Ready)
+            return "no audio device, sounds are silent";
+        return std::format("miniaudio {}, {} Hz, {} channels", MA_VERSION_STRING, mState->SampleRate, mState->Channels);
     }
 
     void AudioEngine::Shutdown()

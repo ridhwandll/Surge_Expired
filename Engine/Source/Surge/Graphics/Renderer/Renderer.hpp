@@ -36,6 +36,7 @@ namespace Surge
     {
     public:
         void Initialize(Window* window, const ClientOptions& clientOptions);
+        String GetInitSummary() const; // Core's "[Name] Initialized" log line
         void Shutdown();
         void OnEvent(Event& e);
 

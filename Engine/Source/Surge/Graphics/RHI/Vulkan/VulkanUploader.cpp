@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Surge/Graphics/RHI/Vulkan/VulkanUploader.hpp"
 #include "Surge/Graphics/RHI/Vulkan/VulkanRHI.hpp"
+#include "Surge/Graphics/RHI/Vulkan/VulkanUtils.hpp"
 #include "Surge/Core/Profiler.hpp"
 
 namespace Surge
@@ -247,7 +248,7 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("VulkanUploader::WaitForOldestBatch");
         Batch& batch = mBatches[mSubmitOrder.front()];
-        VK_CALL(vkWaitForFences(rhi.GetDevice(), 1, &batch.Fence, VK_TRUE, UINT64_MAX));
+        VulkanUtils::WaitForFence(rhi.GetDevice(), batch.Fence, "an upload batch");
         RecycleBatch(rhi, batch);
         mSubmitOrder.erase(mSubmitOrder.begin());
     }

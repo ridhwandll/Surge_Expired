@@ -44,8 +44,12 @@ namespace Surge
         mAssetsDirectory = assetDirectory.generic_string();
         if(readCookedRegistry)
             LoadCookedRegistry();
-        Log<Severity::Info>("[AssetManager] Initialized. Directory: '{}' // {} asset(s) in registry", mAssetsDirectory, mAssetRegistry.size());
         mInitialized = true;
+    }
+
+    String AssetManager::GetInitSummary() const
+    {
+        return std::format("'{}', {} asset(s) in the registry", mAssetsDirectory, mAssetRegistry.size());
     }
 
     void AssetManager::Shutdown()
@@ -54,7 +58,6 @@ namespace Surge
             return;
 
         Clear();
-        Log<Severity::Info>("[AssetManager] Shutdown");
         mInitialized = false;
     }
 

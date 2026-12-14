@@ -25,5 +25,6 @@ namespace Surge
     private:
         SceneManager* mScenes = nullptr; // The game session and its scenes (Scene.Load switches them at the frame end)
         AssetManager* mAssetManager = nullptr;
+        Uint mFrameCount = 0; // Counts to 10 only: startup log milestones
     };
 } // namespace Surge

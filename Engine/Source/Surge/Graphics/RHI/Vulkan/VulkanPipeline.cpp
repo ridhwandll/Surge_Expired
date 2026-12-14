@@ -3,9 +3,20 @@
 #include "Surge/Graphics/RHI/Vulkan/VulkanRHI.hpp"
 #include "Surge/Graphics/RHI/Vulkan/VulkanUtils.hpp"
 #include "Surge/Utility/Filesystem.hpp"
+#include <chrono>
 
 namespace Surge
 {
+    // A cold compile above this is logged: first launches without a pipeline cache on slow drivers (laptop iGPUs) can stall for seconds
+    static constexpr float SLOW_PIPELINE_MS = 250.0f;
+
+    static void WarnIfSlow(std::chrono::steady_clock::time_point start, const String& debugName)
+    {
+        const float milliseconds = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if(milliseconds > SLOW_PIPELINE_MS)
+            Log<Severity::Warn>("[VulkanPipeline] Pipeline '{}' took {:.0f} ms to create", debugName, milliseconds);
+    }
+
     static bool IsSingleChannelColor(ImageFormat format)
     {
         switch(format)
@@ -253,7 +264,9 @@ namespace Surge
         pipelineInfo.renderPass = renderPass;
         pipelineInfo.subpass = 0;
         // Checked in every build: a driver rejecting a shader (old mobile compilers) otherwise only shows up as a null pipeline crash at bind time
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         const VkResult result = vkCreateGraphicsPipelines(device, rhi.GetPipelineCache(), 1, &pipelineInfo, nullptr, &entry.Pipeline);
+        WarnIfSlow(start, desc.DebugName);
         if(result != VK_SUCCESS)
             Log<Severity::Error>("[VulkanPipeline] Creating pipeline '{}' failed: {}", desc.DebugName, VKResultToStringyy(result));
 
@@ -313,7 +326,9 @@ namespace Surge
         pipelineInfo.stage.module = computeModule;
         pipelineInfo.stage.pName = "main";
         pipelineInfo.layout = entry.Layout;
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         const VkResult result = vkCreateComputePipelines(device, rhi.GetPipelineCache(), 1, &pipelineInfo, nullptr, &entry.Pipeline);
+        WarnIfSlow(start, desc.DebugName);
         if(result != VK_SUCCESS)
             Log<Severity::Error>("[VulkanPipeline] Creating compute pipeline '{}' failed: {}", desc.DebugName, VKResultToStringyy(result));
 

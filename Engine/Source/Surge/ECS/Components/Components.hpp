@@ -5,6 +5,8 @@
 #include "Surge/Core/Vector.hpp"
 #include "Surge/Graphics/Camera/RuntimeCamera.hpp"
 #include "Surge/Graphics/Camera/CameraShake.hpp"
+#include "Surge/Graphics/Camera/CameraTypes.hpp"
+#include "Surge/Graphics/Camera/CameraRuntime.hpp"
 
 #include "Surge/Graphics/Renderer/Lights.hpp"
 #include "Surge/Graphics/Renderer/Text.hpp"
@@ -137,10 +139,90 @@ namespace Surge
         RuntimeCamera Camera;
         bool Primary = true;
         bool FixedAspectRatio = false;
-        CameraShake Shake; // Runtime only (Lua CameraC:Shake): not reflected, a copy starts empty
+        // Runtime only, not reflected, a copy starts empty. Both apply to the rendered view only (Scene::GetRenderCamera): the transform,
+        // scripts, physics and the audio listener keep the camera's own pose
+        CameraShake Shake; // Lua CameraC:Shake
+        CameraBlend Blend; // Easing in from the previous camera's pose (Lua Camera.Blend, zones, dialogue cuts)
 
-        // The transform the frame renders from: 'worldTransform' (the entity's) with the shake on top. The audio listener and scripts keep the steady one
-        glm::mat4 GetViewTransform(const glm::mat4& worldTransform) const { return Shake.IsShaking() ? worldTransform * Shake.GetMatrix() : worldTransform; }
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // Third person / orbit rig on a camera entity: follows Target with damping, orbits it by Yaw/Pitch (scripts feed player input into
+    // them) and pulls in front of walls. Driven by Scene::UpdateCameras in running scenes, it writes the camera's transform (a playing
+    // CameraDollyComponent on the same camera wins). Target is an entity UUID, invalid = off
+    struct CameraFollowComponent
+    {
+        bool Active = true;
+        UUID Target = UUID(UUID::INVALID);
+        float Distance = 4.5f;
+        float Yaw = 0.0f;    // Degrees around world up. FollowTargetYaw: added to the target's heading (0 = behind it)
+        float Pitch = 15.0f; // Degrees, positive looks down. Clamped to MinPitch..MaxPitch
+        float MinPitch = -35.0f;
+        float MaxPitch = 70.0f;
+        glm::vec3 PivotOffset = { 0.0f, 1.6f, 0.0f };   // From the target's origin (world space): the point orbited, roughly the head
+        glm::vec3 FramingOffset = { 0.0f, 0.0f, 0.0f }; // Camera space shift of the orbit (x 0.6 = over the right shoulder), the view stays parallel
+        bool FollowTargetYaw = false;                   // Swings behind the target as it turns
+        float PositionSmoothTime = 0.12f;               // Seconds the pivot lags behind the target, 0 = rigid
+        float RotationSmoothTime = 0.3f;                // Seconds the yaw lags behind the target's heading (FollowTargetYaw)
+        bool AvoidObstacles = true;                     // Sphere cast from the pivot: pulls in front of walls instead of clipping through
+        float CollisionRadius = 0.25f;
+        int CollisionLayers = -1;                       // Physics layer bit mask the cast hits, -1 = all
+        float MinDistance = 0.5f;                       // Closest pull-in
+        CameraFollowRuntime Runtime;
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // A camera track: its children are the control points (hierarchy order, their rotations are the shot directions), a smooth curve runs
+    // through them (CameraSpline). Moved along by a CameraDollyComponent on a camera
+    struct CameraPathComponent
+    {
+        bool Active = true;
+        bool Closed = false;  // The last point runs back into the first
+        bool ShowPath = true; // Editor: drawn when not selected too
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // Where a dolly camera looks (CameraDollyComponent::LookMode). Saved as an int: append only
+    enum class CameraLookMode : int
+    {
+        PATH = 0,   // The control points' rotations, blended along the curve
+        TARGET,     // At the LookAt entity (+ LookAtOffset)
+        ALONG_PATH, // Down the curve, like a ride
+        COUNT
+    };
+
+    // Moves its camera along a CameraPathComponent's curve over Duration seconds (Lua CameraDollyC:Play). Driven by Scene::UpdateCameras in
+    // running scenes after the follow rigs, so a playing dolly overrides a rig on the same camera
+    struct CameraDollyComponent
+    {
+        bool Active = true;
+        UUID Path = UUID(UUID::INVALID);
+        float Duration = 6.0f;
+        int Easing = static_cast<int>(CameraEasing::SINE_IN_OUT); // CameraEasing
+        bool PlayOnStart = false;
+        bool Loop = false;
+        int LookMode = static_cast<int>(CameraLookMode::PATH); // CameraLookMode
+        UUID LookAt = UUID(UUID::INVALID);
+        glm::vec3 LookAtOffset = { 0.0f, 1.5f, 0.0f }; // Added to LookAt's origin (aim at a face, not the feet)
+        CameraDollyRuntime Runtime;
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // A box (Size, in the entity's local space) that switches the game to its Camera while the activator is inside, and back when it leaves.
+    // Overlapping zones: the highest Priority wins. Activator invalid = the first entity with a CharacterControllerComponent
+    struct CameraZoneComponent
+    {
+        bool Active = true;
+        UUID Camera = UUID(UUID::INVALID);
+        glm::vec3 Size = { 6.0f, 4.0f, 6.0f };
+        float BlendTime = 1.0f;                                   // Seconds, 0 = cut
+        int Easing = static_cast<int>(CameraEasing::SINE_IN_OUT); // CameraEasing
+        int Priority = 0;
+        UUID Activator = UUID(UUID::INVALID);
+        CameraZoneRuntime Runtime;
 
         SURGE_REFLECTION_ENABLE;
     };

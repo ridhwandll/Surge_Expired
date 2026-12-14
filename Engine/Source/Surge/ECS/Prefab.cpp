@@ -161,6 +161,25 @@ namespace Surge
                     joint.ConnectedEntity = UUID(id);
                 }
             }
+
+            // Camera tools: a rig, dolly or zone inside a copied tree points at the copies (a prefab's own camera path, its player)
+            const auto visitUUID = [&visitor](UUID& reference) {
+                uint64_t id = reference.Get();
+                visitor(id);
+                reference = UUID(id);
+            };
+            if(CameraFollowComponent* follow = registry.try_get<CameraFollowComponent>(entity.Raw()))
+                visitUUID(follow->Target);
+            if(CameraDollyComponent* dolly = registry.try_get<CameraDollyComponent>(entity.Raw()))
+            {
+                visitUUID(dolly->Path);
+                visitUUID(dolly->LookAt);
+            }
+            if(CameraZoneComponent* zone = registry.try_get<CameraZoneComponent>(entity.Raw()))
+            {
+                visitUUID(zone->Camera);
+                visitUUID(zone->Activator);
+            }
         }
 
         void ForEachEntityReference(Entity entity, const std::function<void(uint64_t& entityID)>& visitor)

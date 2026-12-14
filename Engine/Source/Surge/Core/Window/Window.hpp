@@ -81,6 +81,13 @@ namespace Surge
 
         const WindowDesc& GetData() const { return mWindowData; }
 
+        // Core's "[Window] Initialized" log line
+        String GetInitSummary() const
+        {
+            const glm::vec2 size = GetSize();
+            return std::format("{}x{}{}", static_cast<int>(size.x), static_cast<int>(size.y), IsFullscreen() ? ", fullscreen" : "");
+        }
+
     protected:
         WindowDesc mWindowData;
     };

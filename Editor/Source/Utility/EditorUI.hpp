@@ -181,6 +181,7 @@ namespace Surge::EditorUI
         {
             constexpr ImVec4 Transform = Rgba8(205, 205, 205);
             constexpr ImVec4 Camera = Rgba8(130, 190, 255);
+            constexpr ImVec4 CameraTools = Rgba8(110, 170, 240);
             constexpr ImVec4 Sprite = Rgba8(255, 145, 95);
             constexpr ImVec4 Mesh = Rgba8(150, 160, 255);
             constexpr ImVec4 Light = Rgba8(255, 205, 90);

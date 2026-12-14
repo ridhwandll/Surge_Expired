@@ -71,6 +71,11 @@ namespace Surge
         mCounters.CPUThreads = std::max(std::thread::hardware_concurrency(), 1u);
     }
 
+    String Diagnostics::GetInitSummary() const
+    {
+        return std::format("{}, {} thread(s)", mCounters.CPUName.empty() ? "unknown CPU" : mCounters.CPUName, mCounters.CPUThreads);
+    }
+
     void Diagnostics::Shutdown()
     {
         if(mOwnsGPUTiming)

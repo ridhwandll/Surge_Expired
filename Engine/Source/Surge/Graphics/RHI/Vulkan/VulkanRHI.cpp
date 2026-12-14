@@ -221,7 +221,7 @@ namespace Surge
 
         {
             ScopedCPUWait wait(mStats.CPUWaitMilliseconds);
-            vkWaitForFences(device, 1, &frame.Fence, VK_TRUE, UINT64_MAX);
+            VulkanUtils::WaitForFence(device, frame.Fence, "a frame");
         }
 
         FlushDeletionQueue(currentFrameIndex);
@@ -311,14 +311,29 @@ namespace Surge
         submitInfo.pCommandBuffers = &frame.CmdBuffer;
         submitInfo.signalSemaphoreCount = 1;
         submitInfo.pSignalSemaphores = &releaseSemaphore;
-        vkQueueSubmit(mDevice.GetQueue(), 1, &submitInfo, frame.Fence);
+        const VkResult submitResult = vkQueueSubmit(mDevice.GetQueue(), 1, &submitInfo, frame.Fence);
+        if(submitResult != VK_SUCCESS)
+        {
+            static bool sLogged = false; // Once: a lost device fails every frame from here on
+            if(!sLogged)
+                Log<Severity::Error>("[VulkanRHI] Submitting the frame failed: {}", VKResultToStringyy(submitResult));
+            sLogged = true;
+        }
 
         // Present: swapchain image index + release semaphore from slot
         // We Dont check for out of date here, if the swapchain is out of date we will catch it at the beginning of the next frame when we try to acquire an image
         // (Rid) Is this good?
         {
             ScopedCPUWait wait(mStats.CPUWaitMilliseconds);
-            mPresentSuboptimal = mSwapchain.Present(*this, releaseSemaphore, ctx.SwapchainIndex) == VK_SUBOPTIMAL_KHR;
+            const VkResult presentResult = mSwapchain.Present(*this, releaseSemaphore, ctx.SwapchainIndex);
+            mPresentSuboptimal = presentResult == VK_SUBOPTIMAL_KHR;
+            if(presentResult != VK_SUCCESS && presentResult != VK_SUBOPTIMAL_KHR && presentResult != VK_ERROR_OUT_OF_DATE_KHR)
+            {
+                static bool sLogged = false;
+                if(!sLogged)
+                    Log<Severity::Error>("[VulkanRHI] Presenting the frame failed: {}", VKResultToStringyy(presentResult));
+                sLogged = true;
+            }
         }
 
         // The Editor's floating ImGui windows, after the frame they show was submitted
@@ -1287,8 +1302,6 @@ namespace Surge
 
     void VulkanRHI::CreateInstance()
     {
-        Log<Severity::Info>("Initializing vulkan instance....");
-
         VK_CALL(volkInitialize());
 
         Vector<const char*> requiredInstanceExtensions = GetRequiredInstanceExtensions();

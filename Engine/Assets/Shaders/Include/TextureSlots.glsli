@@ -1,0 +1,39 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// (Rid)
+// Batched sprite/text draws (Renderer2D, Renderer2DText, UI) bind 16 textures and pick one per quad (a flat vertex attribute).
+// Vulkan 1.1 without descriptor indexing only allows a dynamically uniform index into a sampler array, and the slot varies inside a draw. The good old Cherno-Hazel bug, he fixed
+// it later/by a community member
+// AMD loads the descriptor through scalar registers (one lane's slot for the whole wave, or a fault and a device lost: the HP EliteBook
+// hang), Mali/Adreno sample the wrong texture. So every read goes through a switch with a constant index per case. Quads are mostly
+// coherent per 2x2 quad/wave, the branch costs a few compares. textureGrad: implicit derivatives are undefined in divergent control flow.
+// Requires `uniform sampler2D uTextures[16]` declared before the include
+
+#define SURGE_SAMPLE_SLOT(i) case i: return textureGrad(uTextures[i], uv, uvDx, uvDy);
+#define SURGE_SIZE_SLOT(i) case i: return textureSize(uTextures[i], 0);
+
+vec4 SampleTextureSlot(uint slot, vec2 uv, vec2 uvDx, vec2 uvDy)
+{
+    switch (int(slot & 15u))
+    {
+        SURGE_SAMPLE_SLOT(0)  SURGE_SAMPLE_SLOT(1)  SURGE_SAMPLE_SLOT(2)  SURGE_SAMPLE_SLOT(3)
+        SURGE_SAMPLE_SLOT(4)  SURGE_SAMPLE_SLOT(5)  SURGE_SAMPLE_SLOT(6)  SURGE_SAMPLE_SLOT(7)
+        SURGE_SAMPLE_SLOT(8)  SURGE_SAMPLE_SLOT(9)  SURGE_SAMPLE_SLOT(10) SURGE_SAMPLE_SLOT(11)
+        SURGE_SAMPLE_SLOT(12) SURGE_SAMPLE_SLOT(13) SURGE_SAMPLE_SLOT(14)
+        default: return textureGrad(uTextures[15], uv, uvDx, uvDy);
+    }
+}
+
+ivec2 TextureSlotSize(uint slot)
+{
+    switch (int(slot & 15u))
+    {
+        SURGE_SIZE_SLOT(0)  SURGE_SIZE_SLOT(1)  SURGE_SIZE_SLOT(2)  SURGE_SIZE_SLOT(3)
+        SURGE_SIZE_SLOT(4)  SURGE_SIZE_SLOT(5)  SURGE_SIZE_SLOT(6)  SURGE_SIZE_SLOT(7)
+        SURGE_SIZE_SLOT(8)  SURGE_SIZE_SLOT(9)  SURGE_SIZE_SLOT(10) SURGE_SIZE_SLOT(11)
+        SURGE_SIZE_SLOT(12) SURGE_SIZE_SLOT(13) SURGE_SIZE_SLOT(14)
+        default: return textureSize(uTextures[15], 0);
+    }
+}
+
+#undef SURGE_SAMPLE_SLOT
+#undef SURGE_SIZE_SLOT

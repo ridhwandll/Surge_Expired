@@ -3,6 +3,7 @@
 #include "Surge/ECS/Scene.hpp"
 #include "Gizmos/GizmoIcons.hpp"
 #include "Gizmos/GizmoCanvas.hpp"
+#include "Surge/Graphics/Camera/CameraSpline.hpp"
 #include <glm/glm.hpp>
 #include <imgui.h>
 
@@ -24,6 +25,7 @@ namespace Surge
         bool ShowParticleGizmos = true; // Emitter shapes
         bool ShowColliders = true;
         bool ShowSkeletons = true; // Joint hierarchy of the selected animator
+        bool ShowCameraTools = true; // Camera paths, zones and follow rigs
     };
 
     // Editor-only scene visualization. Component icons and wire gizmos (camera frustums, light and audio ranges) are an ImGui overlay (ImGuizmo)
@@ -67,10 +69,12 @@ namespace Surge
         void DrawCapsule(const glm::vec3& center, float radius, float height, ImU32 color, float thickness); // Standing along Y
         void DrawJoints(Scene& scene, entt::entity entity, const JointComponent& joints, float alpha, float thickness);
         void DrawIcons(Scene& scene, entt::entity selectedHandle, bool allowHover);
+        void DrawCameraTools(Scene& scene, entt::entity selectedHandle, bool wireForAll);
 
     private:
         GizmoSettings mSettings;
         Vector<IconCmd> mIcons;
+        CameraSpline mPathSpline; // Reused for every drawn camera path: no allocation once it holds the longest one
         Entity mHoveredEntity;
 
         // Per-overlay state

@@ -32,7 +32,8 @@ namespace Surge
 
     void Player::OnInitialize()
     {
-#ifdef SURGE_RELEASE
+        // Android Release: Warn and up only (logcat). Windows keeps Info: its only output is the log file (no console), a few lines per scene load
+#if defined(SURGE_RELEASE) && defined(SURGE_PLATFORM_ANDROID)
         SetMinLogSeverity(Severity::Warn);
 #endif
 
@@ -49,6 +50,7 @@ namespace Surge
         mScenes->ApplyPendingChanges(); // The start scene now, not at the end of the first frame
         if(!mScenes->GetRuntimeScene())
             Log<Severity::Error>("[Player] Start scene {} could not be loaded, running without a scene", mCurrentProject.StartScene.Get());
+        Log<Severity::Info>("[Player] Initialized, starting the frame loop");
     }
 
     void Player::OnUpdate()
@@ -61,6 +63,14 @@ namespace Surge
         }
 
         mScenes->Update();
+
+        // Startup milestones for the log: frame 1 was recorded and submitted, by frame 10 the CPU has waited on the GPU's earlier frames
+        if(mFrameCount < 10)
+        {
+            mFrameCount++;
+            if(mFrameCount == 1 || mFrameCount == 10)
+                Log<Severity::Info>("[Player] Frame {} done", mFrameCount);
+        }
     }
 
     void Player::OnEvent(Event& e)

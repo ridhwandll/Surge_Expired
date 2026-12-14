@@ -333,6 +333,15 @@ namespace Surge
     // Lifetime
     //////////////////////////////////////////////////////////////////////////
 
+    // Phones: half the temp memory and at most 3 workers (little cores gain little, big ones heat up, physics steps are small)
+#ifdef SURGE_PLATFORM_ANDROID
+    static constexpr Uint TEMP_ALLOCATOR_SIZE = 10 * 1024 * 1024;
+    static constexpr int MAX_WORKERS = 3;
+#else
+    static constexpr Uint TEMP_ALLOCATOR_SIZE = 20 * 1024 * 1024;
+    static constexpr int MAX_WORKERS = 64;
+#endif
+
     void Physics::Initialize()
     {
         JPH::RegisterDefaultAllocator();
@@ -345,15 +354,8 @@ namespace Surge
         JPH::Factory::sInstance = new JPH::Factory();
         JPH::RegisterTypes();
 
-        // Phones: half the temp memory and at most 3 workers (little cores gain little, big ones heat up, physics steps are small)
         const int cores = static_cast<int>(std::thread::hardware_concurrency());
-        int workers = std::max(cores - 1, 0);
-#ifdef SURGE_PLATFORM_ANDROID
-        constexpr Uint TEMP_ALLOCATOR_SIZE = 10 * 1024 * 1024;
-        workers = std::min(workers, 3);
-#else
-        constexpr Uint TEMP_ALLOCATOR_SIZE = 20 * 1024 * 1024; //20MB
-#endif
+        const int workers = std::clamp(cores - 1, 0, MAX_WORKERS);
         mTempAllocator = new JPH::TempAllocatorImpl(TEMP_ALLOCATOR_SIZE);
         mJobSystem = new JPH::JobSystemThreadPool(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, workers);
 
@@ -368,6 +370,12 @@ namespace Surge
 
         CreateSystem();
         ApplySettings(mSettings);
+    }
+
+    String Physics::GetInitSummary() const
+    {
+        SG_ASSERT_NOMSG(mJobSystem);
+        return std::format("Jolt, {} worker thread(s), {} MB temp memory", mJobSystem->GetMaxConcurrency() - 1, TEMP_ALLOCATOR_SIZE / (1024 * 1024));
     }
 
     void Physics::CreateSystem()

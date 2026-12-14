@@ -148,6 +148,9 @@ namespace Surge
             }
         }
 
+        if(mSettings.ShowCameraTools)
+            DrawCameraTools(scene, selectedHandle, wireForAll);
+
         if(mSettings.ShowLightGizmos)
         {
             // FollowSun lights point away from the first active environment's sun, like Scene::UpdateRendering submits them
@@ -543,6 +546,98 @@ namespace Surge
         ImGui::SetItemTooltip("Collider shapes of the selection, character capsules and joints (anchors, axes, limits)");
         ImGui::Checkbox("Skeletons", &mSettings.ShowSkeletons);
         ImGui::SetItemTooltip("Joint hierarchy of the selected entity's Animator");
+        ImGui::Checkbox("Camera Tools", &mSettings.ShowCameraTools);
+        ImGui::SetItemTooltip("Camera paths (curve + shot directions), camera zones and follow rigs");
+    }
+
+    void SceneGizmos::DrawCameraTools(Scene& scene, entt::entity selectedHandle, bool wireForAll)
+    {
+        entt::registry& registry = scene.GetRegistry();
+        const ImU32 toolColor = EditorUI::ToU32(EditorUI::Colors::Component::CameraTools);
+        const entt::entity selectedParent = selectedHandle != entt::null && registry.valid(selectedHandle) ? static_cast<entt::entity>(registry.get<RelationshipComponent>(selectedHandle).Parent) : entt::null;
+
+        // Paths: the curve, each point's shot direction (-Z) and a cross on it. Drawn while the path or one of its points is selected
+        for(const auto& [entity, path] : registry.view<CameraPathComponent>().each())
+        {
+            const bool isSelected = entity == selectedHandle || entity == selectedParent;
+            if(!isSelected && !wireForAll && !path.ShowPath)
+                continue;
+            if(!scene.BuildCameraPath(entity, mPathSpline))
+                continue;
+
+            const float alpha = (isSelected ? 0.95f : 0.5f) * (path.Active ? 1.0f : 0.5f);
+            const ImU32 color = EditorUI::ScaleAlpha(toolColor, alpha);
+            const float thickness = isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS;
+            const Uint segments = mPathSpline.GetSegmentCount();
+            constexpr Uint STEPS = 16;
+            glm::vec3 previous = mPathSpline.EvaluateSegment(0, 0.0f);
+            for(Uint segment = 0; segment < segments; segment++)
+            {
+                for(Uint i = 1; i <= STEPS; i++)
+                {
+                    const glm::vec3 point = mPathSpline.EvaluateSegment(segment, static_cast<float>(i) / static_cast<float>(STEPS));
+                    mCanvas.DrawLine3D(previous, point, color, thickness);
+                    previous = point;
+                }
+            }
+
+            for(Uint child = registry.get<RelationshipComponent>(entity).FirstChild; child != RELATIONSHIP_NULL; child = registry.get<RelationshipComponent>(static_cast<entt::entity>(child)).NextSibling)
+            {
+                const entt::entity point = static_cast<entt::entity>(child);
+                const glm::mat4 world = scene.GetWorldMatrix(point);
+                const glm::vec3 position = glm::vec3(world[3]);
+                const float size = mCanvas.GetWorldPerPixel(position) * 7.0f;
+                const ImU32 pointColor = point == selectedHandle ? SELECTION_COLOR : color;
+                mCanvas.DrawLine3D(position - glm::vec3(size, 0.0f, 0.0f), position + glm::vec3(size, 0.0f, 0.0f), pointColor, thickness);
+                mCanvas.DrawLine3D(position - glm::vec3(0.0f, size, 0.0f), position + glm::vec3(0.0f, size, 0.0f), pointColor, thickness);
+                mCanvas.DrawLine3D(position - glm::vec3(0.0f, 0.0f, size), position + glm::vec3(0.0f, 0.0f, size), pointColor, thickness);
+                if(isSelected)
+                {
+                    const glm::vec3 forward = -glm::normalize(glm::vec3(world[2]));
+                    mCanvas.DrawArrow3D(position, position + forward * size * 6.0f, size * 1.5f, pointColor, thickness);
+                }
+            }
+        }
+
+        // Zones: the oriented box (scaled by the entity like the runtime test), a line to their camera while selected
+        for(const auto& [entity, zone] : registry.view<CameraZoneComponent>().each())
+        {
+            const bool isSelected = entity == selectedHandle;
+            if(!isSelected && !wireForAll)
+                continue;
+
+            const glm::mat4 world = scene.GetWorldMatrix(entity);
+            const glm::vec3 half = glm::abs(zone.Size) * 0.5f;
+            const auto corner = [&](float x, float y, float z) { return glm::vec3(world * glm::vec4(half * glm::vec3(x, y, z), 1.0f)); };
+            const ImU32 color = EditorUI::ScaleAlpha(toolColor, (isSelected ? 0.9f : 0.45f) * (zone.Active ? 1.0f : 0.5f));
+            const float thickness = isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS;
+            for(int i = 0; i < 4; i++)
+            {
+                const float a = (i & 1) ? 1.0f : -1.0f, b = (i >> 1) ? 1.0f : -1.0f;
+                mCanvas.DrawLine3D(corner(-1.0f, a, b), corner(1.0f, a, b), color, thickness);
+                mCanvas.DrawLine3D(corner(a, -1.0f, b), corner(a, 1.0f, b), color, thickness);
+                mCanvas.DrawLine3D(corner(a, b, -1.0f), corner(a, b, 1.0f), color, thickness);
+            }
+            if(isSelected && zone.Camera.IsValid())
+            {
+                if(const Entity camera = scene.FindEntityByUUID(zone.Camera))
+                    mCanvas.DrawArrow3D(glm::vec3(world[3]), glm::vec3(scene.GetWorldMatrix(camera.Raw())[3]), 0.25f, EditorUI::ScaleAlpha(toolColor, 0.6f), UNSELECTED_THICKNESS);
+            }
+        }
+
+        // Follow rigs (selected): the orbited pivot with the collision sphere, and the arm to the camera
+        if(selectedHandle != entt::null && registry.valid(selectedHandle))
+        {
+            const CameraFollowComponent* rig = registry.try_get<CameraFollowComponent>(selectedHandle);
+            const Entity target = rig && rig->Target.IsValid() ? scene.FindEntityByUUID(rig->Target) : Entity();
+            if(target)
+            {
+                const glm::vec3 pivot = glm::vec3(scene.GetWorldMatrix(target.Raw())[3]) + rig->PivotOffset;
+                const ImU32 color = EditorUI::ScaleAlpha(toolColor, 0.9f);
+                mCanvas.DrawWireSphere(pivot, std::max(rig->CollisionRadius, 0.05f), color, SELECTED_THICKNESS);
+                mCanvas.DrawLine3D(pivot, glm::vec3(scene.GetWorldMatrix(selectedHandle)[3]), EditorUI::ScaleAlpha(toolColor, 0.6f), UNSELECTED_THICKNESS);
+            }
+        }
     }
 
     void SceneGizmos::DrawCapsule(const glm::vec3& center, float radius, float height, ImU32 color, float thickness)

@@ -54,11 +54,14 @@ namespace Surge
 
         static VkSurfaceFormatKHR SelectSurfaceFormat(VkPhysicalDevice gpu, VkSurfaceKHR surface);
         static VkPresentModeKHR SelectPresentMode(VkPhysicalDevice gpu, VkSurfaceKHR surface);
+        // Format, present mode (vsync or not) and the modes the driver offers
+        static void LogConfiguration(VkPhysicalDevice gpu, VkSurfaceKHR surface, const VkSurfaceFormatKHR& format, VkPresentModeKHR presentMode);
         static VkSurfaceTransformFlagBitsKHR SelectPreTransform(const VkSurfaceCapabilitiesKHR& surfaceProperties);
 
         VkSwapchainKHR mSwapchain = VK_NULL_HANDLE;
         SwapchainDimensions mDimensions = {};
         VkSurfaceTransformFlagBitsKHR mPreTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        VkPresentModeKHR mPresentMode = VK_PRESENT_MODE_MAX_ENUM_KHR; // None yet
         Vector<SwapchainFrame> mFrames;
         bool mFramePacingActive = false;
     };

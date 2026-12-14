@@ -27,8 +27,10 @@ void main()
 
 //SURGE:[Shader: Fragment]
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(set = 0, binding = 0) uniform sampler2D uTextures[16];
+#include "Include/TextureSlots.glsli"
 
 layout(location = 0) flat in uint inColor;
 layout(location = 1) in vec2 inUV;
@@ -55,7 +57,7 @@ void main()
 
     if((inTextureIndex & TEXT_FLAG) == 0u)
     {
-        outColor = texture(uTextures[slot], inUV) * color;
+        outColor = SampleTextureSlot(slot, inUV, uvDx, uvDy) * color;
 
         // Rounded rect: bits 8-23 hold the corner radius in quarter pixels. The quad is axis aligned and its UVs map it linearly,
         // so the rect size in pixels is 1 / (UV change per pixel), this also holds for quads clipped on the CPU (same mapping)
@@ -77,11 +79,11 @@ void main()
 
     // MSDF text
     float pxRange = float((inTextureIndex >> 8) & 0xFFFFu) / 256.0;
-    vec2 unitRange = vec2(pxRange) / vec2(textureSize(uTextures[slot], 0));
+    vec2 unitRange = vec2(pxRange) / vec2(TextureSlotSize(slot));
     vec2 screenTexSize = inversesqrt(uvDx * uvDx + uvDy * uvDy);
     float screenPxRange = max(0.5 * dot(unitRange, screenTexSize), 1.0);
 
-    vec3 msd = texture(uTextures[slot], inUV).rgb;
+    vec3 msd = SampleTextureSlot(slot, inUV, uvDx, uvDy).rgb;
     float sd = Median(msd.r, msd.g, msd.b);
     float opacity = clamp(screenPxRange * (sd - 0.5) + 0.5, 0.0, 1.0);
     if(opacity < 0.001)

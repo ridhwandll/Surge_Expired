@@ -17,7 +17,8 @@
                                 ::Surge::AudioListenerComponent, ::Surge::AudioSourceComponent, ::Surge::ParticleSystemComponent, \
                                 ::Surge::AnimatorComponent, ::Surge::RendererSettingsComponent, ::Surge::PrefabInstanceComponent, \
                                 ::Surge::PrefabLinkComponent, ::Surge::CharacterControllerComponent, ::Surge::JointComponent, ::Surge::LightProbeVolumeComponent, \
-                                ::Surge::DontDestroyOnLoadComponent
+                                ::Surge::DontDestroyOnLoadComponent, ::Surge::CameraFollowComponent, ::Surge::CameraPathComponent, ::Surge::CameraDollyComponent, \
+                                ::Surge::CameraZoneComponent
 
 namespace Surge
 {

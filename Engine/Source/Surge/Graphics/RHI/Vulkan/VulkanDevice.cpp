@@ -22,15 +22,11 @@ namespace Surge
 
     void VulkanDevice::Initialize(VkInstance instance, VkSurfaceKHR surface)
     {
-        Log<Severity::Info>("Initializing Vulkan Device");
-
         Uint gpuCount = 0;
         VK_CALL(vkEnumeratePhysicalDevices(instance, &gpuCount, nullptr));
 
         if (gpuCount < 1)
             throw std::runtime_error("No physical device found.");
-        else
-            Log<Severity::Info>("Found {0} GPU(s)", gpuCount);
 
         Vector<VkPhysicalDevice> gpus(gpuCount);
         VK_CALL(vkEnumeratePhysicalDevices(instance, &gpuCount, gpus.data()));
@@ -127,10 +123,14 @@ namespace Surge
         enabledFeatures.textureCompressionASTC_LDR = deviceFeatures.textureCompressionASTC_LDR;
         enabledFeatures.textureCompressionETC2 = deviceFeatures.textureCompressionETC2;
         enabledFeatures.textureCompressionBC = deviceFeatures.textureCompressionBC;
-        Log<Severity::Info>("Texture compression support: ASTC: {}, ETC2: {}, BC: {}", mSupportsASTC, mSupportsETC2, mSupportsBC);
+        Log<Severity::Info>("[VulkanDevice] Texture compression: ASTC {}, ETC2 {}, BC {}", mSupportsASTC ? "yes" : "no", mSupportsETC2 ? "yes" : "no", mSupportsBC ? "yes" : "no");
 
         VkPhysicalDeviceProperties deviceProperties;
         vkGetPhysicalDeviceProperties(mGPU, &deviceProperties);
+        // Raw driverVersion: its packing is vendor specific (NVIDIA 10.8.8.6 bits, the others mostly VK_MAKE_VERSION), the vendor ID tells which
+        Log<Severity::Info>("[VulkanDevice] GPU: {} (vendor 0x{:04X}, device 0x{:04X}, {} GPU(s) found), driver 0x{:08X}, Vulkan {}.{}.{}", deviceProperties.deviceName,
+                            deviceProperties.vendorID, deviceProperties.deviceID, gpuCount, deviceProperties.driverVersion, VK_API_VERSION_MAJOR(deviceProperties.apiVersion),
+                            VK_API_VERSION_MINOR(deviceProperties.apiVersion), VK_API_VERSION_PATCH(deviceProperties.apiVersion));
         mMaxImageDimension2D = deviceProperties.limits.maxImageDimension2D;
 
         deviceInfo.pEnabledFeatures = &enabledFeatures;

@@ -20,7 +20,7 @@ namespace Surge
     };
 
     // Live shake of a CameraComponent (Lua CameraC:Shake): up to MAX_LAYERS shakes added together, each smooth seeded value noise times an envelope. Only the rendered
-    // view moves (CameraComponent::GetViewTransform), never the TransformComponent, so scripts, physics and the audio listener keep the steady pose. Fixed storage, no allocation. A copy starts empty (Play mode copies, duplicates, prefabs)
+    // view moves (Scene::GetRenderCamera), never the TransformComponent, so scripts, physics and the audio listener keep the steady pose. Fixed storage, no allocation. A copy starts empty (Play mode copies, duplicates, prefabs)
     class CameraShake
     {
     public:

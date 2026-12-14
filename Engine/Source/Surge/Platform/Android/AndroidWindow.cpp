@@ -42,8 +42,6 @@ namespace Surge
             mWindowData.Width = static_cast<Uint>(ANativeWindow_getWidth(mNativeWindow));
             mWindowData.Height = static_cast<Uint>(ANativeWindow_getHeight(mNativeWindow));
         }
-
-        Log<Severity::Info>("AndroidWindow created ({}x{})", mWindowData.Width, mWindowData.Height);
     }
 
     void AndroidWindow::Update()

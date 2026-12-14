@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Surge/Graphics/Shader/Shader.hpp"
 #include "Surge/Graphics/RHI/Vulkan/VulkanUtils.hpp"
+#include "Surge/Graphics/RHI/Vulkan/VulkanDebugger.hpp"
 
 namespace Surge::VulkanUtils
 {
@@ -466,6 +467,47 @@ namespace Surge::VulkanUtils
             // Always safe as a fallback, but can be slower
             Log<Severity::Warn>("TextureUsageToVkLayout: unhandled TextureUsage flag, defaulting to VK_IMAGE_LAYOUT_GENERAL. This may cause performance issues.");
             return VK_IMAGE_LAYOUT_GENERAL;
+        }
+    }
+
+    static constexpr uint64_t GPU_WAIT_SLICE_NS = 2'000'000'000ull;
+
+    VkResult WaitForFence(VkDevice device, VkFence fence, const char* what)
+    {
+        Uint waitedSeconds = 0;
+        for(;;)
+        {
+            const VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, GPU_WAIT_SLICE_NS);
+            if(result == VK_SUCCESS)
+                return result;
+
+            if(result != VK_TIMEOUT)
+            {
+                Log<Severity::Error>("[VulkanRHI] Waiting for {} failed: {}", what, VKResultToStringyy(result));
+                return result;
+            }
+
+            waitedSeconds += static_cast<Uint>(GPU_WAIT_SLICE_NS / 1'000'000'000ull);
+            Log<Severity::Error>("[VulkanRHI] The GPU has not finished {} after {} s", what, waitedSeconds);
+        }
+    }
+
+    VkResult AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, VkSemaphore semaphore, Uint& outImageIndex)
+    {
+        Uint waitedSeconds = 0;
+        for(;;)
+        {
+            const VkResult result = vkAcquireNextImageKHR(device, swapchain, GPU_WAIT_SLICE_NS, semaphore, VK_NULL_HANDLE, &outImageIndex);
+            if(result != VK_TIMEOUT && result != VK_NOT_READY)
+            {
+                // OUT_OF_DATE/SUBOPTIMAL are the caller's resize path, not failures
+                if(result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && result != VK_ERROR_OUT_OF_DATE_KHR)
+                    Log<Severity::Error>("[VulkanRHI] Acquiring a swapchain image failed: {}", VKResultToStringyy(result));
+                return result;
+            }
+
+            waitedSeconds += static_cast<Uint>(GPU_WAIT_SLICE_NS / 1'000'000'000ull);
+            Log<Severity::Error>("[VulkanRHI] No swapchain image available after {} s", waitedSeconds);
         }
     }
 

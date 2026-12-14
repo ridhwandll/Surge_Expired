@@ -185,6 +185,10 @@ namespace Surge::ScriptBinding
         BindComponentToEntity<AnimatorComponent>(entityType, "AnimatorC");
         BindComponentToEntity<CharacterControllerComponent>(entityType, "CharacterControllerC");
         BindComponentToEntity<JointComponent>(entityType, "JointC");
+        BindComponentToEntity<CameraFollowComponent>(entityType, "CameraFollowC");
+        BindComponentToEntity<CameraPathComponent>(entityType, "CameraPathC");
+        BindComponentToEntity<CameraDollyComponent>(entityType, "CameraDollyC");
+        BindComponentToEntity<CameraZoneComponent>(entityType, "CameraZoneC");
 
         // Collision callbacks, FindEntity, GetParent... push a new Entity each time: a handle, nothing to destroy
         RemoveTrivialFinalizer<Entity>(lua.lua_state());

@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "UIWidgets.hpp"
+#include "UIScreenEffects.hpp"
 
 namespace Surge
 {
@@ -28,7 +29,10 @@ namespace Surge::UI
 
     public:
         void Initialize() {}
-        void Shutdown() { ClearCanvases(); ClearEditorPreview(); mDebugRoot = nullptr; }
+        void Shutdown() { ClearCanvases(); ClearEditorPreview(); mDebugRoot = nullptr; mScreenEffects.Reset(); }
+
+        // Fades and letterbox bars (Lua Screen.*), reset by SceneManager::EndSession
+        ScreenEffects& GetScreenEffects() { return mScreenEffects; }
 
         // Canvases, one per owner (the UICanvasComponent entity UUID), drawn in SortOrder (higher = on top, receives input first)
         // A canvas has an optional layout root (UILayout asset) and an optional script root (SetUIRoot from its Lua script, drawn above the layout)
@@ -86,6 +90,19 @@ namespace Surge::UI
 
         // Render target pixels -> raw OS window coordinates (e.g. to point a tutorial arrow at a widget)
         glm::vec2 UIToScreen(const glm::vec2& uiPos) const { return mViewportOffset + uiPos / mTargetResolution * mViewportSize; }
+
+        // ScreenToUI
+        // Converts raw OS window coordinates to the UIs coordinate system (0,0) at top-left of the viewport, and (width,height) at bottom-right of the viewport
+        glm::vec2 ScreenToUI(float screenX, float screenY) const
+        {
+            const float localX = screenX - mViewportOffset.x;
+            const float localY = screenY - mViewportOffset.y;
+            const float normalizedX = localX / mViewportSize.x;
+            const float normalizedY = localY / mViewportSize.y;
+
+            glm::vec2 result = { normalizedX * mTargetResolution.x, normalizedY * mTargetResolution.y };
+            return result;
+        }
         size_t GetCanvasCount() const { return mCanvases.size(); }
 
         // Pointer queries, positions in raw OS window coordinates (the space of mouse/touch events and Input::GetTouch)
@@ -114,19 +131,6 @@ namespace Surge::UI
         void UpdateFrameInfo();
         void PollTextInput();
         void FocusNext(bool backwards); // Tab: next focusable widget of the focused widget's tree
-
-        // ScreenToUI
-        // Converts raw OS window coordinates to the UIs coordinate system (0,0) at top-left of the viewport, and (width,height) at bottom-right of the viewport
-        glm::vec2 ScreenToUI(float screenX, float screenY) const
-        {
-            const float localX = screenX - mViewportOffset.x;
-            const float localY = screenY - mViewportOffset.y;
-            const float normalizedX = localX / mViewportSize.x;
-            const float normalizedY = localY / mViewportSize.y;
-
-            glm::vec2 result = { normalizedX * mTargetResolution.x, normalizedY * mTargetResolution.y };
-            return result;
-        }
 
         bool IsInsideViewport(const glm::vec2& uiPos) const
         {
@@ -160,6 +164,7 @@ namespace Surge::UI
         Vector<Ref<Widget>> mOverlays; // Open order, last = on top
 
         Ref<Widget> mDebugRoot;
+        ScreenEffects mScreenEffects;
         CanvasScaler mDebugScaler = { { 1280.0f, 720.0f }, 0.5f };
 
         // Trackers, Refs so a widget removed while hovered/pressed can never dangle

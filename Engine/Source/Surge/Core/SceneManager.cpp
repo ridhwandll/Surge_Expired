@@ -121,6 +121,7 @@ namespace Surge
 
         // The ended scene removed its canvases, this also drops roots set with SetUIRoot() so no UI leaks into edit mode
         mContext.Renderer_->GetUIManager().ClearCanvases();
+        mContext.Renderer_->GetUIManager().GetScreenEffects().Reset(); // A fade to black left by the session never covers edit mode
         mNetwork->Reset();                      // Connections, discovery, pending HTTP callbacks (they hold Lua functions)
         mContext.ScriptEngine_->ResetSession(); // Modules and globals, they may still reference the ended scene's entities
         mContext.AudioEngine_->ResetSession();  // Music and one-shots stop, the mixer goes back to the project's settings

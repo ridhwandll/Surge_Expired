@@ -2,7 +2,9 @@
 #include "Surge/Graphics/RHI/Vulkan/VulkanSwapchain.hpp"
 #include "Surge/Graphics/RHI/Vulkan/VulkanRHI.hpp"
 #include "Surge/Graphics/RHI/Vulkan/VulkanFramePacing.hpp"
+#include "Surge/Graphics/RHI/Vulkan/VulkanUtils.hpp"
 #include "Surge/Core/Profiler.hpp"
+#include <algorithm>
 
 namespace Surge
 {
@@ -25,7 +27,7 @@ namespace Surge
     VkResult VulkanSwapchain::AcquireNextImage(const VulkanRHI& rhi, VkSemaphore acquireSemaphore, Uint& outImageIndex)
     {
         SURGE_PROFILE_FUNC("VulkanSwapchain::AcquireNextImage()");
-        return vkAcquireNextImageKHR(rhi.GetDevice(), mSwapchain, UINT64_MAX, acquireSemaphore, VK_NULL_HANDLE, &outImageIndex);
+        return VulkanUtils::AcquireNextImage(rhi.GetDevice(), mSwapchain, acquireSemaphore, outImageIndex);
     }
 
     VkResult VulkanSwapchain::Present(const VulkanRHI& rhi, VkSemaphore releaseSemaphore, Uint imageIndex)
@@ -66,7 +68,10 @@ namespace Surge
         else
             swapchainSize = surfaceProperties.currentExtent;
 
-        VkPresentModeKHR swapchainPresentMode = SelectPresentMode(gpu, surface);
+        const VkPresentModeKHR swapchainPresentMode = SelectPresentMode(gpu, surface);
+        if(swapchainPresentMode != mPresentMode) // The first swapchain, or the driver offers other modes now: not on every resize
+            LogConfiguration(gpu, surface, format, swapchainPresentMode);
+        mPresentMode = swapchainPresentMode;
 
         // Determine the number of VkImage's to use in the swapchain.
         // Ideally, we desire to own 1 image at a time, the rest of the images can
@@ -233,11 +238,22 @@ namespace Surge
         {
             if((f.format == VK_FORMAT_B8G8R8A8_UNORM) && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
             {
-                Log<Severity::Info>("Using swapchain format VK_FORMAT_B8G8R8A8_UNORM and color space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR");
                 return f;
             }
         }
         return formats[0]; // Fallback
+    }
+
+    static const char* PresentModeName(VkPresentModeKHR mode)
+    {
+        switch(mode)
+        {
+            case VK_PRESENT_MODE_IMMEDIATE_KHR:    return "IMMEDIATE";
+            case VK_PRESENT_MODE_MAILBOX_KHR:      return "MAILBOX";
+            case VK_PRESENT_MODE_FIFO_KHR:         return "FIFO";
+            case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "FIFO_RELAXED";
+            default:                               return "OTHER";
+        }
     }
 
     VkPresentModeKHR VulkanSwapchain::SelectPresentMode(VkPhysicalDevice gpu, VkSurfaceKHR surface)
@@ -249,17 +265,38 @@ namespace Surge
 
         // On mobile -> FIFO is preferred (vsync, battery friendly)
         // MAILBOX gives lower latency(ImGui feels smooth) but burns more power
-#if 1
+        VkPresentModeKHR selected = VK_PRESENT_MODE_FIFO_KHR; // FIFO must be supported by all implementations
 #ifdef SURGE_PLATFORM_WINDOWS
-        for(auto& m : modes)
+        const auto offers = [&modes](VkPresentModeKHR mode) { return std::find(modes.begin(), modes.end(), mode) != modes.end(); };
+        if(offers(VK_PRESENT_MODE_MAILBOX_KHR))
+            selected = VK_PRESENT_MODE_MAILBOX_KHR; // No vsync wait, no tearing
+        else if(offers(VK_PRESENT_MODE_FIFO_RELAXED_KHR))
+            selected = VK_PRESENT_MODE_FIFO_RELAXED_KHR; // No MAILBOX (AMD): vsync, but a late frame shows at once (may tear) instead of waiting a whole extra refresh
+#endif
+        return selected;
+    }
+
+    void VulkanSwapchain::LogConfiguration(VkPhysicalDevice gpu, VkSurfaceKHR surface, const VkSurfaceFormatKHR& format, VkPresentModeKHR presentMode)
+    {
+        Uint count = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &count, nullptr);
+        Vector<VkPresentModeKHR> modes(count);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &count, modes.data());
+
+        String available;
+        for(const VkPresentModeKHR mode : modes)
         {
-            if(m == VK_PRESENT_MODE_MAILBOX_KHR) //VK_PRESENT_MODE_MAILBOX_KHR to non Vsync
-                return m;
+            if(!available.empty())
+                available += ", ";
+            available += PresentModeName(mode);
         }
-#endif
-#endif
-        // FIFO must be supported by all implementations
-        return VK_PRESENT_MODE_FIFO_KHR;
+
+        const String formatName = format.format == VK_FORMAT_B8G8R8A8_UNORM ? String("B8G8R8A8_UNORM") : std::format("VkFormat {}", static_cast<int>(format.format));
+        const String colorSpace = format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ? String("SRGB_NONLINEAR") : std::format("color space {}", static_cast<int>(format.colorSpace));
+
+        // FIFO = vsync: a frame that misses a refresh waits for the next one (60 Hz: 16.7, 33.3, 50 ms...). FIFO_RELAXED shows a late one at once
+        const char* sync = presentMode == VK_PRESENT_MODE_FIFO_KHR ? "vsync" : (presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "vsync, late frames tear" : "no vsync");
+        Log<Severity::Info>("[VulkanSwapchain] {} {}, present mode {} ({}), available: {}", formatName, colorSpace, PresentModeName(presentMode), sync, available);
     }
 
 }

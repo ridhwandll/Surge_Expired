@@ -982,6 +982,12 @@ namespace Surge
         }
     }
 
+    String Renderer::GetInitSummary() const
+    {
+        return std::format("Vulkan, {}, {} profile{}", mRHI->GetStats().GPUName, mRenderProfile == RenderProfile::MOBILE ? "Mobile" : "Desktop",
+                           mImGuiEnabled ? ", ImGui" : "");
+    }
+
     void Renderer::Shutdown()
     {
         SURGE_PROFILE_FUNC("Renderer::Shutdown()");

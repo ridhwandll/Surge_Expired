@@ -20,6 +20,7 @@
 #include "Surge/ECS/SceneContext.hpp"
 #include "SurgeReflect/SurgeReflectRegistry.hpp"
 #include <chrono>
+#include <concepts>
 
 #ifdef SURGE_PLATFORM_WINDOWS
 #include "Surge/Platform/Windows/WindowsWindow.hpp"
@@ -32,21 +33,55 @@
 namespace Surge::Core
 {
     // Holds one subsystem: Shutdown() (when it has one) runs right before the delete. The pointer stays readable through both,
-    // what the subsystem frees while shutting down can still reach it (assets released by the AssetManager use their AssetManager)
+    // what the subsystem frees while shutting down can still reach it (assets released by the AssetManager use their AssetManager).
+    // Every subsystem's lifecycle is logged here, the same two lines for all of them (a subsystem logs no lines of its own for it):
+    //   [Name] Initialized in X ms (GetInitSummary(), when the subsystem has one)
+    //   [Name] Shut down in X ms
     template <typename T>
     class Subsystem
     {
+        using SteadyClock = std::chrono::steady_clock;
+        static constexpr bool HAS_INITIALIZE = requires { &T::Initialize; };
+        static constexpr bool HAS_SHUTDOWN = requires(T& subsystem) { subsystem.Shutdown(); };
+        static constexpr bool HAS_SUMMARY = requires(const T& subsystem) { { subsystem.GetInitSummary() } -> std::convertible_to<String>; };
+
     public:
-        Subsystem() = default;
+        explicit Subsystem(const char* name) : mName(name) {}
         ~Subsystem() { Destroy(); }
         SURGE_DISABLE_COPY_AND_MOVE(Subsystem);
 
+        // A subsystem without an Initialize() (the Window) is ready once constructed: its line is logged here
         template <typename U = T, typename... Args>
         T* Create(Args&&... args)
         {
             SG_ASSERT(!mInstance, "Subsystem created twice!");
+            const SteadyClock::time_point start = SteadyClock::now();
             mInstance = new U(std::forward<Args>(args)...);
+            mCreateMilliseconds = MillisecondsSince(start);
+            if constexpr (!HAS_INITIALIZE)
+                LogInitialized(mCreateMilliseconds);
             return mInstance;
+        }
+
+        template <typename... Args>
+        void Initialize(Args&&... args)
+        {
+            SG_ASSERT(mInstance, "Subsystem initialized before it was created!");
+            const SteadyClock::time_point start = SteadyClock::now();
+            mInstance->Initialize(std::forward<Args>(args)...);
+            LogInitialized(mCreateMilliseconds + MillisecondsSince(start));
+        }
+
+        // Ahead of the delete when the order needs it (the SceneManager goes before the client), otherwise from the destructor. Once
+        void Shutdown() requires HAS_SHUTDOWN
+        {
+            if (!mInstance || mShutDown)
+                return;
+
+            const SteadyClock::time_point start = SteadyClock::now();
+            mInstance->Shutdown();
+            mShutDown = true;
+            Log<Severity::Info>("[{}] Shut down in {:.1f} ms", mName, MillisecondsSince(start));
         }
 
         T* Get() const { return mInstance; }
@@ -58,14 +93,43 @@ namespace Surge::Core
             if (!mInstance)
                 return;
 
-            if constexpr (requires(T& subsystem) { subsystem.Shutdown(); })
-                mInstance->Shutdown();
-            delete mInstance;
+            if constexpr (HAS_SHUTDOWN)
+            {
+                Shutdown();
+                delete mInstance;
+            }
+            else
+            {
+                // Its destructor is its shutdown (the Window)
+                const SteadyClock::time_point start = SteadyClock::now();
+                delete mInstance;
+                Log<Severity::Info>("[{}] Shut down in {:.1f} ms", mName, MillisecondsSince(start));
+            }
             mInstance = nullptr;
         }
 
+        void LogInitialized(float milliseconds) const
+        {
+            String summary;
+            if constexpr (HAS_SUMMARY)
+                summary = mInstance->GetInitSummary();
+
+            if (summary.empty())
+                Log<Severity::Info>("[{}] Initialized in {:.1f} ms", mName, milliseconds);
+            else
+                Log<Severity::Info>("[{}] Initialized in {:.1f} ms ({})", mName, milliseconds, summary);
+        }
+
+        static float MillisecondsSince(SteadyClock::time_point start)
+        {
+            return std::chrono::duration<float, std::milli>(SteadyClock::now() - start).count();
+        }
+
     private:
+        const char* mName;
         T* mInstance = nullptr;
+        float mCreateMilliseconds = 0.0f;
+        bool mShutDown = false;
     };
 
     // Owns every engine subsystem. The members are declared in dependency order: Initialize() creates them top to bottom,
@@ -94,15 +158,15 @@ namespace Surge::Core
     private:
         Client* mClient; // Provided by the user, shut down and deleted before every subsystem
 
-        Subsystem<Window> mWindow;
-        Subsystem<Renderer> mRenderer;
-        Subsystem<Physics> mPhysics;
-        Subsystem<AudioEngine> mAudioEngine;
-        Subsystem<Network> mNetwork;           // The Lua bindings install its event handler and hold HTTP callbacks: ScriptEngine goes first
-        Subsystem<Diagnostics> mDiagnostics;   // Reads the RHI
-        Subsystem<ScriptEngine> mScriptEngine; // Closes the Lua state: everything holding Lua references must be gone by then
-        Subsystem<AssetManager> mAssetManager; // The scenes and scripts it frees hold Lua references and GPU resources
-        Subsystem<SceneManager> mSceneManager; // Shut down first (Core does it even before the client): its scenes hold assets, Lua references, bodies and sounds
+        Subsystem<Window> mWindow{ "Window" };
+        Subsystem<Renderer> mRenderer{ "Renderer" };
+        Subsystem<Physics> mPhysics{ "Physics" };
+        Subsystem<AudioEngine> mAudioEngine{ "AudioEngine" };
+        Subsystem<Network> mNetwork{ "Network" };                // The Lua bindings install its event handler and hold HTTP callbacks: ScriptEngine goes first
+        Subsystem<Diagnostics> mDiagnostics{ "Diagnostics" };    // Reads the RHI
+        Subsystem<ScriptEngine> mScriptEngine{ "ScriptEngine" }; // Closes the Lua state: everything holding Lua references must be gone by then
+        Subsystem<AssetManager> mAssetManager{ "AssetManager" }; // The scenes and scripts it frees hold Lua references and GPU resources
+        Subsystem<SceneManager> mSceneManager{ "SceneManager" }; // Shut down first (Core does it even before the client): its scenes hold assets, Lua references, bodies and sounds
 
         SceneContext mSceneContext; // Pointers into the subsystems above, handed to every Scene
     };
@@ -153,31 +217,31 @@ namespace Surge::Core
         mWindow->RegisterEventCallback(OnEvent);
 
         mRenderer.Create();
-        mRenderer->Initialize(mWindow.Get(), clientOptions);
+        mRenderer.Initialize(mWindow.Get(), clientOptions);
         SetFrameCap(sCoreData.FrameCap);
 
         mPhysics.Create();
-        mPhysics->Initialize();
+        mPhysics.Initialize();
 
         mAudioEngine.Create();
-        mAudioEngine->Initialize();
+        mAudioEngine.Initialize();
 
         mNetwork.Create();
-        mNetwork->Initialize();
+        mNetwork.Initialize();
 
         mDiagnostics.Create();
-        mDiagnostics->Initialize();
+        mDiagnostics.Initialize();
 
         mScriptEngine.Create();
-        mScriptEngine->Initialize();
+        mScriptEngine.Initialize();
 
         mAssetManager.Create();
         mSceneContext = { .Window_ = mWindow.Get(), .Clock_ = &sCoreData.SurgeClock, .Renderer_ = mRenderer.Get(), .Physics_ = mPhysics.Get(),
                           .AudioEngine_ = mAudioEngine.Get(), .ScriptEngine_ = mScriptEngine.Get(), .AssetManager_ = mAssetManager.Get() };
-        mAssetManager->Initialize("Engine/Assets", { .AssetManager_ = mAssetManager.Get(), .Renderer_ = mRenderer.Get(), .Scenes = mSceneContext });
+        mAssetManager.Initialize("Engine/Assets", AssetContext{ .AssetManager_ = mAssetManager.Get(), .Renderer_ = mRenderer.Get(), .Scenes = mSceneContext });
 
         mSceneManager.Create();
-        mSceneManager->Initialize(mSceneContext, mNetwork.Get());
+        mSceneManager.Initialize(mSceneContext, mNetwork.Get());
     }
 
     Engine::~Engine()
@@ -190,7 +254,7 @@ namespace Surge::Core
         mRenderer->GetRHI()->WaitIdle();
 
         // The game session ends while the client still exists: OnDisable/OnDestroy of the running scripts may read it (Storage uses the project's name)
-        mSceneManager->Shutdown();
+        mSceneManager.Shutdown();
 
         mClient->OnShutdown();
         delete mClient;
@@ -199,10 +263,15 @@ namespace Surge::Core
         // The subsystems follow, in reverse declaration order
     }
 
+    static float MillisecondsSince(std::chrono::steady_clock::time_point start)
+    {
+        return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
+
     void Initialize(Client* application)
     {
-        SCOPED_TIMER("Core::Initialize");
         SG_ASSERT(application, "Invalid Application!");
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
         sCoreData.SurgeClock.Start();
         Platform::Initialize();
@@ -217,6 +286,7 @@ namespace Surge::Core
         // Assigned before Initialize: a subsystem reaches the ones created before it through Core:: while initializing
         sCoreData.SurgeEngine = new Engine(application);
         sCoreData.SurgeEngine->Initialize();
+        Log<Severity::Info>("[Core] Initialized in {:.1f} ms", MillisecondsSince(start)); // The engine, before the client's own OnInitialize
 
         sCoreData.Running = true;
         application->OnInitialize();
@@ -299,7 +369,7 @@ namespace Surge::Core
 
     void Shutdown()
     {
-        SCOPED_TIMER("Core::Shutdown");
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
         delete sCoreData.SurgeEngine; // The client, then every subsystem in reverse dependency order (see Engine)
         sCoreData.SurgeEngine = nullptr;
@@ -307,6 +377,7 @@ namespace Surge::Core
         SurgeReflect::Registry::Shutdown();
 
         Platform::Shutdown();
+        Log<Severity::Info>("[Core] Shut down in {:.1f} ms", MillisecondsSince(start));
     }
 
     void AddFrameEndCallback(const std::function<void()>& func)

@@ -4,6 +4,7 @@
 
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/Client.hpp"
+#include "Surge/Core/Logger/LogFile.hpp"
 #include "Player.hpp"
 
 #define USE_WINMAIN 1
@@ -26,6 +27,17 @@ static Surge::String LoadExportString(UINT id)
     return result;
 }
 
+// <Player.exe folder>/Engine/Log, wide API: the install path may hold non-ASCII characters
+static Surge::Path GetLogDirectory()
+{
+    wchar_t exePath[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if(length == 0 || length == MAX_PATH)
+        return Surge::Path("Engine") / "Log";
+
+    return Surge::Path(exePath).parent_path() / "Engine" / "Log";
+}
+
 #if USE_WINMAIN
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 #else
@@ -38,7 +50,10 @@ int main()
     const float dpiScale = static_cast<float>(GetDpiForSystem()) / USER_DEFAULT_SCREEN_DPI; // Keeps the window's apparent size
 
     const Surge::String title = LoadExportString(1);
+    Surge::LogFile::Open(GetLogDirectory(), title + ".txt");
+
     Surge::WindowFlags flags = Surge::WindowFlags::DEFAULT | Surge::WindowFlags::DARK_TITLEBAR;
+
     if(LoadExportString(2) == "1")
         flags |= Surge::WindowFlags::FULLSCREEN;
 
@@ -54,6 +69,7 @@ int main()
     Surge::Core::Initialize(app);
     Surge::Core::Run();
     Surge::Core::Shutdown();
+    Surge::LogFile::Close();
 }
 
 #endif // SURGE_PLATFORM_WINDOWS

@@ -50,6 +50,7 @@ namespace Surge
     {
     public:
         void Initialize();
+        String GetInitSummary() const; // Core's "[Name] Initialized" log line
         void Shutdown();
 
         // Stops/restarts the audio device (app minimized)

@@ -35,6 +35,7 @@ namespace Surge
         SURGE_DISABLE_COPY_AND_MOVE(Network);
 
         void Initialize();
+        String GetInitSummary() const; // Core's "[Name] Initialized" log line
         void Shutdown();
         void Poll();
         void Flush();

@@ -67,24 +67,11 @@ namespace Surge
 
     void GameViewport::UpdateViewCamera(Scene& scene)
     {
-        // Same pick as the Player (Scene::GetPrimaryCameraEntity: a DontDestroyOnLoad camera only when the loaded scene has none), with this view's aspect unless the camera fixes its own
-        const Entity cameraEntity = scene.GetPrimaryCameraEntity();
-        mHasCamera = static_cast<bool>(cameraEntity);
-        if(!mHasCamera)
-            return;
-
-        const TransformComponent& transform = cameraEntity.GetComponent<TransformComponent>();
-        const CameraComponent& camera = cameraEntity.GetComponent<CameraComponent>();
-
-        RuntimeCamera runtimeCamera = camera.Camera;
-        if(!camera.FixedAspectRatio && mImageSize.x > 0.0f && mImageSize.y > 0.0f)
-            runtimeCamera.SetViewportSize(mImageSize.x, mImageSize.y);
-
-        const bool orthographic = runtimeCamera.GetProjectionType() == RuntimeCamera::ProjectionType::Orthographic;
-        const glm::vec2 nearFar = orthographic ? glm::vec2(runtimeCamera.GetOrthographicNearClip(), runtimeCamera.GetOrthographicFarClip())
-                                               : glm::vec2(runtimeCamera.GetPerspectiveNearClip(), runtimeCamera.GetPerspectiveFarClip());
-        // With the camera shake (Play only: shakes advance in running scenes)
-        Core::GetRenderer()->SetViewCamera(mView, glm::inverse(camera.GetViewTransform(transform.GetTransform())), runtimeCamera.GetProjectionMatrix(), nearFar);
+        // Same view as the Player (Scene::GetRenderCamera: primary camera + blend + shake), with this view's aspect unless the camera fixes its own
+        SceneRenderCamera camera;
+        mHasCamera = scene.GetRenderCamera(camera, &mImageSize);
+        if(mHasCamera)
+            Core::GetRenderer()->SetViewCamera(mView, camera.View, camera.Projection, camera.NearFar);
     }
 
     void GameViewport::ComputeImageRect(const ImVec2& available, ImVec2& outOffset, ImVec2& outSize)

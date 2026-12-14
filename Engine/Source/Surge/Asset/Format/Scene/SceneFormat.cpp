@@ -16,21 +16,23 @@ namespace Surge::SceneBinary
     {
         static constexpr size_t VALUE = sizeof...(Components);
     };
-    static_assert(ComponentCount<SERIALIZABLE_COMPONENTS>::VALUE <= 32, "SceneBinary stores one bit per serializable component in a Uint mask");
+    // One bit per serializable component, in the order of SERIALIZABLE_COMPONENTS
+    using ComponentMask = uint64_t;
+    static_assert(ComponentCount<SERIALIZABLE_COMPONENTS>::VALUE <= 64, "SceneBinary stores one bit per serializable component in a 64 bit mask");
 
     // Components stored in the editor section instead of the entities: never in a mask, so the Player never creates them
     template <typename T>
     inline constexpr bool IS_EDITOR_ONLY = std::is_same_v<T, PrefabLinkComponent>;
 
     template <typename... Components>
-    static consteval Uint ComputeEditorOnlyBits()
+    static consteval ComponentMask ComputeEditorOnlyBits()
     {
-        Uint bits = 0;
+        ComponentMask bits = 0;
         Uint bit = 0;
-        ((bits |= (IS_EDITOR_ONLY<Components> ? 1u : 0u) << bit++), ...);
+        ((bits |= ComponentMask(IS_EDITOR_ONLY<Components> ? 1 : 0) << bit++), ...);
         return bits;
     }
-    static constexpr Uint EDITOR_ONLY_BITS = ComputeEditorOnlyBits<SERIALIZABLE_COMPONENTS>(); // Their mask bits, always 0 in a file
+    static constexpr ComponentMask EDITOR_ONLY_BITS = ComputeEditorOnlyBits<SERIALIZABLE_COMPONENTS>(); // Their mask bits, always 0 in a file
 
     // Relationship links are entt handles, only resolvable once every entity of the file exists
     struct PendingLinks
@@ -415,11 +417,11 @@ namespace Surge::SceneBinary
     }
 
     template <typename... Components>
-    static Uint BuildMask(Entity& entity)
+    static ComponentMask BuildMask(Entity& entity)
     {
-        Uint mask = 0;
+        ComponentMask mask = 0;
         Uint bit = 0;
-        ((mask |= (entity.HasComponent<Components>() ? 1u : 0u) << bit++), ...);
+        ((mask |= ComponentMask(entity.HasComponent<Components>() ? 1 : 0) << bit++), ...);
         return mask & ~EDITOR_ONLY_BITS;
     }
 
@@ -430,7 +432,7 @@ namespace Surge::SceneBinary
     }
 
     template <typename... Components>
-    static void ReadComponents(Rapt0R::Reader& reader, Entity& entity, Uint mask, Vector<PendingLinks>& links)
+    static void ReadComponents(Rapt0R::Reader& reader, Entity& entity, ComponentMask mask, Vector<PendingLinks>& links)
     {
         Uint bit = 0;
         ((((mask >> bit++) & 1u) != 0 && !reader.HasError() ? ReadComponent<Components>(reader, entity, links) : void()), ...);
@@ -554,7 +556,7 @@ namespace Surge::SceneBinary
             Log<Severity::Error>("[SceneBinary] The scene was cooked with another component layout. Re-cook it in the Editor (or export the game again)");
             return false;
         }
-        if(!reader.EnsureElements(entityCount, sizeof(Uint)))
+        if(!reader.EnsureElements(entityCount, sizeof(ComponentMask)))
             return false;
 
         entt::registry& registry = outScene->GetRegistry();
@@ -568,7 +570,7 @@ namespace Surge::SceneBinary
 
         for(Uint i = 0; i < entityCount && !reader.HasError(); i++)
         {
-            Uint mask = 0;
+            ComponentMask mask = 0;
             reader.Read(mask);
             if((mask & EDITOR_ONLY_BITS) != 0)
             {

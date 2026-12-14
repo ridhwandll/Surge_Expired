@@ -13,6 +13,7 @@
 #include "Bindings/StorageBinding.hpp"
 #include "Bindings/ParticleBindings.hpp"
 #include "Bindings/AnimationBindings.hpp"
+#include "Bindings/CameraBindings.hpp"
 #include "Bindings/DiagnosticsBindings.hpp"
 #include "Bindings/NetworkBindings.hpp"
 #include "Bindings/PhysicsBindings.hpp"
@@ -273,6 +274,7 @@ Property = {
         ScriptBinding::BindParticles(sLua);
         ScriptBinding::BindAnimation(sLua);
         ScriptBinding::BindUIWidgets(sLua);
+        ScriptBinding::BindCamera(sLua); // After the CameraComponent and UICanvasComponent usertypes: adds to them
         ScriptBinding::BindScene(sLua);
         ScriptBinding::BindStorage(sLua);
         ScriptBinding::BindDiagnostics(sLua);
@@ -291,7 +293,11 @@ Property = {
         for(const auto& [key, value] : sLua->globals())
             sSession->BaselineGlobals.raw_set(key, true);
 
-        Log<Severity::Info>("ScriptEngine Initialized: {}", LUA_VERSION);
+    }
+
+    String ScriptEngine::GetInitSummary() const
+    {
+        return LUA_VERSION;
     }
 
     void ScriptEngine::Shutdown()

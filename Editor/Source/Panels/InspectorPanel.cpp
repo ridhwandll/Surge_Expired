@@ -113,6 +113,9 @@ namespace Surge
             else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return { GizmoIcon::PARTICLES, ToU32(Colors::Component::Particles) };
             else if constexpr(std::is_same_v<T, AnimatorComponent>)          return { GizmoIcon::PLAY, ToU32(Colors::Component::Animator) };
             else if constexpr(std::is_same_v<T, DontDestroyOnLoadComponent>) return { GizmoIcon::LINK, ToU32(Colors::Component::Entity) };
+            else if constexpr(std::is_same_v<T, CameraFollowComponent> || std::is_same_v<T, CameraPathComponent> || std::is_same_v<T, CameraDollyComponent> ||
+                              std::is_same_v<T, CameraZoneComponent>)
+                return { GizmoIcon::CAMERA, ToU32(Colors::Component::CameraTools) };
             else                                                             return { GizmoIcon::COLLIDER, ToU32(Colors::Component::Collider) }; // Colliders
         }
 
@@ -142,6 +145,10 @@ namespace Surge
             else if constexpr(std::is_same_v<T, AudioSourceComponent>)       return "AudioSourceC";
             else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return "ParticleSystemC";
             else if constexpr(std::is_same_v<T, AnimatorComponent>)          return "AnimatorC";
+            else if constexpr(std::is_same_v<T, CameraFollowComponent>)      return "CameraFollowC";
+            else if constexpr(std::is_same_v<T, CameraPathComponent>)        return "CameraPathC";
+            else if constexpr(std::is_same_v<T, CameraDollyComponent>)       return "CameraDollyC";
+            else if constexpr(std::is_same_v<T, CameraZoneComponent>)        return "CameraZoneC";
             else                                                             return nullptr; // AudioListener, DontDestroyOnLoad (entity:DontDestroyOnLoad())
         }
 
@@ -157,7 +164,8 @@ namespace Surge
             return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, LightProbeVolumeComponent, RendererSettingsComponent,
                                    RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
                                    ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ScriptComponent, TextComponent, UICanvasComponent,
-                                   AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent, DontDestroyOnLoadComponent>(e);
+                                   AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent, DontDestroyOnLoadComponent,
+                                   CameraFollowComponent, CameraPathComponent, CameraDollyComponent, CameraZoneComponent>(e);
         }
 
         // ------------------------------------------------------------------ Component clipboard
@@ -451,48 +459,118 @@ namespace Surge
             return changed;
         }
 
-        // Connected Entity row: the target's name (click selects it), drop a Hierarchy entity on it, X goes back to the world
-        bool DrawConnectedEntity(Entity owner, UUID& connected)
+        // Entity reference row: the target's name (click selects it), drop a Hierarchy entity on it, X clears it. Returns true when changed
+        bool DrawEntityReference(Entity owner, const char* label, UUID& reference, const char* emptyLabel, const char* tooltip, const char* clearTooltip,
+                                 bool allowSelf = false)
         {
             Scene* scene = owner.GetScene();
-            const Entity target = connected.Get() != 0 ? scene->FindEntityByUUID(connected) : Entity();
-            String label = "World (drop an entity)";
-            if(connected.Get() != 0)
-                label = target ? (target.HasComponent<NameComponent>() ? target.GetComponent<NameComponent>().Name : String("Entity")) : String("Missing entity");
+            const Entity target = reference.Get() != 0 ? scene->FindEntityByUUID(reference) : Entity();
+            String name = emptyLabel;
+            if(reference.Get() != 0)
+                name = target ? (target.HasComponent<NameComponent>() ? target.GetComponent<NameComponent>().Name : String("Entity")) : String("Missing entity");
 
+            ImGui::PushID(label);
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("Connected To");
+            ImGui::TextUnformatted(label);
             ImGui::TableNextColumn();
 
             bool changed = false;
-            const float clearWidth = connected.Get() != 0 ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x : 0.0f;
-            if(ImGui::Button(label.c_str(), ImVec2(ImGui::GetContentRegionAvail().x - clearWidth, 0.0f)) && target)
+            const float clearWidth = reference.Get() != 0 ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+            if(ImGui::Button(name.c_str(), ImVec2(ImGui::GetContentRegionAvail().x - clearWidth, 0.0f)) && target)
                 static_cast<Editor*>(Core::GetClient())->SelectEntity(target);
-            EditorUI::ItemTooltip("The other body (needs a Rigidbody). Without one the joint holds this body to the world");
+            EditorUI::ItemTooltip(tooltip);
             if(ImGui::BeginDragDropTarget())
             {
                 if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(IMGUI_ENTITY_PAYLOAD))
                 {
                     const Entity dropped(*static_cast<const entt::entity*>(payload->Data), scene);
-                    if(dropped && dropped != owner && dropped.HasComponent<IDComponent>())
+                    if(dropped && (allowSelf || dropped != owner) && dropped.HasComponent<IDComponent>())
                     {
-                        connected = dropped.GetComponent<IDComponent>().ID;
+                        reference = dropped.GetComponent<IDComponent>().ID;
                         changed = true;
                     }
                 }
                 ImGui::EndDragDropTarget();
             }
-            if(connected.Get() != 0)
+            if(reference.Get() != 0)
             {
                 ImGui::SameLine();
-                if(EditorUI::CrossButton("##Clear", ImGui::GetFrameHeight(), "Back to the world"))
+                if(EditorUI::CrossButton("##Clear", ImGui::GetFrameHeight(), clearTooltip))
                 {
-                    connected = UUID(0);
+                    reference = UUID(UUID::INVALID);
                     changed = true;
                 }
             }
+            ImGui::PopID();
             return changed;
+        }
+
+        // Connected Entity row of a joint: no target = the world
+        bool DrawConnectedEntity(Entity owner, UUID& connected)
+        {
+            return DrawEntityReference(owner, "Connected To", connected, "World (drop an entity)", "The other body (needs a Rigidbody). Without one the joint holds this body to the world",
+                                       "Back to the world");
+        }
+
+        // Physics layer bit mask (-1 = every layer): a combo of the project's named layers with a check per layer
+        bool LayerMaskCombo(const char* label, int& mask)
+        {
+            const PhysicsSettings& physicsSettings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
+            const Uint bits = static_cast<Uint>(mask) & ((1u << PhysicsSettings::MAX_LAYERS) - 1u);
+            const String preview = bits == (1u << PhysicsSettings::MAX_LAYERS) - 1u ? String("Everything") : bits == 0 ? String("Nothing") : std::format("Mixed (0x{:04X})", bits);
+
+            ImGui::PushID(label);
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1.0f);
+            bool changed = false;
+            if(ImGui::BeginCombo("##LayerMask", preview.c_str()))
+            {
+                if(ImGui::Selectable("Everything", false, ImGuiSelectableFlags_DontClosePopups))
+                {
+                    changed = mask != -1;
+                    mask = -1;
+                }
+                if(ImGui::Selectable("Nothing", false, ImGuiSelectableFlags_DontClosePopups))
+                {
+                    changed = mask != 0;
+                    mask = 0;
+                }
+                EditorUI::StyledSeparator();
+                for(int i = 0; i < PhysicsSettings::MAX_LAYERS; i++)
+                {
+                    if(physicsSettings.LayerNames[i].empty())
+                        continue;
+
+                    ImGui::PushID(i);
+                    bool on = (static_cast<Uint>(mask) & (1u << i)) != 0;
+                    if(ImGui::Checkbox(std::format("{} [{}]", physicsSettings.LayerNames[i], i).c_str(), &on))
+                    {
+                        mask = static_cast<int>(on ? (static_cast<Uint>(mask) | (1u << i)) : (static_cast<Uint>(mask) & ~(1u << i)));
+                        changed = true;
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::PopID();
+            return changed;
+        }
+
+        constexpr std::array CAMERA_EASINGS = { "LINEAR", "SINE IN OUT", "QUAD IN OUT", "CUBIC IN OUT", "CUBIC IN", "CUBIC OUT", "EXPO OUT" };
+        static_assert(CAMERA_EASINGS.size() == static_cast<size_t>(CameraEasing::COUNT));
+
+        // Easing stored as an int (saved scenes): out of range values show as the runtime reads them
+        bool EasingCombo(const char* label, int& easing)
+        {
+            int value = static_cast<int>(CameraMath::ToEasing(easing));
+            if(!EditorUI::TComboBox(label, value, CAMERA_EASINGS))
+                return false;
+            easing = value;
+            return true;
         }
 
         // One joint of the list. Returns true when REMOVE was clicked. Structure (type, bodies, anchors) applies when the joint is created (Play start),
@@ -750,6 +828,7 @@ namespace Surge
         const char* RequiresMesh(Entity e) { return e.HasComponent<MeshComponent>() ? nullptr : "Requires a Mesh component"; }
         const char* ExcludesCharacter(Entity e) { return e.HasComponent<CharacterControllerComponent>() ? "Has a Character Controller" : nullptr; }
         const char* ExcludesRigidbody(Entity e) { return e.HasComponent<RigidbodyComponent>() ? "Has a Rigidbody" : nullptr; }
+        const char* RequiresCamera(Entity e) { return e.HasComponent<CameraComponent>() ? nullptr : "Requires a Camera component"; }
 
         const AddableComponent sAddableComponents[] = {
             { "Camera", "RENDERING", StyleOf<CameraComponent>(), &HasComponentOf<CameraComponent>, &AddDefault<CameraComponent>, nullptr },
@@ -781,6 +860,11 @@ namespace Surge
 
             { "Audio Source", "AUDIO", StyleOf<AudioSourceComponent>(), &HasComponentOf<AudioSourceComponent>, &AddDefault<AudioSourceComponent>, nullptr },
             { "Audio Listener", "AUDIO", StyleOf<AudioListenerComponent>(), &HasComponentOf<AudioListenerComponent>, &AddDefault<AudioListenerComponent>, nullptr },
+
+            { "Camera Follow", "CAMERA", StyleOf<CameraFollowComponent>(), &HasComponentOf<CameraFollowComponent>, &AddDefault<CameraFollowComponent>, &RequiresCamera },
+            { "Camera Path", "CAMERA", StyleOf<CameraPathComponent>(), &HasComponentOf<CameraPathComponent>, &AddDefault<CameraPathComponent>, nullptr },
+            { "Camera Dolly", "CAMERA", StyleOf<CameraDollyComponent>(), &HasComponentOf<CameraDollyComponent>, &AddDefault<CameraDollyComponent>, &RequiresCamera },
+            { "Camera Zone", "CAMERA", StyleOf<CameraZoneComponent>(), &HasComponentOf<CameraZoneComponent>, &AddDefault<CameraZoneComponent>, nullptr },
 
             { "Dont Destroy On Load", "SCENE", StyleOf<DontDestroyOnLoadComponent>(), &HasComponentOf<DontDestroyOnLoadComponent>, &AddDefault<DontDestroyOnLoadComponent>, nullptr },
         };
@@ -2186,6 +2270,141 @@ namespace Surge
                 if(active > 1)
                     EditorUI::THint("More than one active Audio Listener in this scene: only the first one is used", Colors::Warning, 14.0f, "Warning");
                 EditorUI::THint("Hears the scene's 3D sounds from this entity (position + facing). Without one, the primary camera listens", Colors::TextMuted, 14.0f, "Hint");
+            });
+        }
+
+        if(entity.HasComponent<CameraFollowComponent>())
+        {
+            CameraFollowComponent& component = entity.GetComponent<CameraFollowComponent>();
+            DrawComponent<CameraFollowComponent>(entity, "Camera Follow", [&component, &entity]() {
+                DrawEntityReference(entity, "Target", component.Target, "None (drop an entity)", "The followed entity (the player)", "No target");
+                EditorUI::TDragFloat("Distance", &component.Distance, 0.05f, 0.0f, 1000.0f);
+                EditorUI::TDragFloat("Yaw", &component.Yaw, 0.5f, -360.0f, 360.0f, "%.1f deg");
+                EditorUI::ItemTooltip(component.FollowTargetYaw ? "Added to the target's heading: 0 = behind it" : "Degrees around world up, scripts feed input with CameraFollowC:Orbit");
+                EditorUI::TDragFloat("Pitch", &component.Pitch, 0.5f, -89.0f, 89.0f, "%.1f deg");
+                EditorUI::TDragFloat("Min Pitch", &component.MinPitch, 0.5f, -89.0f, 89.0f, "%.1f deg");
+                EditorUI::TDragFloat("Max Pitch", &component.MaxPitch, 0.5f, -89.0f, 89.0f, "%.1f deg");
+
+                EditorUI::TSeparator("Framing");
+                EditorUI::TProperty<glm::vec3>("Pivot Offset", &component.PivotOffset);
+                EditorUI::ItemTooltip("From the target's origin to the orbited point (world space, roughly the head)");
+                EditorUI::TProperty<glm::vec3>("Framing Offset", &component.FramingOffset);
+                EditorUI::ItemTooltip("Camera space shift of the orbit, the view stays parallel: x 0.6 = over the right shoulder");
+                EditorUI::TProperty<bool>("Follow Target Yaw", &component.FollowTargetYaw);
+                EditorUI::TDragFloat("Position Smooth Time", &component.PositionSmoothTime, 0.005f, 0.0f, 5.0f, "%.3f s");
+                EditorUI::TDragFloat("Rotation Smooth Time", &component.RotationSmoothTime, 0.005f, 0.0f, 5.0f, "%.3f s");
+
+                EditorUI::TSeparator("Collision");
+                EditorUI::TProperty<bool>("Avoid Obstacles", &component.AvoidObstacles);
+                ImGui::BeginDisabled(!component.AvoidObstacles);
+                EditorUI::TDragFloat("Radius", &component.CollisionRadius, 0.005f, 0.01f, 5.0f);
+                EditorUI::TDragFloat("Min Distance", &component.MinDistance, 0.01f, 0.0f, 100.0f);
+                LayerMaskCombo("Hits Layers", component.CollisionLayers);
+                ImGui::EndDisabled();
+                EditorUI::THint("Moves this camera while the game runs. Give the target's collider a layer the cast skips, or the target is ignored by its body", Colors::TextMuted, 14.0f, "Hint");
+            });
+        }
+
+        if(entity.HasComponent<CameraPathComponent>())
+        {
+            CameraPathComponent& component = entity.GetComponent<CameraPathComponent>();
+            DrawComponent<CameraPathComponent>(entity, "Camera Path", [&component, &entity]() {
+                EditorUI::TProperty<bool>("Closed", &component.Closed);
+                EditorUI::TProperty<bool>("Show Path", &component.ShowPath);
+                EditorUI::ItemTooltip("Draw the curve in the Scene view when not selected too");
+
+                Uint points = 0;
+                for(Uint child = entity.GetComponent<RelationshipComponent>().FirstChild; child != RELATIONSHIP_NULL;
+                    child = entity.GetScene()->GetRegistry().get<RelationshipComponent>(static_cast<entt::entity>(child)).NextSibling)
+                    points++;
+                if(points < 2)
+                    EditorUI::THint("A path needs 2 or more child entities: they are its points, in hierarchy order", Colors::Warning, 14.0f, "Warning");
+                else
+                    EditorUI::THint(std::format("{} points (the children, in hierarchy order). Move them with the gizmos, their rotations are the shot directions", points).c_str(),
+                                    Colors::TextMuted, 14.0f, "Hint");
+
+                ImGui::TableNextColumn();
+                ImGui::TableNextColumn();
+                ImGui::BeginDisabled(static_cast<Editor*>(Core::GetClient())->IsPlaying());
+                const bool addPoint = EditorUI::Button("ADD POINT");
+                ImGui::EndDisabled();
+                if(addPoint)
+                {
+                    // After the last point, a step further along the last segment
+                    Scene* scene = entity.GetScene();
+                    glm::vec3 position = glm::vec3(0.0f);
+                    const Uint first = entity.GetComponent<RelationshipComponent>().FirstChild;
+                    Uint last = first;
+                    Uint previous = RELATIONSHIP_NULL;
+                    while(last != RELATIONSHIP_NULL)
+                    {
+                        const Uint next = scene->GetRegistry().get<RelationshipComponent>(static_cast<entt::entity>(last)).NextSibling;
+                        if(next == RELATIONSHIP_NULL)
+                            break;
+                        previous = last;
+                        last = next;
+                    }
+                    if(last != RELATIONSHIP_NULL)
+                    {
+                        const glm::vec3 end = scene->GetRegistry().get<TransformComponent>(static_cast<entt::entity>(last)).Position;
+                        const glm::vec3 before = previous != RELATIONSHIP_NULL ? scene->GetRegistry().get<TransformComponent>(static_cast<entt::entity>(previous)).Position : end - glm::vec3(4.0f, 0.0f, 0.0f);
+                        position = end + (end - before);
+                    }
+                    Entity point;
+                    scene->CreateEntity(point, std::format("Point {}", points));
+                    scene->SetParent(point, entity);
+                    TransformComponent& transform = point.GetComponent<TransformComponent>();
+                    transform.Position = position; // Local to the path, like its siblings
+                    transform.MarkDirty();
+                    static_cast<Editor*>(Core::GetClient())->OnEntityCreated(point); // Undoable "Create", selected to be moved right away
+                }
+            });
+        }
+
+        if(entity.HasComponent<CameraDollyComponent>())
+        {
+            CameraDollyComponent& component = entity.GetComponent<CameraDollyComponent>();
+            DrawComponent<CameraDollyComponent>(entity, "Camera Dolly", [&component, &entity]() {
+                constexpr std::array LOOK_MODES = { "PATH ROTATIONS", "AT TARGET", "ALONG PATH" };
+                static_assert(LOOK_MODES.size() == static_cast<size_t>(CameraLookMode::COUNT));
+
+                DrawEntityReference(entity, "Path", component.Path, "None (drop a Camera Path)", "The entity with the Camera Path component", "No path");
+                const Entity path = component.Path.Get() != 0 ? entity.GetScene()->FindEntityByUUID(component.Path) : Entity();
+                if(component.Path.Get() != 0 && (!path || !path.HasComponent<CameraPathComponent>()))
+                    EditorUI::THint("This entity has no Camera Path component", Colors::Warning, 14.0f, "Warning");
+                EditorUI::TDragFloat("Duration", &component.Duration, 0.05f, 0.01f, 3600.0f, "%.2f s");
+                EasingCombo("Easing", component.Easing);
+                EditorUI::TProperty<bool>("Play On Start", &component.PlayOnStart);
+                EditorUI::TProperty<bool>("Loop", &component.Loop);
+
+                EditorUI::TSeparator("Aim");
+                int lookMode = component.LookMode >= 0 && component.LookMode < static_cast<int>(CameraLookMode::COUNT) ? component.LookMode : 0;
+                if(EditorUI::TComboBox("Look Mode", lookMode, LOOK_MODES))
+                    component.LookMode = lookMode;
+                if(lookMode == static_cast<int>(CameraLookMode::TARGET))
+                {
+                    DrawEntityReference(entity, "Look At", component.LookAt, "None (drop an entity)", "What the camera keeps in frame", "No target");
+                    EditorUI::TProperty<glm::vec3>("Look At Offset", &component.LookAtOffset);
+                }
+                EditorUI::THint("Plays with CameraDollyC:Play() or Play On Start. Overrides a Camera Follow on this camera while it plays", Colors::TextMuted, 14.0f, "Hint");
+            });
+        }
+
+        if(entity.HasComponent<CameraZoneComponent>())
+        {
+            CameraZoneComponent& component = entity.GetComponent<CameraZoneComponent>();
+            DrawComponent<CameraZoneComponent>(entity, "Camera Zone", [&component, &entity]() {
+                DrawEntityReference(entity, "Camera", component.Camera, "None (drop a camera)", "The camera shown while the activator is inside", "No camera", true);
+                const Entity camera = component.Camera.Get() != 0 ? entity.GetScene()->FindEntityByUUID(component.Camera) : Entity();
+                if(component.Camera.Get() != 0 && (!camera || !camera.HasComponent<CameraComponent>()))
+                    EditorUI::THint("This entity has no Camera component", Colors::Warning, 14.0f, "Warning");
+                EditorUI::TProperty<glm::vec3>("Size", &component.Size);
+                EditorUI::TDragFloat("Blend Time", &component.BlendTime, 0.01f, 0.0f, 30.0f, "%.2f s");
+                EasingCombo("Easing", component.Easing);
+                EditorUI::TDragInt("Priority", &component.Priority, 0.1f);
+                EditorUI::ItemTooltip("Overlapping zones: the highest wins");
+                DrawEntityReference(entity, "Activator", component.Activator, "Player (first Character Controller)", "Who switches the camera by walking in", "Back to the player");
+                EditorUI::THint("Leaving every zone goes back to the camera from before the first one", Colors::TextMuted, 14.0f, "Hint");
             });
         }
 

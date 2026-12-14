@@ -30,6 +30,7 @@ namespace Surge
     {
     public:
         void Initialize();
+        String GetInitSummary() const; // Core's "[Name] Initialized" log line
         void Shutdown();
 
         // Compile

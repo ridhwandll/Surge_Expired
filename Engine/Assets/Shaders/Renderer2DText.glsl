@@ -29,12 +29,14 @@ void main()
 
 //SURGE:[Shader: Fragment]
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) flat in uint inColor;
 layout(location = 1) in vec2 inUV;
 layout(location = 2) flat in uint inTextureIndex;
 
 layout(set = 1, binding = 0) uniform sampler2D uTextures[16];
+#include "Include/TextureSlots.glsli"
 
 layout(location = 0) out vec4 o_Color;
 
@@ -51,10 +53,10 @@ float Median(float r, float g, float b)
 
 vec2 Sqr(vec2 x) { return x * x; }
 
-float ScreenPxRange()
+float ScreenPxRange(vec2 uvDx, vec2 uvDy)
 {
-    vec2 unitRange = vec2(u_Params.PxRange) / vec2(textureSize(uTextures[inTextureIndex], 0));
-    vec2 screenTexSize = inversesqrt(Sqr(dFdx(inUV)) + Sqr(dFdy(inUV)));
+    vec2 unitRange = vec2(u_Params.PxRange) / vec2(TextureSlotSize(inTextureIndex));
+    vec2 screenTexSize = inversesqrt(Sqr(uvDx) + Sqr(uvDy));
     return max(0.5 * dot(unitRange, screenTexSize), 1.0);
 }
 
@@ -63,10 +65,12 @@ void main()
     vec4 fillColor = unpackUnorm4x8(inColor);
     fillColor.rgb = pow(fillColor.rgb, vec3(2.2));
     
-    vec3 msd = texture(uTextures[inTextureIndex], inUV).rgb;
+    vec2 uvDx = dFdx(inUV);
+    vec2 uvDy = dFdy(inUV);
+    vec3 msd = SampleTextureSlot(inTextureIndex, inUV, uvDx, uvDy).rgb;
     float sd = Median(msd.r, msd.g, msd.b);
     
-    float screenPxDistance = ScreenPxRange() * (sd - 0.5);
+    float screenPxDistance = ScreenPxRange(uvDx, uvDy) * (sd - 0.5);
     float opacity = clamp(screenPxDistance + 0.5, 0.0, 1.0);
 
     if (opacity < 0.01)

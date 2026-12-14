@@ -6,6 +6,7 @@
 #include "Surge/Core/Vector.hpp"
 #include "Surge/Graphics/Camera/EditorCamera.hpp"
 #include "Surge/Graphics/Camera/RuntimeCamera.hpp"
+#include "Surge/Graphics/Camera/CameraTypes.hpp"
 #include "Surge/Asset/Asset.hpp"
 #include "Surge/ECS/SceneContext.hpp"
 
@@ -26,6 +27,18 @@ namespace Surge
     struct JointEntry;
     struct ColliderShapeDesc;
     struct Frustum;
+    struct DialogueFramingDesc;
+    class CameraSpline;
+
+    // The view a frame renders (Scene::GetRenderCamera): the primary camera with its blend and shake
+    struct SceneRenderCamera
+    {
+        entt::entity CameraEntity = entt::null;
+        glm::mat4 View { 1.0f };
+        glm::mat4 Projection { 1.0f };
+        glm::vec2 NearFar { 0.1f, 1000.0f };
+        CameraPose Pose; // Blend applied, without the shake: what a new blend starts from
+    };
 
     class Scene final : public Asset
     {
@@ -70,8 +83,23 @@ namespace Surge
         Entity GetEntityByName(const String& name);
         // Gives an entity another UUID, references to the old one are not updated (Editor: building a prefab template)
         void SetEntityID(Entity entity, UUID id);
-        Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity(); // Camera - CameraTransform(view = glm::inverse(CameraTransform)), without the camera shake
-        Entity GetPrimaryCameraEntity();                       // The camera the game renders from: the first active Primary one, null when there is none
+
+        // ---- Cameras (SceneCamera.cpp) --------------------------------------------------------------------------------------------------
+        // The camera the game renders from: the first active Primary one (the loaded scene's before a carried one), null when there is none
+        Entity GetPrimaryCameraEntity();
+        // The primary camera and its steady world matrix, without blend or shake (audio listener)
+        Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity();
+        // The view the frame renders: the primary camera's pose with its blend and shake. viewportSize replaces the camera's aspect unless it
+        // has FixedAspectRatio (the Editor's Game view, screen conversions). False without a camera
+        bool GetRenderCamera(SceneRenderCamera& out, const glm::vec2* viewportSize = nullptr);
+        // Makes 'camera' the only primary camera (Active too). blendSeconds > 0 eases from 'from' (null: the pose on screen now) into it,
+        // 0 cuts and resets TAA's history
+        void SetPrimaryCamera(Entity camera, float blendSeconds = 0.0f, CameraEasing easing = CameraEasing::SINE_IN_OUT, const CameraPose* from = nullptr);
+        // Places 'camera' for a dialogue shot of 'speaker' talking to 'listener' and makes it primary (blendSeconds as SetPrimaryCamera).
+        // fieldOfView > 0 sets the lens. The side of the line comes from the pair in UUID order: reverse shots keep the 180 degree rule
+        bool FrameDialogue(Entity camera, Entity speaker, Entity listener, const DialogueFramingDesc& desc, float fieldOfView, float blendSeconds, CameraEasing easing);
+        // The curve through a CameraPathComponent's children (world poses, hierarchy order). False when it has fewer than 2 points
+        bool BuildCameraPath(entt::entity pathEntity, CameraSpline& out) const;
 
         // ---- DontDestroyOnLoad (Scene.Load keeps these trees, SceneManager) ----------------------------------------------------------
         bool HasPersistentEntities();                 // Any DontDestroyOnLoadComponent at all: false skips every check below
@@ -160,8 +188,14 @@ namespace Surge
         void UpdateParticles(float deltaTime, const Frustum* frustum, bool submit);
         // Advances + evaluates every AnimatorComponent, the mesh loop submits their poses. frustum = null: no culling
         void UpdateAnimation(float deltaTime, const Frustum* frustum);
-        // Advances every shaking CameraComponent (running scenes, after the scripts, so a Shake called this frame shows this frame)
-        void UpdateCameraShake(float deltaTime);
+
+        // ---- SceneCamera.cpp -------------------------------------------------------------------------------------------------------------
+        // Zones, follow rigs, dollies, then blends and shakes (running scenes, after the scripts: targets moved, a Shake/Blend called this
+        // frame shows this frame; before the audio: the listener hears from the moved camera)
+        void UpdateCameras(float deltaTime);
+        void UpdateCameraZones();
+        void UpdateFollowRigs(float deltaTime);
+        void UpdateDollies(float deltaTime);
 
         // ---- SceneAudio.cpp -----------------------------------------------------------------------------------------------------
         void UpdateAudio();  // Listener + every AudioSourceComponent's sound (after the scripts)

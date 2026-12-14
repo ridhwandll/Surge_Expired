@@ -147,6 +147,7 @@ namespace Surge
         static constexpr float WINDOW = 0.5f; // Seconds the timings are averaged over
 
         void Initialize(); // Core::Initialize, after the Renderer
+        String GetInitSummary() const; // Core's "[Name] Initialized" log line
         void Shutdown();
         void EndFrame(float frameMilliseconds); // Core::Run, at the end of a frame: milliseconds since it began, before the cap
 

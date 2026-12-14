@@ -97,6 +97,7 @@ namespace Surge
     {
     public:
         void Initialize();
+        String GetInitSummary() const; // Core's "[Name] Initialized" log line
         // Runs the fixed steps the frame owes. A frame catches up at most MAX_CATCH_UP_SECONDS of real time (Physics.cpp), the rest is dropped
         void Update(float realDeltaTime, float timeScale);
         void Shutdown();

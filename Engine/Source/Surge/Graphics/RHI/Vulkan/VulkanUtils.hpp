@@ -37,4 +37,11 @@ namespace Surge::VulkanUtils
     VkSamplerAddressMode ToVkWrap(WrapMode m);
 
     VkDescriptorType ToVkDescriptorType(DescriptorType type);
+
+    // vkWaitForFences without an endless block: waits in 2 s slices and logs every slice the GPU is still busy ("what" names the work),
+    // so a GPU that never finishes (driver bug, hung shader) shows in the log instead of a silent "Not responding". Logs a failure (device lost) too
+    VkResult WaitForFence(VkDevice device, VkFence fence, const char* what);
+
+    // vkAcquireNextImageKHR the same way: a presentation engine that never hands out an image is logged
+    VkResult AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, VkSemaphore semaphore, Uint& outImageIndex);
 }

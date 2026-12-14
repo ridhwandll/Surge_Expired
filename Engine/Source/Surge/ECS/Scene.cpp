@@ -155,19 +155,18 @@ namespace Surge
             mStepFrames--;
         }
 
-        // Order matters here: audio last, so what scripts changed this frame (positions, Play) is heard this frame
+        // Scaled game time while running
+        const float deltaTime = mContext.Clock_->GetSeconds();
+        const float scaledDeltaTime = mIsRunning ? deltaTime * mContext.Clock_->GetTimeScale() : deltaTime;
+
+        // Order matters here: cameras after the scripts (their targets moved), audio last, so what scripts changed this frame (positions, Play)
+        // is heard this frame from where the camera is now
         UpdatePhysics();
         UpdateScripts();
         PushPhysicsChanges();
+        if(mIsRunning)
+            UpdateCameras(scaledDeltaTime);
         UpdateAudio();
-
-        // Scaled game time while running
-        const float deltaTime = mContext.Clock_->GetSeconds();
-        if(!mIsRunning)
-            return deltaTime;
-
-        const float scaledDeltaTime = deltaTime * mContext.Clock_->GetTimeScale();
-        UpdateCameraShake(scaledDeltaTime);
         return scaledDeltaTime;
     }
 
@@ -178,14 +177,9 @@ namespace Surge
         const float scaledDeltaTime = UpdateSimulation();
         UpdateTransforms();
 
-        const Entity cameraEntity = GetPrimaryCameraEntity();
-        if(cameraEntity)
-        {
-            const auto& [transform, camera] = mRegistry.get<TransformComponent, CameraComponent>(cameraEntity.Raw());
-            const RuntimeCamera& runtimeCamera = camera.Camera;
-            UpdateRendering(glm::inverse(camera.GetViewTransform(transform.GetTransform())), runtimeCamera.GetProjectionMatrix(),
-                            { runtimeCamera.GetPerspectiveNearClip(), runtimeCamera.GetPerspectiveFarClip() }, scaledDeltaTime, true);
-        }
+        SceneRenderCamera camera;
+        if(GetRenderCamera(camera))
+            UpdateRendering(camera.View, camera.Projection, camera.NearFar, scaledDeltaTime, true);
         else
         {
             UpdateParticles(scaledDeltaTime, nullptr, false); // Nothing is drawn, one-shot effects still finish (AutoDestroy)
@@ -391,26 +385,6 @@ namespace Surge
         }
 
         return Entity { entt::null, nullptr };
-    }
-
-    Entity Scene::GetPrimaryCameraEntity()
-    {
-        auto view = mRegistry.view<TransformComponent, CameraComponent>();
-        const entt::entity entity = FindSceneWide(view, [&view](entt::entity e) {
-            const CameraComponent& camera = view.get<CameraComponent>(e);
-            return camera.Primary && camera.Active;
-        });
-        return entity != entt::null ? Entity(entity, this) : Entity {};
-    }
-
-    Pair<RuntimeCamera*, glm::mat4> Scene::GetMainCameraEntity()
-    {
-        const Entity entity = GetPrimaryCameraEntity();
-        if(!entity)
-            return { nullptr, glm::mat4(1.0f) };
-
-        const auto& [transform, camera] = mRegistry.get<TransformComponent, CameraComponent>(entity.Raw());
-        return { &camera.Camera, transform.GetTransform() };
     }
 
     bool Scene::HasPersistentEntities()
