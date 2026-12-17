@@ -829,9 +829,19 @@ namespace Surge
                 material->SetTexture("RoughnessMetallicMap", whiteTexture);
                 material->SetTexture("EmissionMap", whiteTexture);
 
+                material->SetDoubleSided(mat.double_sided);
+                if(mat.alpha_mode == cgltf_alpha_mode_mask)
+                {
+                    material->SetSurface(SurfaceType::CUTOUT);
+                    material->Set<float>("AlphaCutoff", mat.alpha_cutoff);
+                }
+                else if(mat.alpha_mode == cgltf_alpha_mode_blend)
+                    material->SetSurface(SurfaceType::TRANSLUCENT);
+
                 if(mat.has_pbr_metallic_roughness)
                 {
                     auto& pbr = mat.pbr_metallic_roughness;
+                    material->Set<float>("Opacity", pbr.base_color_factor[3]);
                     material->Set<glm::vec3>("Albedo", glm::vec3(pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]));
                     material->Set<float>("Roughness", pbr.roughness_factor);
                     material->Set<float>("Metallic", pbr.metallic_factor);
@@ -929,8 +939,9 @@ namespace Surge
 
     // (Rid) Occlusion proxy for OcclusionBuffer: every static submesh in model space, welded by position (UV/normal seams would stop the
     // simplifier at every seam), then simplified within 1% of the model's size with its open borders locked, so the proxy stays on the
-    // surface instead of shrinking or bulging past it. Dense results (foliage, clutter) make poor occluders and cost raster time: dropped
-    static void BuildOccluder(MeshSpecification& spec)
+    // surface instead of shrinking or bulging past it. Dense results (foliage, clutter) make poor occluders and cost raster time: dropped.
+    // Only solid submeshes hide what is behind them, materials holds what every slot is drawn with (overrides included)
+    static void BuildOccluder(MeshSpecification& spec, const Vector<Ref<Material>>& materials)
     {
         constexpr size_t MAX_OCCLUDER_TRIANGLES = 1024;
         constexpr float MAX_ERROR = 0.01f;
@@ -941,8 +952,14 @@ namespace Surge
         Vector<uint32_t> indices;
         positions.reserve(spec.Vertices.size());
         indices.reserve(spec.Indices.size() * 3);
+        Vector<Uint> slots;
         for(const Submesh& sm : spec.Submeshes)
         {
+            if(sm.MaterialIndex >= materials.size() || materials[sm.MaterialIndex]->GetSurface() != SurfaceType::SOLID)
+                continue;
+            if(std::find(slots.begin(), slots.end(), sm.MaterialIndex) == slots.end())
+                slots.push_back(sm.MaterialIndex);
+
             const uint32_t base = static_cast<uint32_t>(positions.size());
             for(Uint v = 0; v < sm.VertexCount; v++)
                 positions.push_back(glm::vec3(sm.Transform * glm::vec4(spec.Vertices[sm.BaseVertex + v].Position, 1.0f)));
@@ -979,6 +996,7 @@ namespace Surge
         spec.OccluderPositions.resize(usedCount);
         meshopt_remapVertexBuffer(spec.OccluderPositions.data(), positions.data(), positions.size(), sizeof(glm::vec3), compact.data());
         spec.OccluderIndices = std::move(simplified);
+        spec.OccluderMaterials = std::move(slots);
     }
 
     bool MeshCooker::Cook(const CookContext& context) const
@@ -1002,17 +1020,23 @@ namespace Surge
         ExtractMaterials(sourceAbsPath, data, spec);
         FreeGLTF(data);
         OptimizeMesh(spec);
-        BuildOccluder(spec);
 
         // Material overrides are the model's import settings (Inspector), baked into the cooked mesh
         Vector<AssetID> overrides(spec.Materials.size(), AssetID(AssetID::INVALID));
+        Vector<Ref<Material>> materials = spec.Materials;
         for(const auto& [slot, materialID] : context.Settings.MaterialOverrides)
         {
             if(slot < overrides.size())
+            {
                 overrides[slot] = materialID;
+                if(Ref<Material> material = Core::GetAssetManager()->Load<Material>(materialID))
+                    materials[slot] = std::move(material);
+            }
             else
                 Log<Severity::Warn>("[MeshCooker] '{}' has an override for material slot {}, the model only has {}", sourceAbsPath, slot, overrides.size());
         }
+
+        BuildOccluder(spec, materials);
 
         Rapt0R::Writer payload(spec.Vertices.size() * (sizeof(Vertex) + sizeof(VertexSkin)) + spec.Indices.size() * sizeof(Index) + 4096);
         MeshBinary::Write(payload, spec, overrides);

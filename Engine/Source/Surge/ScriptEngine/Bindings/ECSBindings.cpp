@@ -244,7 +244,13 @@ namespace Surge::ScriptBinding
 
         lua.new_enum("AntiAliasingMode",
                      "OFF", AntiAliasingMode::OFF,
-                     "TAA", AntiAliasingMode::TAA
+                     "SMAA", AntiAliasingMode::SMAA
+        );
+
+        lua.new_enum("SurfaceType",
+                     "SOLID", SurfaceType::SOLID,
+                     "CUTOUT", SurfaceType::CUTOUT,
+                     "TRANSLUCENT", SurfaceType::TRANSLUCENT
         );
 
         lua.new_enum("Tonemapper",
@@ -328,8 +334,6 @@ namespace Surge::ScriptBinding
                                               [](CameraComponent& c) { return c.Camera.GetPerspectiveVerticalFOV(); },
                                               [](CameraComponent& c, float degrees) { c.Camera.SetPerspectiveVerticalFOV(glm::clamp(degrees, 1.0f, 170.0f)); }
                                           ),
-                                          // (Rid) A camera cut: TAA forgets its history, else the old view smears into the new one for a few frames
-                                          "Cut", [](CameraComponent&) { if(Renderer* renderer = Core::GetRenderer()) renderer->ResetTemporalHistory(); },
                                           // Render-only shake on top of the transform (CameraShake), advanced with scaled time in running scenes
                                           "Shake", &ShakeCamera,
                                           "StopShake", [](CameraComponent& c, sol::optional<float> fadeOut) { c.Shake.Stop(fadeOut.value_or(0.0f)); },
@@ -339,6 +343,8 @@ namespace Surge::ScriptBinding
         // Material Asset
         auto materialType = lua.new_usertype<Material>("Material", sol::no_constructor,
                                                        "MarkDirty", &Material::MarkDirty,
+                                                       "Surface", sol::property(&Material::GetSurface, &Material::SetSurface),
+                                                       "DoubleSided", sol::property(&Material::IsDoubleSided, &Material::SetDoubleSided),
 
                                                        // TODO: Texture Binding
                                                        "SetFloat", [](Material& m, const String& name, float val) { m.Set<float>(name, val); },
@@ -452,10 +458,34 @@ namespace Surge::ScriptBinding
                                                "Active", BIND_PROP(EnvironmentComponent, Active),
                                                "Elevation", BIND_PROP(EnvironmentComponent, Elevation),
                                                "Azimuth", BIND_PROP(EnvironmentComponent, Azimuth),
-                                               "Turbidity", BIND_PROP(EnvironmentComponent, Turbidity),
+                                               "Haze", BIND_PROP(EnvironmentComponent, Haze),
                                                "Exposure", BIND_PROP(EnvironmentComponent, Exposure),
                                                "SunIntensity", BIND_PROP(EnvironmentComponent, SunIntensity),
                                                "EnableSunDisk", BIND_PROP(EnvironmentComponent, EnableSunDisk),
+                                               "SunSize", BIND_PROP(EnvironmentComponent, SunSize),
+                                               "SunGlow", BIND_PROP(EnvironmentComponent, SunGlow),
+                                               "SunLightFromSky", BIND_PROP(EnvironmentComponent, SunLightFromSky),
+                                               "StarIntensity", BIND_PROP(EnvironmentComponent, StarIntensity),
+                                               "MoonIntensity", BIND_PROP(EnvironmentComponent, MoonIntensity),
+                                               "MoonSize", BIND_PROP(EnvironmentComponent, MoonSize),
+                                               "MoonOppositeSun", BIND_PROP(EnvironmentComponent, MoonOppositeSun),
+                                               "MoonElevation", BIND_PROP(EnvironmentComponent, MoonElevation),
+                                               "MoonAzimuth", BIND_PROP(EnvironmentComponent, MoonAzimuth),
+                                               "Clouds", BIND_PROP(EnvironmentComponent, Clouds),
+                                               "CloudCoverage", BIND_PROP(EnvironmentComponent, CloudCoverage),
+                                               "CloudDensity", BIND_PROP(EnvironmentComponent, CloudDensity),
+                                               "CloudSize", BIND_PROP(EnvironmentComponent, CloudSize),
+                                               "CloudSpeed", BIND_PROP(EnvironmentComponent, CloudSpeed),
+                                               "CloudDirection", BIND_PROP(EnvironmentComponent, CloudDirection),
+                                               "Fog", BIND_PROP(EnvironmentComponent, Fog),
+                                               "FogDensity", BIND_PROP(EnvironmentComponent, FogDensity),
+                                               "FogHeight", BIND_PROP(EnvironmentComponent, FogHeight),
+                                               "FogHeightFalloff", BIND_PROP(EnvironmentComponent, FogHeightFalloff),
+                                               "FogStart", BIND_PROP(EnvironmentComponent, FogStart),
+                                               "FogMaxOpacity", BIND_PROP(EnvironmentComponent, FogMaxOpacity),
+                                               "FogColorFromSky", BIND_PROP(EnvironmentComponent, FogColorFromSky),
+                                               "FogColor", BIND_PROP(EnvironmentComponent, FogColor),
+                                               "FogSunGlow", BIND_PROP(EnvironmentComponent, FogSunGlow),
                                                "AmbientFromSky", BIND_PROP(EnvironmentComponent, AmbientFromSky),
                                                "SkyLightIntensity", BIND_PROP(EnvironmentComponent, SkyLightIntensity),
                                                "SkyAmbient", BIND_PROP(EnvironmentComponent, SkyAmbient),
@@ -527,6 +557,18 @@ namespace Surge::ScriptBinding
                                               "ShowAOOnly", BIND_PROP(PostProcessSettings, ShowAOOnly),
                                               STRICT_READ(PostProcessSettings));
 
+        lua.new_usertype<ColorGradingSettings>("ColorGradingSettings", sol::no_constructor,
+                                               "Enable", BIND_PROP(ColorGradingSettings, Enable),
+                                               "Temperature", BIND_PROP(ColorGradingSettings, Temperature),
+                                               "Tint", BIND_PROP(ColorGradingSettings, Tint),
+                                               "Filter", BIND_PROP(ColorGradingSettings, Filter),
+                                               "Saturation", BIND_PROP(ColorGradingSettings, Saturation),
+                                               "Contrast", BIND_PROP(ColorGradingSettings, Contrast),
+                                               "Lift", BIND_PROP(ColorGradingSettings, Lift),
+                                               "Gamma", BIND_PROP(ColorGradingSettings, Gamma),
+                                               "Gain", BIND_PROP(ColorGradingSettings, Gain),
+                                               STRICT_READ(ColorGradingSettings));
+
         lua.new_usertype<ReflectionSettings>("ReflectionSettings", sol::no_constructor,
                                              "Enable", BIND_PROP(ReflectionSettings, Enable),
                                              "Resolution", BIND_PROP(ReflectionSettings, Resolution),
@@ -536,9 +578,7 @@ namespace Surge::ScriptBinding
 
         lua.new_usertype<AntiAliasingSettings>("AntiAliasingSettings", sol::no_constructor,
                                                "Mode", BIND_PROP(AntiAliasingSettings, Mode),
-                                               "Sharpness", BIND_PROP(AntiAliasingSettings, Sharpness),
-                                               "HistoryFeedback", BIND_PROP(AntiAliasingSettings, HistoryFeedback),
-                                               "TextureLodBias", BIND_PROP(AntiAliasingSettings, TextureLodBias),
+                                               "EdgeThreshold", BIND_PROP(AntiAliasingSettings, EdgeThreshold),
                                                STRICT_READ(AntiAliasingSettings));
 
         lua.new_usertype<LocalShadowSettings>("LocalShadowSettings", sol::no_constructor,
@@ -569,6 +609,7 @@ namespace Surge::ScriptBinding
                                          "MaxLights", sol::property([](RenderSettings& s) { return s.Lighting.MaxLights; }, [](RenderSettings& s, Uint v) { s.Lighting.MaxLights = v; }),
                                          "Shading", sol::property([](RenderSettings& s) { return s.Lighting.Shading; }, [](RenderSettings& s, ShadingModel v) { s.Lighting.Shading = v; }),
                                          "ClusterDistance", sol::property([](RenderSettings& s) { return s.Lighting.ClusterDistance; }, [](RenderSettings& s, float v) { s.Lighting.ClusterDistance = v; }),
+                                         "ShowClusters", sol::property([](RenderSettings& s) { return s.Lighting.ShowClusters; }, [](RenderSettings& s, bool v) { s.Lighting.ShowClusters = v; }),
                                          "MaxParticles", sol::property([](RenderSettings& s) { return s.Particles.MaxParticles; }, [](RenderSettings& s, Uint v) { s.Particles.MaxParticles = v; }),
                                          "EmissionQuality", sol::property([](RenderSettings& s) { return s.Particles.EmissionQuality; }, [](RenderSettings& s, float v) { s.Particles.EmissionQuality = v; }),
                                          "MaxSkinMatrices", sol::property([](RenderSettings& s) { return s.Animation.MaxSkinMatrices; }, [](RenderSettings& s, Uint v) { s.Animation.MaxSkinMatrices = v; }),
@@ -577,6 +618,7 @@ namespace Surge::ScriptBinding
                                          "Bloom", sol::readonly_property([](RenderSettings& s) -> BloomSettings* { return &s.Bloom; }),
                                          "PostProcess", sol::readonly_property([](RenderSettings& s) -> PostProcessSettings* { return &s.PostProcess; }),
                                          "Reflections", sol::readonly_property([](RenderSettings& s) -> ReflectionSettings* { return &s.Reflections; }),
+                                         "ColorGrading", sol::readonly_property([](RenderSettings& s) -> ColorGradingSettings* { return &s.ColorGrading; }),
                                          "AntiAliasing", sol::readonly_property([](RenderSettings& s) -> AntiAliasingSettings* { return &s.AntiAliasing; }),
                                          "LocalShadows", sol::readonly_property([](RenderSettings& s) -> LocalShadowSettings* { return &s.LocalShadows; }),
                                          "Occlusion", sol::readonly_property([](RenderSettings& s) -> OcclusionSettings* { return &s.Occlusion; }),

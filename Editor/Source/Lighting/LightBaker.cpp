@@ -11,6 +11,7 @@
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/HighLevel/Material.hpp"
 #include "Surge/Graphics/HighLevel/Texture2D.hpp"
+#include "Surge/Graphics/RenderGraph/FrameBlackboard.hpp"
 #include "Surge/Utility/Filesystem.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <stb_image.h>
@@ -202,41 +203,37 @@ namespace Surge
             const Vector<LightBaker::Triangle>* mTriangles = nullptr;
         };
 
-        // ------------------------------------------------------------------ Sky (CPU twin of EnvironmentCapture.glsl + PreethamSky.glsli)
+        // ------------------------------------------------------------------ Sky (CPU twin of EnvironmentCapture.glsl, SkyView.glsl)
 
-        glm::vec3 PreethamSky(const glm::vec3& s, const glm::vec3& e, float t)
+        // The atmosphere (SkyView.glsl) tabulated over the upper hemisphere: u = azimuth, v = latitude crowded around the horizon
+        constexpr Uint SKY_TABLE_WIDTH = 64;
+        constexpr Uint SKY_TABLE_HEIGHT = 32;
+
+        Vector<glm::vec3> BuildAtmosphereTable(const Sky::ViewParams& params)
         {
-            const glm::vec3 A = { 0.1787f * t - 1.4630f, -0.0193f * t - 0.2592f, -0.0167f * t - 0.2608f };
-            const glm::vec3 B = { -0.3554f * t + 0.4275f, -0.0665f * t + 0.0008f, -0.0950f * t + 0.0092f };
-            const glm::vec3 C = { -0.0227f * t + 5.3251f, -0.0004f * t + 0.2125f, -0.0079f * t + 0.2102f };
-            const glm::vec3 D = { 0.1206f * t - 2.5771f, -0.0641f * t - 0.8989f, -0.0441f * t - 1.6537f };
-            const glm::vec3 E = { -0.0670f * t + 0.3703f, -0.0033f * t + 0.0452f, -0.0109f * t + 0.0529f };
-
-            const auto perez = [&](float theta, float gamma)
+            Vector<glm::vec3> table(SKY_TABLE_WIDTH * SKY_TABLE_HEIGHT);
+            for(Uint y = 0; y < SKY_TABLE_HEIGHT; y++)
             {
-                const float cosTheta = std::max(std::cos(theta), 0.0001f);
-                return (1.0f + A * glm::exp(B / cosTheta)) * (1.0f + C * glm::exp(D * gamma) + E * std::cos(gamma) * std::cos(gamma));
-            };
+                for(Uint x = 0; x < SKY_TABLE_WIDTH; x++)
+                {
+                    const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(SKY_TABLE_HEIGHT);
+                    const float latitude = v * v * PI * 0.5f;
+                    const float azimuth = ((static_cast<float>(x) + 0.5f) / static_cast<float>(SKY_TABLE_WIDTH) - 0.5f) * 2.0f * PI;
+                    table[y * SKY_TABLE_WIDTH + x] = Sky::GetRadiance(params, { std::sin(azimuth) * std::cos(latitude), std::sin(latitude), std::cos(azimuth) * std::cos(latitude) });
+                }
+            }
+            return table;
+        }
 
-            const glm::vec3 up = { 0.0f, 1.0f, 0.0f };
-            const float thetaS = std::acos(std::max(glm::dot(s, up), 0.0f));
-            const float thetaE = std::acos(std::max(glm::dot(e, up), 0.0f));
-            const float gammaE = std::acos(std::max(glm::dot(s, e), 0.0f));
-
-            const float chi = (4.0f / 9.0f - t / 120.0f) * (PI - 2.0f * thetaS);
-            const float Yz = (4.0453f * t - 4.9710f) * std::tan(chi) - 0.2155f * t + 2.4192f;
-            const float th2 = thetaS * thetaS, th3 = th2 * thetaS, t2 = t * t;
-            const float xz = (0.00165f * th3 - 0.00375f * th2 + 0.00209f * thetaS) * t2 + (-0.02903f * th3 + 0.06377f * th2 - 0.03202f * thetaS + 0.00394f) * t +
-                             (0.11693f * th3 - 0.21196f * th2 + 0.06052f * thetaS + 0.25886f);
-            const float yz = (0.00275f * th3 - 0.00610f * th2 + 0.00317f * thetaS) * t2 + (-0.04214f * th3 + 0.08970f * th2 - 0.04153f * thetaS + 0.00516f) * t +
-                             (0.15346f * th3 - 0.26756f * th2 + 0.06670f * thetaS + 0.26688f);
-
-            const glm::vec3 Yxy = glm::vec3(Yz, xz, yz) * (perez(thetaE, gammaE) / glm::max(perez(0.0f, thetaS), glm::vec3(0.0001f)));
-            const float safeY = std::max(Yxy.z, 0.0001f);
-            const glm::vec3 XYZ = { Yxy.y * (Yxy.x / safeY), Yxy.x, (1.0f - Yxy.y - Yxy.z) * (Yxy.x / safeY) };
-            return { glm::dot(XYZ, glm::vec3(2.3706743f, -0.9000405f, -0.4706338f)),
-                     glm::dot(XYZ, glm::vec3(-0.5138850f, 1.4253036f, 0.0885814f)),
-                     glm::dot(XYZ, glm::vec3(0.0052982f, -0.0146949f, 1.0093968f)) };
+        // Nearest texel: every probe averages hundreds of rays anyway
+        glm::vec3 SampleAtmosphereTable(const Vector<glm::vec3>& table, const glm::vec3& dir)
+        {
+            SG_ASSERT(table.size() == SKY_TABLE_WIDTH * SKY_TABLE_HEIGHT, "[LightBaker] The worker builds the sky table before it traces a ray");
+            const float u = std::atan2(dir.x, dir.z) / (2.0f * PI) + 0.5f;
+            const float v = std::sqrt(std::asin(glm::clamp(dir.y, 0.0f, 1.0f)) / (PI * 0.5f));
+            const Uint x = std::min(static_cast<Uint>(u * static_cast<float>(SKY_TABLE_WIDTH)), SKY_TABLE_WIDTH - 1);
+            const Uint y = std::min(static_cast<Uint>(v * static_cast<float>(SKY_TABLE_HEIGHT)), SKY_TABLE_HEIGHT - 1);
+            return table[y * SKY_TABLE_WIDTH + x];
         }
 
         glm::vec3 SkyRadiance(const LightBaker::SkyInfo& sky, const glm::vec3& dir)
@@ -245,8 +242,7 @@ namespace Surge
             if(sky.UseSky)
             {
                 const glm::vec3 skyDir = dir.y > 0.0f ? dir : glm::normalize(glm::vec3(dir.x, 0.001f, dir.z));
-                const glm::vec3 skyColor = PreethamSky(sky.SunDirection, skyDir, sky.Turbidity) * sky.Exposure;
-                color = glm::mix(skyColor, sky.GroundAmbient, glm::smoothstep(0.0f, 0.2f, -dir.y));
+                color = glm::mix(SampleAtmosphereTable(sky.Table, skyDir) * sky.Exposure, sky.GroundAmbient, glm::smoothstep(0.0f, 0.2f, -dir.y));
             }
             else
             {
@@ -306,18 +302,18 @@ namespace Surge
 
         // ------------------------------------------------------------------ Snapshot helpers (main thread)
 
-        glm::vec3 AverageTextureColor(const Texture2D* texture, std::unordered_map<uint64_t, glm::vec3>& cache)
+        glm::vec4 AverageTextureColor(const Texture2D* texture, std::unordered_map<uint64_t, glm::vec4>& cache)
         {
             // (Rid) The bake only needs how much light a surface sends back: its texture's average, read from the source image once.
             // Images stb can't read (compressed, embedded) count as mid grey
-            const glm::vec3 FALLBACK = glm::vec3(0.5f);
+            const glm::vec4 FALLBACK = { 0.5f, 0.5f, 0.5f, 1.0f };
             if(!texture)
                 return FALLBACK;
             const uint64_t key = texture->GetID().Get();
             if(const auto it = cache.find(key); it != cache.end())
                 return it->second;
 
-            glm::vec3 average = FALLBACK;
+            glm::vec4 average = FALLBACK;
             const AssetMetadata& metadata = Core::GetAssetManager()->GetMetadata(texture->GetID());
             if(metadata.IsValid())
             {
@@ -327,7 +323,7 @@ namespace Surge
                 {
                     // Every pixel of a 128x128 sub-grid at most: the average doesn't need more
                     const int stepX = std::max(width / 128, 1), stepY = std::max(height / 128, 1);
-                    glm::dvec3 sum(0.0);
+                    glm::dvec4 sum(0.0);
                     uint64_t samples = 0;
                     for(int y = 0; y < height; y += stepY)
                     {
@@ -335,13 +331,13 @@ namespace Surge
                         {
                             const stbi_uc* p = pixels + (static_cast<size_t>(y) * width + x) * 4;
                             const glm::vec3 srgb = glm::vec3(p[0], p[1], p[2]) / 255.0f;
-                            sum += glm::dvec3(glm::pow(srgb, glm::vec3(2.2f))); // Color maps are sRGB
+                            sum += glm::dvec4(glm::pow(srgb, glm::vec3(2.2f)), p[3] / 255.0f); // Color maps are sRGB
                             samples++;
                         }
                     }
                     stbi_image_free(pixels);
                     if(samples > 0)
-                        average = glm::vec3(sum / static_cast<double>(samples));
+                        average = glm::vec4(sum / static_cast<double>(samples));
                 }
             }
             cache.emplace(key, average);
@@ -355,20 +351,22 @@ namespace Surge
             return it != textures.end() ? it->second.Data1.Raw() : nullptr;
         }
 
-        LightBaker::SurfaceMaterial ToSurface(const Material* material, std::unordered_map<uint64_t, glm::vec3>& textureCache)
+        LightBaker::SurfaceMaterial ToSurface(const Material* material, std::unordered_map<uint64_t, glm::vec4>& textureCache)
         {
             if(!material)
-                return { glm::vec3(0.8f), glm::vec3(0.0f) };
+                return { glm::vec3(0.8f), glm::vec3(0.0f), false, false };
 
-            glm::vec3 albedo = material->Get<glm::vec3>("Albedo");
+            glm::vec4 albedo = glm::vec4(material->Get<glm::vec3>("Albedo"), material->Get<float>("Opacity"));
             if(material->Get<int>("UseAlbedoMap") == 1)
                 albedo *= AverageTextureColor(FindTexture(*material, "AlbedoMap"), textureCache);
             glm::vec3 emission = material->Get<glm::vec3>("Emission") * material->Get<float>("EmissionIntensity");
             if(material->Get<int>("UseEmissionMap") == 1)
-                emission *= AverageTextureColor(FindTexture(*material, "EmissionMap"), textureCache);
+                emission *= glm::vec3(AverageTextureColor(FindTexture(*material, "EmissionMap"), textureCache));
 
             // Nothing real reflects all the light it gets: past ~0.9 every extra bounce barely loses energy and the bake blows out
-            return { glm::clamp(albedo, glm::vec3(0.0f), glm::vec3(0.9f)), glm::max(emission, glm::vec3(0.0f)) };
+            const SurfaceType surface = material->GetSurface();
+            const bool letsLightPass = surface == SurfaceType::TRANSLUCENT || (surface == SurfaceType::CUTOUT && albedo.a < 0.5f);
+            return { glm::clamp(glm::vec3(albedo), glm::vec3(0.0f), glm::vec3(0.9f)), glm::max(emission, glm::vec3(0.0f)), material->IsDoubleSided(), letsLightPass };
         }
 
         // Same Light the Scene submits (Scene::UpdateRendering), from the entity's world matrix
@@ -381,7 +379,13 @@ namespace Surge
             gpuLight.Falloff = light.Falloff;
             if(light.Type == LightType::DIRECTIONAL)
             {
-                const glm::vec3 travel = light.FollowSun && env ? -env->GetSunDirection() : glm::vec3(world[2]);
+                glm::vec3 travel = glm::vec3(world[2]);
+                if(light.FollowSun && env)
+                {
+                    const Sky::KeyLight keyLight = Sky::GetKeyLight(env->ToEnvironment());
+                    travel = -keyLight.Direction;
+                    gpuLight.Color *= keyLight.Color;
+                }
                 gpuLight.PositionType = glm::vec4(glm::normalize(travel), 0.0f);
             }
             else
@@ -523,7 +527,7 @@ namespace Surge
 
         // Static geometry in world space. Skinned meshes are characters: they move, the bake leaves them out
         std::unordered_map<const Material*, Uint> materialIndices;
-        std::unordered_map<uint64_t, glm::vec3> textureCache;
+        std::unordered_map<uint64_t, glm::vec4> textureCache;
         for(const auto& [entity, meshComponent] : registry.view<MeshComponent>().each())
         {
             if(!meshComponent.Active || !meshComponent.MeshAsset || meshComponent.MeshAsset->GetAssetType() != AssetType::MESH)
@@ -544,6 +548,8 @@ namespace Surge
                 if(inserted)
                     mInput.Materials.push_back(ToSurface(material, textureCache));
                 const Uint materialIndex = it->second;
+                if(mInput.Materials[materialIndex].LetsLightPass)
+                    continue;
 
                 const glm::mat4 world = entityWorld * submesh.Transform;
                 const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(world)));
@@ -583,13 +589,13 @@ namespace Surge
 
         SkyInfo& sky = mInput.Sky;
         sky.UseSky = env->AmbientFromSky;
-        sky.SunDirection = env->GetSunDirection();
-        sky.Turbidity = env->Turbidity;
+        const Environnment environment = env->ToEnvironment();
+        sky.Params = Sky::GetViewParams(environment);
         sky.Exposure = env->Exposure;
         sky.Scale = env->AmbientFromSky ? std::max(env->SkyLightIntensity, 0.0f) : 1.0f;
         sky.SkyAmbient = env->SkyAmbient;
         sky.HorizonAmbient = env->HorizonAmbient;
-        sky.GroundAmbient = env->GroundAmbient;
+        sky.GroundAmbient = sky.UseSky ? Sky::GetGroundColor(environment) : env->GroundAmbient;
 
         // Next to the scene: Scenes/Level.srg -> Scenes/Level_Lighting.slighting. A scene baked before keeps its asset (same ID, re-cooked)
         AssetManager* assetManager = Core::GetAssetManager();
@@ -654,6 +660,9 @@ namespace Surge
                     }
         }
 
+        if(mInput.Sky.UseSky)
+            mInput.Sky.Table = BuildAtmosphereTable(mInput.Sky.Params);
+
         // The sky as one probe: what a surface outside every volume gets from the second bounce on
         ProbeSH skySH;
         {
@@ -694,7 +703,9 @@ namespace Surge
                         }
 
                         const Triangle& tri = mInput.Triangles[hit.Triangle];
-                        if(glm::dot(tri.Normal, dir) > 0.0f)
+                        const SurfaceMaterial& material = mInput.Materials[tri.Material];
+                        const bool fromBehind = glm::dot(tri.Normal, dir) > 0.0f;
+                        if(fromBehind && !material.DoubleSided)
                         {
                             backFaces++; // Inside a mesh (or a one sided wall seen from behind): black
                             acc.Add(glm::vec3(0.0f), dir);
@@ -702,14 +713,14 @@ namespace Surge
                         }
 
                         // Radiance leaving the hit toward the probe: Lambert of the direct light + the previous bounce, plus emission
-                        const SurfaceMaterial& material = mInput.Materials[tri.Material];
-                        const glm::vec3 position = task.Position + dir * hit.T + tri.Normal * RAY_EPSILON;
-                        glm::vec3 light = DirectIrradiance(bvh, mInput.Lights, position, tri.Normal) * (1.0f / PI);
+                        const glm::vec3 normal = fromBehind ? -tri.Normal : tri.Normal;
+                        const glm::vec3 position = task.Position + dir * hit.T + normal * RAY_EPSILON;
+                        glm::vec3 light = DirectIrradiance(bvh, mInput.Lights, position, normal) * (1.0f / PI);
                         if(bounce > 0)
                         {
                             ProbeSH local;
-                            const float weight = SampleProbes(mOutVolumes, previous, position + tri.Normal * 0.05f, local);
-                            light += glm::mix(EvaluateProbe(skySH, tri.Normal), EvaluateProbe(local, tri.Normal), weight);
+                            const float weight = SampleProbes(mOutVolumes, previous, position + normal * 0.05f, local);
+                            light += glm::mix(EvaluateProbe(skySH, normal), EvaluateProbe(local, normal), weight);
                         }
                         acc.Add(material.Albedo * light + material.Emission, dir);
                     }

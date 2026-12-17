@@ -241,6 +241,24 @@ namespace Surge
         bool operator==(const PostProcessSettings&) const = default;
     };
 
+    // The look of the film, over the finished image (both shading models, 3D and 2D, not the UI). Off it costs nothing, on a matrix and two
+    // pows per pixel. The first group works on scene light before the tonemapper, Lift/Gamma/Gain on what the screen shows
+    struct ColorGradingSettings
+    {
+        bool Enable = false;
+        float Temperature = 0.0f; // -100 (blue, cold) to 100 (orange, warm)
+        float Tint = 0.0f;        // -100 (green) to 100 (magenta)
+        glm::vec3 Filter { 1.0f };
+        float Saturation = 1.0f;  // 0 = black and white
+        float Contrast = 1.0f;    // Around mid grey
+
+        glm::vec3 Lift { 0.0f };  // Added to the shadows, white stays white
+        glm::vec3 Gamma { 1.0f }; // Midtones, higher = brighter
+        glm::vec3 Gain { 1.0f };  // Scales the highlights
+
+        bool operator==(const ColorGradingSettings&) const = default;
+    };
+
     // Forward lighting. Mobile: every lit pixel loops over all MaxLights lights (at most 64, a UBO). Full PBR: Clustered Forward+, point
     // and spot lights are binned into screen tiles x depth slices and a pixel loops only its cluster's (LightClusters, at most 1024)
     struct LightingSettings
@@ -302,36 +320,31 @@ namespace Surge
         }
     };
 
-    // (Rid) Anti-aliasing of the 3D scene. TAA is the desktop default: the best AA out there (DLSS, FSR, XeSS) is temporal, and all of it
-    // needs what my TAA builds (jitter, motion vectors, history). It also kills specular shimmer, which no single frame filter can
+    // (Rid) Anti-aliasing of the 3D scene. SMAA works on the finished frame alone: no jitter, motion vectors or history, so it can't ghost.
+    // It smooths edges, not specular shimmer inside a surface (the PBR shader's specular AA does what it can there)
     enum class AntiAliasingMode : uint8_t
     {
         OFF,
-        TAA // Desktop + Full PBR only (ResolveTemporalAA): jittered projection, VelocityPass + TAAPass
+        SMAA // Desktop only (SMAAPass), with either shading model
     };
 
     struct AntiAliasingSettings
     {
-        AntiAliasingMode Mode = AntiAliasingMode::TAA;
-        float Sharpness = 0.25f;       // Contrast adaptive sharpen after the resolve (PostProcessPBR), gives back what the history blurs. 0 = off
-        float HistoryFeedback = 0.94f; // History weight of a still pixel (0.8 - 0.98): higher = smoother edges, more ghosting on fast motion
-        float TextureLodBias = -0.5f;  // Material texture mip bias while TAA runs: the jitter averages the sharper mips back down
+        static constexpr float MIN_EDGE_THRESHOLD = 0.05f;
+        static constexpr float MAX_EDGE_THRESHOLD = 0.2f;
+
+        AntiAliasingMode Mode = AntiAliasingMode::SMAA;
+        float EdgeThreshold = 0.1f; // Brightness step on screen that counts as an edge: lower finds fainter edges and costs more
 
         bool operator==(const AntiAliasingSettings&) const = default;
         static AntiAliasingSettings Default(RenderProfile profile)
         {
             AntiAliasingSettings settings;
             if(profile == RenderProfile::MOBILE)
-                settings.Mode = AntiAliasingMode::OFF; // (Rid) Never on mobile: a velocity target + history are bandwidth a tiler can't spare
+                settings.Mode = AntiAliasingMode::OFF; // (Rid) Never on mobile: three more fullscreen passes are bandwidth a tiler can't spare
             return settings;
         }
     };
-
-    // TAA runs only where its passes exist (desktop) and with the Full PBR model: the Mobile model stays the exact mobile frame, even previewed
-    constexpr bool ResolveTemporalAA(AntiAliasingMode mode, ShadingModel resolvedShading)
-    {
-        return FULL_PBR_AVAILABLE && mode == AntiAliasingMode::TAA && resolvedShading == ShadingModel::FULL_PBR;
-    }
 
     // Shadows of spot and point lights (desktop, Full PBR): one D16 atlas of tiles, a spot light takes one, a point light six (cube faces).
     // (Rid) A tile is only drawn again when its light or a caster in its range moved, a static lamp costs nothing after its first frame
@@ -411,6 +424,7 @@ namespace Surge
         AmbientOcclusionSettings AO;
         BloomSettings Bloom;
         PostProcessSettings PostProcess;
+        ColorGradingSettings ColorGrading;
         ReflectionSettings Reflections;
         AntiAliasingSettings AntiAliasing;
         LocalShadowSettings LocalShadows;
@@ -509,6 +523,17 @@ namespace Surge
             fn("PostProcess", "Tonemapper", settings.PostProcess.Tonemap);
             fn("PostProcess", "Exposure", settings.PostProcess.Exposure);
 
+            auto& grading = settings.ColorGrading;
+            fn("ColorGrading", "Enable", grading.Enable);
+            fn("ColorGrading", "Temperature", grading.Temperature);
+            fn("ColorGrading", "Tint", grading.Tint);
+            fn("ColorGrading", "Filter", grading.Filter);
+            fn("ColorGrading", "Saturation", grading.Saturation);
+            fn("ColorGrading", "Contrast", grading.Contrast);
+            fn("ColorGrading", "Lift", grading.Lift);
+            fn("ColorGrading", "Gamma", grading.Gamma);
+            fn("ColorGrading", "Gain", grading.Gain);
+
             auto& reflections = settings.Reflections;
             fn("Reflections", "Enable", reflections.Enable);
             fn("Reflections", "Resolution", reflections.Resolution);
@@ -517,9 +542,7 @@ namespace Surge
 
             auto& aa = settings.AntiAliasing;
             fn("AntiAliasing", "Mode", aa.Mode);
-            fn("AntiAliasing", "Sharpness", aa.Sharpness);
-            fn("AntiAliasing", "HistoryFeedback", aa.HistoryFeedback);
-            fn("AntiAliasing", "TextureLodBias", aa.TextureLodBias);
+            fn("AntiAliasing", "EdgeThreshold", aa.EdgeThreshold);
 
             auto& localShadows = settings.LocalShadows;
             fn("LocalShadows", "MaxShadowedLights", localShadows.MaxShadowedLights);

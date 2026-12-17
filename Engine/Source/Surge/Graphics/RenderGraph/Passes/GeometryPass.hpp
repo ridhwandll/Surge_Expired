@@ -4,6 +4,7 @@
 #include "Surge/Graphics/RHI/RHIHandle.hpp"
 #include "Surge/Graphics/RHI/RHIDescs.hpp"
 #include "Surge/Graphics/Lighting/LightClusters.hpp"
+#include "Surge/Graphics/HighLevel/Material.hpp"
 #include "SurgeMath/OcclusionBuffer.hpp"
 
 namespace Surge
@@ -11,13 +12,18 @@ namespace Surge
     struct Frustum;
     /*
     * GeometryPass:
-    * Reads : BlackBoard.ShadowAtlas, BlackBoard.EnvironmentMap + IrradianceMap (EnvironmentMap, the Renderer keeps them sampled)
-    * Writes: Blackboard.MainPassColorImage, BlackBoard.MainPassDepthImage
+    * Reads : SHADOW_ATLAS, LOCAL_SHADOW_ATLAS (desktop), the environment maps (EnvironmentMap, the Renderer keeps them sampled)
+    * Draws into: MAIN_COLOR + MAIN_DEPTH, declared here and owned by the graph (depth is lazily allocated while nothing samples it)
     *
     * Per frame (Prepare): frustum culls every submitted submesh, sorts the survivors by material/mesh and merges identical
     * (material, mesh, submesh) runs into one instanced draw. Per-instance transforms live in a per-frame storage buffer
     * indexed with gl_InstanceIndex (Renderer3D.glsl). Skinned meshes get the same treatment in a second list drawn with
     * Renderer3DSkinned.glsl: each instance also carries its palette offset, so copies of one character stay one draw per submesh
+    *
+    * Surface types (Material::GetSurface): solid draws come first, then cutout ones (a discard turns early depth writes off, the solid
+    * geometry already hides most of them). Translucent submeshes are culled, instanced and lit like the others but drawn by TransparentPass,
+    * after the sky: one draw each, the farthest first. Every combination of surface type, double sided, fog and skinning has its own
+    * pipeline (a variant: one shader, specialization constants), compiled the first time a submitted mesh needs it
     *
     * Shading models (FrameBlackboard::Lighting.Shading): Mobile (Renderer3D*.glsl) everywhere, Full PBR (Renderer3D*PBR.glsl) only where
     * FULL_PBR_AVAILABLE. Each model has its pipelines and its set 2, picked once per frame in Prepare. Sets 0 and 1 are identical between
@@ -27,11 +33,18 @@ namespace Surge
     * the directional lights, point/spot lights are binned by LightClusters into set 2 bindings 9-12 and a pixel loops its cluster's list
     */
     class GraphicsRHI;
-    class Material;
     class GeometryPass : public RenderPass
     {
     public:
-        GeometryPass() { mName = "GeometryPass"; mGroup = PassGroup::MAIN_SCENE; }
+        GeometryPass()
+        {
+            mName = "GeometryPass";
+            mGroup = PassGroup::MAIN_SCENE;
+            mReads = ImageBit(GraphImage::SHADOW_ATLAS) | ImageBit(GraphImage::LOCAL_SHADOW_ATLAS);
+            mAttachments = ImageBit(GraphImage::MAIN_COLOR) | ImageBit(GraphImage::MAIN_DEPTH);
+            DeclareTarget({ .Slot = GraphImage::MAIN_COLOR, .Format = ImageFormat::B10G11R11_UFLOAT_PACK32, .Size = GraphTargetSize::SCENE, .DebugName = "MainColor" });
+            DeclareTarget({ .Slot = GraphImage::MAIN_DEPTH, .Format = ImageFormat::D32_SFLOAT, .Size = GraphTargetSize::SCENE, .LazyWhenUnread = true, .DebugName = "MainDepth" });
+        }
         virtual ~GeometryPass() = default;
 
         void Setup(GraphicsRHI* rhi, FrameBlackboard& blackBoard) override;
@@ -40,6 +53,9 @@ namespace Surge
         void Resize(Uint width, Uint height, FrameBlackboard& blackBoard) override;
         void RenderStatsViaImGui(FrameBlackboard& blackBoard) override;
         void Shutdown(FrameBlackboard& blackBoard) override;
+
+        bool HasTranslucentDraws() const { return mEnabled && !mTranslucentDraws.empty(); } // Valid after Prepare
+        void DrawTranslucent(const FrameContext& ctx);                                      // TransparentPass, inside the main render pass
 
     public:
         static constexpr Uint MAX_LIGHTS = 64; // Size of the Lights[] array in Renderer3DFragment.glsli, the per-platform budget is FrameBlackboard::Lighting
@@ -51,12 +67,24 @@ namespace Surge
             Uint LightCount;
         };
 
+        // Pipeline variant: a bit per feature, the surface type above them, so sorted draws go solid, cutout, translucent
+        using Variant = Uint;
+        static constexpr Variant VARIANT_SKINNED = BIT(0);
+        static constexpr Variant VARIANT_DOUBLE_SIDED = BIT(1);
+        static constexpr Variant VARIANT_FOG = BIT(2);
+        static constexpr Uint VARIANT_SURFACE_SHIFT = 3;
+        static constexpr Uint VARIANT_COUNT = (static_cast<Uint>(SurfaceType::TRANSLUCENT) + 1) << VARIANT_SURFACE_SHIFT;
+        static constexpr SurfaceType GetSurface(Variant variant) { return static_cast<SurfaceType>(variant >> VARIANT_SURFACE_SHIFT); }
+        Variant GetVariant(const Material& material, bool skinned) const;
+
         struct DrawItem
         {
             const Material* Material_;
             const Mesh* Mesh_;
             Uint SubmeshIndex;
             Uint TransformIndex; // Into mVisibleTransforms
+            Variant Variant_;
+            float DistanceSquared; // Camera to the middle of its bounds, translucent draws sort by it
         };
 
         struct InstancedDraw
@@ -66,6 +94,8 @@ namespace Surge
             Uint SubmeshIndex;
             Uint FirstInstance;
             Uint InstanceCount;
+            Variant Variant_;
+            float DistanceSquared;
         };
 
         struct SkinnedInstance // Mirrored in Renderer3DSkinned.glsl
@@ -83,8 +113,7 @@ namespace Surge
         // The pipelines of one shading model and its set 2: shadow atlas + ShadowUBO + environment maps (+ the DFG LUT for Full PBR)
         struct ShadingPipelines
         {
-            PipelineHandle Static;
-            PipelineHandle Skinned;
+            std::array<PipelineHandle, VARIANT_COUNT> Variants; // Null until needed. 0 and VARIANT_SKINNED always exist: the sets are created from them
             DescriptorSetHandle LightingSet;
             Uint ShadowAtlasVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::ShadowAtlasVersion each frame's set was written with
             Uint EnvironmentVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::EnvironmentVersion each frame's set was written with
@@ -100,16 +129,18 @@ namespace Surge
         static_assert(sizeof(ProbeParamsUBO) % 16 == 0, "ProbeParamsUBO is mirrored by Renderer3DFragmentPBR.glsli (std140)");
         static constexpr Uint SHADING_MODEL_COUNT = 2; // Indexed by ShadingModel
 
-        void CreateShadingPipelines(ShadingModel model, PipelineDesc desc, const FrameBlackboard& blackBoard);
+        void CreateShadingPipelines(ShadingModel model, const FrameBlackboard& blackBoard);
+        void RequirePipeline(ShadingModel model, Variant variant, FramebufferHandle target); // Compiles it unless it exists
         void DestroyShadingPipelines(ShadingPipelines& shading);
         ShadingPipelines& GetActiveShading() { return mShading[static_cast<Uint>(mShadingModel)]; }
 
-        void DrawRuns(const FrameContext& ctx, PipelineHandle pipeline, DescriptorSetHandle lightingSet, const Vector<InstancedDraw>& draws);
+        static void SortItems(Vector<DrawItem>& items);
+        void MergeRuns(const Vector<DrawItem>& sortedItems, Vector<InstancedDraw>& draws);
+        void DrawRuns(const FrameContext& ctx, const Vector<InstancedDraw>& draws);
         void UploadLights(const FrameContext& ctx, const FrameBlackboard& blackBoard);
         void UploadClusters(const FrameContext& ctx, const FrameBlackboard& blackBoard);
         void EnsureClusterIndexCapacity(Uint frameIndex, Uint indexCount);
         void EnsureInstanceCapacity(Uint frameIndex, Uint instanceCount);
-        void UpdateDepthStoreOp(const FrameBlackboard& blackBoard);
         void UpdateShadowDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         void UpdateEnvironmentDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         void UpdateLocalShadowDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
@@ -144,6 +175,11 @@ namespace Surge
         Vector<DrawItem> mSkinnedDrawItems;
         Vector<InstancedDraw> mSkinnedDraws;
 
+        Vector<InstancedDraw> mTranslucentDraws; // Static and skinned, the farthest first
+        Variant mFrameVariant = 0;               // VARIANT_FOG while the frame has fog: every draw's variant starts from it
+        uint32_t mNeededVariants = 0;            // Bit per variant a submitted mesh uses, visible or not: turning the camera never compiles one
+        static_assert(VARIANT_COUNT <= 32);
+
         // Lights (scratch, reused every frame)
         LightUBOData mLightData = {};
         Vector<Pair<float, Uint>> mPointLightOrder;
@@ -173,8 +209,6 @@ namespace Surge
         Uint mOccludersDrawn = 0;
         Uint mOccludedSubmeshes = 0;
         Uint mOccludedSkinned = 0;
-
-        bool mDepthStored = true; // Depth is only written back to memory when something samples it later (Example: AO)
 
         // Stats
         Uint mSubmittedSubmeshes = 0;

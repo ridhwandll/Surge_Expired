@@ -12,16 +12,21 @@ namespace Surge
         // Mirrors the push_constant block of EnvironmentCapture.glsl
         struct CapturePushConstants
         {
-            glm::vec3 SunDirection;
-            float Turbidity;
+            glm::vec3 CloudLightDirection;
+            float CloudCoverage;
             glm::vec3 SkyAmbient;
             float Exposure;
             glm::vec3 HorizonAmbient;
             int Face;
             glm::vec3 GroundAmbient;
             int Mode;
+            glm::vec3 CloudColor;
+            float CloudDensity;
+            glm::vec2 CloudWind;
+            float CloudScale;
+            int CloudSteps;
         };
-        static_assert(sizeof(CapturePushConstants) == 64, "CapturePushConstants must match EnvironmentCapture.glsl");
+        static_assert(sizeof(CapturePushConstants) == 96, "CapturePushConstants must match EnvironmentCapture.glsl");
 
         // Mirrors the push_constant block of EnvironmentFilter.glsl
         struct FilterPushConstants
@@ -39,6 +44,7 @@ namespace Surge
         constexpr int CAPTURE_MODE_AMBIENT_COLORS = 1;
         constexpr int FILTER_MODE_SPECULAR = 0;
         constexpr int FILTER_MODE_IRRADIANCE = 1;
+        constexpr int CAPTURE_CLOUD_STEPS = 3; // Parallax slices, the map is too blurry for more
         constexpr Uint FACE_COUNT = 6;
 
         // Power of two inside the supported range
@@ -79,6 +85,7 @@ namespace Surge
         samplerDesc.DebugName = debugName + " Sampler";
         mSampler = mRHI->CreateSampler(samplerDesc);
 
+        mSky.Initialize(mRHI, shaders, debugName);
         BuildTargets(ClampResolution(resolution));
 
         // Fullscreen triangles, every target of one format shares a render pass (DONT_CARE load, STORE), so one pipeline serves all of them
@@ -97,12 +104,15 @@ namespace Surge
         desc.DebugName = debugName + " Filter";
         mFilterPipeline = mRHI->CreatePipeline(desc);
 
+        WriteCaptureSet();
         WriteFilterSet();
     }
 
     void EnvironmentMap::Shutdown()
     {
         DestroyTargets();
+        mRHI->DestroyDescriptorSet(mCaptureSet);
+        mSky.Shutdown();
         mRHI->DestroyPipeline(mCapturePipeline);
         mRHI->DestroyPipeline(mFilterPipeline);
         mRHI->DestroySampler(mSampler);
@@ -194,6 +204,21 @@ namespace Surge
         mVersion++;
     }
 
+    void EnvironmentMap::WriteCaptureSet()
+    {
+        mCaptureSet = mRHI->CreateDescriptorSet(mCapturePipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::STATIC, "EnvironmentCapture [Set0]");
+        DescriptorWrite writes[2] = {};
+        writes[0].Binding = 0;
+        writes[0].Type = DescriptorType::TEXTURE;
+        writes[0].Texture = mSky.GetView();
+        writes[0].Sampler = mSky.GetViewSampler();
+        writes[1].Binding = 1;
+        writes[1].Type = DescriptorType::TEXTURE;
+        writes[1].Texture = mSky.GetNoise();
+        writes[1].Sampler = mSky.GetNoiseSampler();
+        mRHI->UpdateDescriptorSet(mCaptureSet, writes, 2, 0);
+    }
+
     void EnvironmentMap::WriteFilterSet()
     {
         mFilterSet = mRHI->CreateDescriptorSet(mFilterPipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::STATIC, "EnvironmentFilter [Set0]");
@@ -228,9 +253,10 @@ namespace Surge
         }
     }
 
-    uint64_t EnvironmentMap::HashInputs(const Environnment& env)
+    uint64_t EnvironmentMap::HashInputs(const Environnment& env) const
     {
-        // Only what the capture reads: the sun's disk/intensity and AmbientFromSky change the shading, not the maps
+        // Only what the capture reads: the sun's disk/intensity and AmbientFromSky change the shading, not the maps. Nor does the wind:
+        // clouds drifting by don't rebuild anything, the next rebuild takes them where they are
         uint64_t hash = 14695981039346656037ull;
         const bool sky = UsesSky(env);
         HashBytes(hash, &env.HasEnvironment, sizeof(bool));
@@ -238,10 +264,17 @@ namespace Surge
         HashBytes(hash, &env.GroundAmbient, sizeof(glm::vec3));
         if(sky)
         {
-            HashBytes(hash, &env.Elevation, sizeof(float));
-            HashBytes(hash, &env.Azimuth, sizeof(float));
-            HashBytes(hash, &env.Turbidity, sizeof(float));
+            // The LUT's sky, not the environment's: the capture reads the LUT, so it rebuilds when the LUT was baked again
+            const Sky::ViewParams& params = mSky.GetBakedView();
+            HashBytes(hash, &params, sizeof(params));
             HashBytes(hash, &env.Exposure, sizeof(float));
+            HashBytes(hash, &env.Clouds, sizeof(bool));
+            if(env.Clouds)
+            {
+                HashBytes(hash, &env.CloudCoverage, sizeof(float));
+                HashBytes(hash, &env.CloudDensity, sizeof(float));
+                HashBytes(hash, &env.CloudSize, sizeof(float));
+            }
         }
         else
         {
@@ -254,6 +287,7 @@ namespace Surge
     void EnvironmentMap::Update(const FrameContext& ctx, const Environnment& env, const ReflectionSettings& settings)
     {
         SURGE_PROFILE_FUNC("EnvironmentMap::Update");
+        mSky.Update(ctx, env); // SkyPass draws it, reflections or not
         mEnabled = settings.Enable;
         if(!settings.Enable)
         {
@@ -342,14 +376,23 @@ namespace Surge
         // No environment: black, like the zero ambient the scene gets without one
         CapturePushConstants pc = {};
         pc.Mode = UsesSky(env) ? CAPTURE_MODE_SKY : CAPTURE_MODE_AMBIENT_COLORS;
-        pc.SunDirection = env.GetSunDirection();
-        pc.Turbidity = env.Turbidity;
         pc.Exposure = env.Exposure;
+        if(env.Clouds)
+        {
+            const Sky::CloudLayer clouds = Sky::GetCloudLayer(env);
+            pc.CloudLightDirection = clouds.LightDirection;
+            pc.CloudCoverage = clouds.Coverage;
+            pc.CloudColor = clouds.LightColor;
+            pc.CloudDensity = clouds.Density;
+            pc.CloudWind = clouds.Wind;
+            pc.CloudScale = clouds.Scale;
+            pc.CloudSteps = CAPTURE_CLOUD_STEPS;
+        }
         if(env.HasEnvironment)
         {
             pc.SkyAmbient = env.SkyAmbient;
             pc.HorizonAmbient = env.HorizonAmbient;
-            pc.GroundAmbient = env.GroundAmbient;
+            pc.GroundAmbient = UsesSky(env) ? Sky::GetGroundColor(env) : env.GroundAmbient;
         }
         else
         {
@@ -363,6 +406,7 @@ namespace Surge
             pc.Face = static_cast<int>(face);
             mRHI->CmdBeginRenderPass(ctx, mSourceTargets[face]);
             mRHI->CmdBindPipeline(ctx, mCapturePipeline);
+            mRHI->CmdBindDescriptorSet(ctx, mCapturePipeline, mCaptureSet, DescriptorSetSlot::ZERO);
             mRHI->CmdPushConstants(ctx, mCapturePipeline, ShaderType::VERTEX | ShaderType::FRAGMENT, 0, sizeof(pc), &pc);
             mRHI->CmdDraw(ctx, 3, 1, 0, 0);
             mRHI->CmdEndRenderPass(ctx, mSourceTargets[face]);
@@ -392,12 +436,13 @@ namespace Surge
     void EnvironmentMap::WriteTo(FrameBlackboard& blackBoard) const
     {
         const Slot& front = mSlots[mFront];
-        blackBoard.EnvironmentMap = front.Specular;
-        blackBoard.IrradianceMap = front.Irradiance;
-        blackBoard.EnvironmentSampler = mSampler;
-        blackBoard.EnvironmentMaxLod = static_cast<float>(mSpecularMips - 1);
-        blackBoard.EnvironmentVersion = mVersion;
-        blackBoard.HasEnvironmentMap = mEnabled && mFrontValid;
+        blackBoard.Resources.EnvironmentMap = front.Specular;
+        blackBoard.Resources.IrradianceMap = front.Irradiance;
+        blackBoard.Resources.EnvironmentSampler = mSampler;
+        mSky.WriteTo(blackBoard);
+        blackBoard.Resources.EnvironmentMaxLod = static_cast<float>(mSpecularMips - 1);
+        blackBoard.Resources.EnvironmentVersion = mVersion;
+        blackBoard.Resources.HasEnvironmentMap = mEnabled && mFrontValid;
     }
 
 } // namespace Surge

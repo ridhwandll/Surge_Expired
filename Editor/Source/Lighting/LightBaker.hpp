@@ -5,6 +5,7 @@
 #include "Surge/Core/String.hpp"
 #include "Surge/Graphics/Lighting/LightingData.hpp"
 #include "Surge/Graphics/Renderer/Lights.hpp"
+#include "Surge/Graphics/Sky/SkyAtmosphere.hpp"
 #include <atomic>
 #include <thread>
 
@@ -47,6 +48,8 @@ namespace Surge
         {
             glm::vec3 Albedo;   // Linear, the albedo map's average times the factor
             glm::vec3 Emission; // Linear radiance
+            bool DoubleSided;   // Lit and seen from behind too
+            bool LetsLightPass; // Translucent, or a cutout that is mostly holes: left out of the trace
         };
 
         struct BakeVolume
@@ -58,9 +61,10 @@ namespace Surge
 
         struct SkyInfo
         {
-            bool UseSky = false;     // Preetham sky (AmbientFromSky), else the ambient colors' gradient
-            glm::vec3 SunDirection;  // Toward the sun
-            float Turbidity, Exposure, Scale;
+            bool UseSky = false;     // The sky model (AmbientFromSky, its clouds left out), else the ambient colors' gradient
+            Sky::ViewParams Params;
+            Vector<glm::vec3> Table; // The sky by direction, filled by the worker (a march per ray would be slower than the BVH)
+            float Exposure, Scale;
             glm::vec3 SkyAmbient, HorizonAmbient, GroundAmbient;
         };
 

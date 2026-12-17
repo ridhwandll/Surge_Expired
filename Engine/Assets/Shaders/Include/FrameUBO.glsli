@@ -1,0 +1,17 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// The frame's camera and fog, one buffer for every pass. Mirrors FrameUBO in FrameBlackboard.hpp (std140)
+#ifndef FRAME_BINDING
+#define FRAME_BINDING 0
+#endif
+
+layout(std140, set = 0, binding = FRAME_BINDING) uniform FrameUBO
+{
+    mat4 View;
+    mat4 ViewProjection;
+    mat4 InverseViewProjection;
+    vec3 CameraPos;
+    float FogHeightFalloff; // Per meter, 0 = the same density at every height
+    vec4 FogColor;          // rgb: radiance, a: the most the fog may hide, 0 = no fog
+    vec4 FogGlow;           // rgb: radiance added toward the sun, a: density at the camera's height, per meter
+    vec4 FogSun;            // xyz: toward the sun, w: distance the fog starts at
+} uFrame;

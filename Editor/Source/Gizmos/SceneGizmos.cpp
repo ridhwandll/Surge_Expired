@@ -5,6 +5,8 @@
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
+#include "Surge/Graphics/RenderGraph/FrameBlackboard.hpp"
+#include "Surge/Graphics/Sky/SkyAtmosphere.hpp"
 #include "Gizmos/ParticleGizmos.hpp"
 #include "Utility/EditorUI.hpp"
 #include "Surge/Physics/Physics.hpp"
@@ -153,7 +155,7 @@ namespace Surge
 
         if(mSettings.ShowLightGizmos)
         {
-            // FollowSun lights point away from the first active environment's sun, like Scene::UpdateRendering submits them
+            // FollowSun lights point away from the first active environment's sun (or moon), like Scene::UpdateRendering submits them
             const EnvironmentComponent* activeEnv = nullptr;
             for(const auto& [entity, env] : registry.view<EnvironmentComponent>().each())
             {
@@ -181,7 +183,7 @@ namespace Surge
                     DrawSpotLight(glm::vec3(world[3]), glm::vec3(world[2]), light.Radius, light.InnerAngle, light.OuterAngle, color, thickness);
                 else
                 {
-                    const glm::vec3 forward = light.FollowSun && activeEnv ? -activeEnv->GetSunDirection() : glm::vec3(world[2]);
+                    const glm::vec3 forward = light.FollowSun && activeEnv ? -Sky::GetKeyLight(activeEnv->ToEnvironment()).Direction : glm::vec3(world[2]);
                     DrawDirectionalLight(glm::vec3(world[3]), forward, color, thickness);
                 }
             }

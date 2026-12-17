@@ -2,6 +2,7 @@
 #pragma once
 #include "Surge/Graphics/RHI/RHIFrameContext.hpp"
 #include "Surge/Graphics/RenderGraph/FrameBlackboard.hpp"
+#include "Surge/Graphics/Sky/SkyLut.hpp"
 #include <array>
 
 namespace Surge
@@ -12,7 +13,8 @@ namespace Surge
     /*
     * EnvironmentMap: environment lighting of a scene. The Renderer owns one for the scene (main graph + Scene/Game views), isolated
     * Editor views (previews) their own
-    *   Source    : RGBA16F cube + full mip chain: the sky (or the ambient colors' gradient) drawn per face, mips blitted
+    *   Sky       : the sky model baked into a small LUT (SkyLut), what SkyPass and the capture below draw. Runs with reflections off too
+    *   Source    : RGBA16F cube + full mip chain: the sky + clouds (or the ambient colors' gradient) drawn per face, mips blitted
     *   Specular  : B10G11R11 cube, mip m GGX prefiltered for roughness m / (mips - 1), filtered importance sampling of the source
     *   Irradiance: B10G11R11 IRRADIANCE_SIZE cube, cosine convolved
     * Specular + irradiance are double buffered: a rebuild writes the back pair while the graphs sample the front one, then they swap.
@@ -37,7 +39,7 @@ namespace Surge
         // Outside of render passes, before the graphs that sample the maps execute this frame
         void Update(const FrameContext& ctx, const Environnment& env, const ReflectionSettings& settings);
 
-        // The front maps for a graph's GeometryPass (handles, sampler, version, HasEnvironmentMap)
+        // The front maps for a graph's GeometryPass (handles, sampler, version, HasEnvironmentMap) and the sky LUT for its SkyPass
         void WriteTo(FrameBlackboard& blackBoard) const;
 
         Uint GetResolution() const { return mResolution; }
@@ -53,12 +55,13 @@ namespace Surge
         };
 
         void BuildTargets(Uint resolution);
+        void WriteCaptureSet();
         void WriteFilterSet(); // After BuildTargets: the filter set reads the new source cube
         void DestroyTargets();
         void RunStep(const FrameContext& ctx, Uint step, const Environnment& env);
         void Capture(const FrameContext& ctx, const Environnment& env);
         void Filter(const FrameContext& ctx, FramebufferHandle target, Uint face, int mode, float roughness, Uint sampleCount);
-        static uint64_t HashInputs(const Environnment& env);
+        uint64_t HashInputs(const Environnment& env) const;
 
     private:
         GraphicsRHI* mRHI = nullptr;
@@ -67,6 +70,8 @@ namespace Surge
         PipelineHandle mCapturePipeline; // RGBA16F target, every source face
         PipelineHandle mFilterPipeline;  // B10G11R11 target, specular mips + irradiance faces (same render pass)
         SamplerHandle mSampler;          // Trilinear, also what the graphs sample the front maps with
+        SkyLut mSky;
+        DescriptorSetHandle mCaptureSet; // The sky LUT and the cloud noise
         DescriptorSetHandle mFilterSet;  // The source cube, rewritten (new set) when the targets are rebuilt
 
         Uint mResolution = 0;

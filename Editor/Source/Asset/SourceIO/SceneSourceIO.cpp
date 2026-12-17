@@ -3,6 +3,7 @@
 #include "Surge/Asset/Format/Scene/SerializableComponents.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/ECS/Scene.hpp"
+#include "Surge/Graphics/Sky/SkyAtmosphere.hpp"
 #include "Surge/Utility/Filesystem.hpp"
 
 #include <glm/gtc/type_ptr.hpp>
@@ -58,7 +59,8 @@ namespace Surge
     // Enum Mappings
     NLOHMANN_JSON_SERIALIZE_ENUM(RuntimeCamera::ProjectionType, { {RuntimeCamera::ProjectionType::Perspective, "Perspective"}, {RuntimeCamera::ProjectionType::Orthographic, "Orthographic"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(LightType, { {LightType::POINT, "POINT"}, {LightType::DIRECTIONAL, "DIRECTIONAL"}, {LightType::SPOT, "SPOT"} });
-    NLOHMANN_JSON_SERIALIZE_ENUM(AntiAliasingMode, { {AntiAliasingMode::OFF, "OFF"}, {AntiAliasingMode::TAA, "TAA"} });
+    // The first name of a value is the one written: scenes saved while TAA was the desktop default load as SMAA
+    NLOHMANN_JSON_SERIALIZE_ENUM(AntiAliasingMode, { {AntiAliasingMode::OFF, "OFF"}, {AntiAliasingMode::SMAA, "SMAA"}, {AntiAliasingMode::SMAA, "TAA"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(RigidbodyType, { {RigidbodyType::STATIC, "STATIC"}, {RigidbodyType::DYNAMIC, "DYNAMIC"}, {RigidbodyType::KINEMATIC, "KINEMATIC"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(TextAlignment, { {TextAlignment::LEFT, "LEFT"}, {TextAlignment::CENTER, "CENTER"}, {TextAlignment::RIGHT, "RIGHT"} });
     NLOHMANN_JSON_SERIALIZE_ENUM(TextVerticalAlignment, { {TextVerticalAlignment::TOP, "TOP"}, {TextVerticalAlignment::CENTER, "CENTER"}, {TextVerticalAlignment::BOTTOM, "BOTTOM"}, {TextVerticalAlignment::BASELINE, "BASELINE"} });
@@ -560,6 +562,14 @@ namespace Surge
                 *reinterpret_cast<Ref<Asset>*>(dest) = LoadSerializedAsset(assetManager, AssetID(inJson.value(name, 0ULL)));
             else
                 Log<Severity::Warn>("DeserializeComponent: Unhandled type {} for field {}", type.GetFullName(), name);
+        }
+
+        // TODO:REMOVE
+        // (Rid) Scenes from before the Preetham sky was removed: its Turbidity becomes the atmosphere's Haze, the same mapping it already went through
+        if constexpr(std::is_same_v<XComponent, EnvironmentComponent>)
+        {
+            if(!inJson.contains("Haze") && inJson.contains("Turbidity") && inJson["Turbidity"].is_number())
+                comp.Haze = Sky::GetHazeFromTurbidity(inJson["Turbidity"].get<float>());
         }
     }
 

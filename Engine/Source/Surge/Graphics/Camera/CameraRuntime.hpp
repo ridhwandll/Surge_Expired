@@ -48,7 +48,7 @@ namespace Surge
         CameraSpline Spline;
         float Time = 0.0f; // Seconds into the move
         bool Playing = false;
-        bool Started = false;         // PlayOnStart handled
+        bool Started = false;
         bool EvaluatePending = false; // Progress was set from Lua: placed once more while stopped
     };
 

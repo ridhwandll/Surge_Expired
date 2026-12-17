@@ -42,7 +42,10 @@ namespace Surge
         MAT4,
         MAT3,
         BOOL,
-        STRUCT
+        STRUCT,
+        UINT2, // Stored in cooked shaders: append, never reorder
+        UINT3,
+        UINT4
     };
 
     // Represents Textures

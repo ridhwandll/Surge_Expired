@@ -47,6 +47,7 @@ namespace Surge
         // Empty = the mesh never hides anything (skinned meshes, tiny or open models)
         Vector<glm::vec3> OccluderPositions;
         Vector<uint32_t> OccluderIndices; // 3 per triangle
+        Vector<Uint> OccluderMaterials;   // Material slots of the submeshes it was made from, all SOLID when it was
     };
 
     class Mesh : public Asset
@@ -76,10 +77,10 @@ namespace Surge
         const AABB& GetRestBounds() const { return mRestBounds; } // Model space
         const Vector<VertexSkin>& GetSkin() const { return mSkin; } // Parallel to GetVertices(), skinned meshes only
 
-        bool HasOccluder() const { return !mOccluderIndices.empty(); }
+        bool CanOcclude() const; // Has a proxy, and every material in it is still SOLID
         const Vector<glm::vec3>& GetOccluderPositions() const { return mOccluderPositions; }
         const Vector<uint32_t>& GetOccluderIndices() const { return mOccluderIndices; }
-        const AABB& GetOccluderBounds() const { return mOccluderBounds; } // Model space, valid when HasOccluder()
+        const AABB& GetOccluderBounds() const { return mOccluderBounds; } // Model space, valid with a proxy
 
         // Model space position of a vertex as drawn without an animator: skinned with the rest palette, or through its submesh node
         glm::vec3 GetRestPosition(const Submesh& submesh, Uint vertexIndex) const;
@@ -123,6 +124,7 @@ namespace Surge
 
         Vector<glm::vec3> mOccluderPositions;
         Vector<uint32_t> mOccluderIndices;
+        Vector<Uint> mOccluderMaterials;
         AABB mOccluderBounds;
 
         Vector<Submesh> mSubmeshes;

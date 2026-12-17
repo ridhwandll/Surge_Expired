@@ -1096,10 +1096,17 @@ ShadingModel = {
     FULL_PBR = 1
 }
 
---- AntiAliasingSettings.Mode values (TAA renders on desktop with Full PBR only).
+--- AntiAliasingSettings.Mode values (SMAA renders on desktop only).
 AntiAliasingMode = {
     OFF = 0,
-    TAA = 1
+    SMAA = 1
+}
+
+--- Material.Surface values: how light gets through it.
+SurfaceType = {
+    SOLID = 0,
+    CUTOUT = 1,     -- Holes where the opacity is below AlphaCutoff: leaves, hair, fences
+    TRANSLUCENT = 2 -- See-through, blended by Opacity: glass, water, ghosts
 }
 
 --- PostProcessSettings.Tonemapper values (Full PBR only, the Mobile shading model always uses ACES).
@@ -2632,11 +2639,14 @@ function Application.IsFullscreen() end
 -- ==============================================================================
 
 --- Property names (Renderer3D): Albedo (Vec3), Metallic, Roughness, Reflectance, Emission (Vec3), EmissionIntensity (floats),
+--- Opacity (float, times the albedo map's alpha), AlphaCutoff (float, CUTOUT surfaces),
 --- UseAlbedoMap, UseNormalMap, UseMetallicMap, UseRoughnessMap, UseEmissionMap (ints). UseRoughnessMap: 1 = the map's green is
 --- roughness (glTF), 2 = it is smoothness (Unity style palettes such as Imphenzia PixPal)
 --- A material is a shared asset: editing one (from MeshC:GetMaterial) changes every mesh that uses it.
 --- The name must exist in the material's shader: a wrong name asserts in Debug builds and crashes Release builds.
 ---@class Material
+---@field Surface number SurfaceType: SOLID ignores Opacity, CUTOUT cuts holes, TRANSLUCENT blends (no shadow, drawn after everything solid)
+---@field DoubleSided boolean Draws the back of its triangles too: leaves, curtains, paper
 local Material = {}
 --- Re-uploads the material's values to the GPU. Not needed after the Set* functions, they do it themselves.
 function Material:MarkDirty() end
@@ -2747,10 +2757,6 @@ local SpriteRendererComponent = {}
 ---@field FieldOfView number Perspective vertical field of view in degrees (clamped to 1-170)
 local CameraComponent = {}
 
---- Tells the renderer the camera jumped (a cut or a teleport): temporal anti-aliasing starts over next frame instead of
---- blending the old view in. Costs nothing without TAA (mobile).
-function CameraComponent:Cut() end
-
 --- Options of CameraComponent:Shake. Every field is optional, other keys are ignored. Read once when Shake is called (the shake
 --- keeps its own copy), so one table can be kept and reused: reading it allocates nothing.
 ---@class CameraShakeOptions
@@ -2821,7 +2827,7 @@ DialogueShot = { OVER_SHOULDER = 0, CLOSE_UP = 1, TWO_SHOT = 2 }
 Camera = {}
 
 --- Makes 'camera' the game's camera (the only Primary one, Active). blendTime > 0 eases from the view on screen now into the
---- new camera's live pose (it may keep moving: a follow rig is caught up with), 0 (default) cuts and resets TAA's history.
+--- new camera's live pose (it may keep moving: a follow rig is caught up with), 0 (default) cuts.
 --- Blends follow the time scale. Switching mid blend starts the new one from the mixed view: no pop.
 ---   Camera.Switch(Scene.FindEntity("BalconyCam"), 1.5, CameraEasing.SINE_IN_OUT)
 ---@param camera Entity An entity with a CameraC
@@ -3043,15 +3049,40 @@ function MeshComponent:HasOverride(index) end
 ---@field ShadowBias number Scales the local shadow normal bias of this light
 local LightComponent = {}
 
---- Procedural sky (Preetham), sun position and ambient light of the scene. The first active one is used.
+--- Sky (sun, moon, stars, clouds), sun position and ambient light of the scene. The first active one is used.
+--- Animating Elevation/Azimuth is cheap: a day and night cycle is one line in OnUpdate.
 ---@class EnvironmentComponent
 ---@field Active boolean
----@field Elevation number Sun height above the horizon in degrees (0 = sunset, 90 = noon)
+---@field Elevation number Sun height above the horizon in degrees (0 = sunset, 90 = noon, below 0 = night)
 ---@field Azimuth number Sun compass direction in degrees
----@field Turbidity number Haze: 2 = clear sky, higher = hazier and more orange
+---@field Haze number 1 = clear sky, higher = hazier: a wider glow around the sun, a more orange low sun
 ---@field Exposure number Brightness of the visible sky
 ---@field SunIntensity number Brightness of the sun disk
 ---@field EnableSunDisk boolean Draws the sun in the sky
+---@field SunSize number Radius of the sun's disk in degrees
+---@field SunGlow number Strength of the glare around the sun
+---@field SunLightFromSky boolean FollowSun lights take the sunlight's color, and shine from the moon at night
+---@field StarIntensity number Brightness of the stars (at night)
+---@field MoonIntensity number Brightness of the moon and its light (at night)
+---@field MoonSize number Radius of the moon in degrees
+---@field MoonOppositeSun boolean A full moon opposite the sun. Off: placed by MoonElevation/MoonAzimuth
+---@field MoonElevation number Moon height above the horizon in degrees (MoonOppositeSun off)
+---@field MoonAzimuth number Moon compass direction in degrees (MoonOppositeSun off)
+---@field Clouds boolean Draws clouds
+---@field CloudCoverage number 0 = clear sky, 1 = overcast
+---@field CloudDensity number How thick and opaque the clouds are
+---@field CloudSize number Higher = bigger clouds
+---@field CloudSpeed number Wind speed (0 = still)
+---@field CloudDirection number Compass direction the wind blows to, in degrees
+---@field Fog boolean Hides the distance, on 3D geometry, the sky and particles (world space sprites and text stay clear)
+---@field FogDensity number Per meter at FogHeight: at 0.02 half of what is 35 meters away is gone
+---@field FogHeight number World height FogDensity is measured at
+---@field FogHeightFalloff number How fast it thins out above FogHeight (0 = the same everywhere, the sky is gone too)
+---@field FogStart number Meters around the camera without fog
+---@field FogMaxOpacity number 0 - 1, below 1 the sky and far mountains stay visible
+---@field FogColorFromSky boolean The color of the horizon, following the time of day
+---@field FogColor Vec3 Its color when FogColorFromSky is off
+---@field FogSunGlow number How much brighter the fog is toward the sun
 ---@field AmbientFromSky boolean Diffuse ambient from the sky instead of SkyAmbient/HorizonAmbient (needs Reflections enabled)
 ---@field SkyLightIntensity number Scales the sky's diffuse light (AmbientFromSky), apart from the visible sky's Exposure
 ---@field SkyAmbient Vec3 Ambient color from above (when AmbientFromSky is off)
@@ -3130,6 +3161,19 @@ function BloomSettings:ApplyQualityPreset(quality) end
 ---@field ShowAOOnly boolean Debug view, not saved
 local PostProcessSettings = {}
 
+--- The look of the film over the finished scene (not the UI), works with both shading models. Cheap to animate from a script.
+---@class ColorGradingSettings
+---@field Enable boolean
+---@field Temperature number -100 (blue, cold) to 100 (orange, warm)
+---@field Tint number -100 (green) to 100 (magenta)
+---@field Filter Vec3 Multiplies the colors, 1, 1, 1 = unchanged
+---@field Saturation number 0 = black and white, 1 = unchanged
+---@field Contrast number Around mid grey, 1 = unchanged
+---@field Lift Vec3 Added to the shadows, 0, 0, 0 = unchanged
+---@field Gamma Vec3 Midtones, higher = brighter, 1, 1, 1 = unchanged
+---@field Gain Vec3 Scales the highlights, 1, 1, 1 = unchanged
+local ColorGradingSettings = {}
+
 --- Environment lighting: the sky captured into a cube map, prefiltered for reflections and convolved for the sky's diffuse light.
 --- Rebuilt only when the sky or the ambient colors change
 ---@class ReflectionSettings
@@ -3139,12 +3183,10 @@ local PostProcessSettings = {}
 ---@field TimeSliced boolean Spreads a rebuild over 8 frames (a moving sun costs a slice per frame) instead of one
 local ReflectionSettings = {}
 
---- Temporal anti-aliasing (desktop + Full PBR only, ignored on phones).
+--- Anti-aliasing of the 3D scene (desktop only, ignored on phones).
 ---@class AntiAliasingSettings
 ---@field Mode number AntiAliasingMode
----@field Sharpness number 0 - 1, contrast adaptive sharpening after the resolve
----@field HistoryFeedback number 0.8 - 0.98, history weight of a still pixel (higher = smoother, more ghosting)
----@field TextureLodBias number -1 - 0, sharper material textures while TAA runs
+---@field EdgeThreshold number 0.05 - 0.2, brightness step that counts as an edge (lower smooths fainter edges, costs more)
 local AntiAliasingSettings = {}
 
 --- Shadows of point and spot lights with CastShadows (desktop + Full PBR only).
@@ -3179,6 +3221,7 @@ local ProbeSettings = {}
 ---@field RenderScale number 0.5 - 1, resolution of the 3D scene (UI and post-processing stay at full resolution)
 ---@field MaxLights integer Lights used per frame (directional first, then the nearest point/spot lights): at most 64 under Mobile shading, 1024 under Full PBR (clustered)
 ---@field ClusterDistance number Full PBR: meters the light clusters' depth slices cover (10 - 2000, default 150), farther pixels share the last slice
+---@field ShowClusters boolean Debug: a heat map of the lights per cluster (Full PBR), not saved
 ---@field Shading number ShadingModel of the main pass. FULL_PBR (Desktop default) only renders on desktop, the Mobile profile always uses MOBILE
 ---@field MaxParticles integer Live particle budget of the whole scene
 ---@field EmissionQuality number 0.1 - 1, scales every emission rate and burst count (fewer particles on weak devices)
@@ -3187,6 +3230,7 @@ local ProbeSettings = {}
 ---@field AO AmbientOcclusionSettings
 ---@field Bloom BloomSettings
 ---@field PostProcess PostProcessSettings
+---@field ColorGrading ColorGradingSettings
 ---@field AntiAliasing AntiAliasingSettings
 ---@field LocalShadows LocalShadowSettings
 ---@field Occlusion OcclusionSettings

@@ -1,5 +1,6 @@
 //SURGE:[Shader: Vertex]
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Particles are pulled from storage buffers (ParticlePass), no vertex input: 6 vertices per particle
 struct ParticleRecord
@@ -26,14 +27,8 @@ struct EmitterData
     float _pad0, _pad1, _pad2;
 };
 
-layout(std140, set = 0, binding = 0) uniform FrameUBO
-{
-    mat4 View;
-    mat4 ViewProjection;
-    mat4 InverseViewProjection;
-    vec3 CameraPos;
-    float _pad;
-} uFrame;
+#include "Include/FrameUBO.glsli"
+#include "Include/Fog.glsli"
 
 layout(std430, set = 0, binding = 1) readonly buffer Particles
 {
@@ -54,6 +49,7 @@ layout(location = 0) out vec2 vUV0;
 layout(location = 1) out vec2 vUV1;
 layout(location = 2) out vec4 vColor;
 layout(location = 3) flat out vec3 vParams; // Frame blend, additive amount, emissive intensity
+layout(location = 4) flat out vec3 vFog;    // Light the fog in front of the particle adds
 
 const uint MODE_BILLBOARD = 0u;
 const uint MODE_STRETCHED = 1u;
@@ -138,6 +134,17 @@ void main()
 
     vColor = unpackUnorm4x8(particle.Color);
     vParams = vec3(emitter.FrameBlending != 0u ? fract(frame) : 0.0, emitter.AdditiveAmount, emitter.EmissiveIntensity);
+
+    // Fogged as a whole at its center, the fragment stage pays one multiply add
+    vFog = vec3(0.0);
+    if(uFrame.FogColor.a > 0.0)
+    {
+        float distanceToCamera = length(toCamera);
+        vec3 ray = -toCamera / max(distanceToCamera, 1e-4);
+        float fog = GetFogAmount(ray, distanceToCamera);
+        vFog = GetFogColor(ray) * fog;
+        vParams.z *= 1.0 - fog;
+    }
 }
 
 //SURGE:[Shader: Fragment]
@@ -149,6 +156,7 @@ layout(location = 0) in vec2 vUV0;
 layout(location = 1) in vec2 vUV1;
 layout(location = 2) in vec4 vColor;
 layout(location = 3) flat in vec3 vParams;
+layout(location = 4) flat in vec3 vFog;
 
 layout(location = 0) out vec4 outColor;
 
@@ -163,5 +171,7 @@ void main()
     color *= texel;
 
     // Premultiplied alpha (ONE, ONE_MINUS_SRC_ALPHA): additive particles keep their color but stop occluding what is behind them
-    outColor = vec4(color.rgb * color.a * vParams.z, color.a * (1.0 - vParams.y));
+    // The fog covers as much as the particle does: an additive one only dims in it
+    float coverage = color.a * (1.0 - vParams.y);
+    outColor = vec4(color.rgb * color.a * vParams.z + vFog * coverage, coverage);
 }

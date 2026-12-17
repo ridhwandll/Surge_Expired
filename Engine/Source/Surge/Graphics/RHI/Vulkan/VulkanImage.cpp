@@ -83,7 +83,19 @@ namespace Surge
 
         VmaAllocator allocator = rhi.GetAllocator();
         VmaAllocationInfo allocInfo;
-        VK_CALL(vmaCreateImage(allocator, &imageInfo, &allocCreateInfo, &entry.Image, &entry.Allocation, &allocInfo));
+        if(desc.Transient)
+        {
+            // Desktop GPUs have no lazily allocated memory: the image keeps its TRANSIENT usage in ordinary device memory
+            SG_ASSERT(!(desc.Usage & (ImageUsage::SAMPLED | ImageUsage::STORAGE | ImageUsage::TRANSFER_SRC | ImageUsage::TRANSFER_DST)), "ImageDesc: a transient image can only be an attachment");
+            if(vmaCreateImage(allocator, &imageInfo, &allocCreateInfo, &entry.Image, &entry.Allocation, &allocInfo) != VK_SUCCESS)
+            {
+                allocCreateInfo = {};
+                allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+                VK_CALL(vmaCreateImage(allocator, &imageInfo, &allocCreateInfo, &entry.Image, &entry.Allocation, &allocInfo));
+            }
+        }
+        else
+            VK_CALL(vmaCreateImage(allocator, &imageInfo, &allocCreateInfo, &entry.Image, &entry.Allocation, &allocInfo));
         entry.Size = allocInfo.size;
 
         // VkImageView
@@ -170,13 +182,19 @@ namespace Surge
 
     void VulkanImage::TransitionLayout(VkCommandBuffer cmd, ImageEntry& entry, VkImageLayout newLayout)
     {
-        if(entry.Layout == newLayout)
-        {
-            //Log<Severity::Warn>("Trying to call VulkanImage::TransitionLayout while entry.Layout = newLayout!");
-            return;
-        }
+        VkImageMemoryBarrier barrier;
+        VkPipelineStageFlags srcStages = 0;
+        VkPipelineStageFlags dstStages = 0;
+        if(MakeLayoutBarrier(entry, newLayout, barrier, srcStages, dstStages))
+            vkCmdPipelineBarrier(cmd, srcStages, dstStages, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+    }
 
-        VkImageMemoryBarrier barrier = {};
+    bool VulkanImage::MakeLayoutBarrier(ImageEntry& entry, VkImageLayout newLayout, VkImageMemoryBarrier& barrier, VkPipelineStageFlags& srcStages, VkPipelineStageFlags& dstStages)
+    {
+        if(entry.Layout == newLayout)
+            return false;
+
+        barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         barrier.oldLayout = entry.Layout;
         barrier.newLayout = newLayout;
@@ -287,8 +305,10 @@ namespace Surge
             break;
         }
 
-        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        srcStages |= srcStage;
+        dstStages |= dstStage;
         entry.Layout = newLayout;
+        return true;
     }
 
     void VulkanImage::UploadCompressedData(VulkanRHI& rhi, ImageHandle h, const MipUploadData* mips, Uint mipCount)

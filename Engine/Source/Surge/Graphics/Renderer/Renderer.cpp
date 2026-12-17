@@ -8,12 +8,13 @@
 #include "Surge/Graphics/RenderGraph/Passes/PostProcessPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/SwapchainPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/SkyPass.hpp"
+#include "Surge/Graphics/RenderGraph/Passes/TransparentPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/ShadowPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/UIOverlayPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/AmbientOcclusionPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/BloomPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/ParticlePass.hpp"
-#include "Surge/Graphics/RenderGraph/Passes/TAAPass.hpp"
+#include "Surge/Graphics/RenderGraph/Passes/SMAAPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/LocalShadowPass.hpp"
 #include "Surge/Graphics/Renderer/DFGLut.hpp"
 
@@ -27,33 +28,18 @@
 namespace Surge
 {
     static constexpr Uint INITIAL_SKIN_MATRIX_CAPACITY = 256; // 12 KB per frame in flight, grows on demand
-    static constexpr Uint TEMPORAL_SAMPLE_COUNT = 8;          // Jitter positions TAA cycles through
-
-    // (Rid) Radical inverse in a base: Halton(2) and Halton(3) together spread 8 sub-pixel offsets evenly, no clumps like random ones
-    static float Halton(Uint index, Uint base)
-    {
-        float result = 0.0f;
-        float fraction = 1.0f;
-        while(index > 0)
-        {
-            fraction /= static_cast<float>(base);
-            result += fraction * static_cast<float>(index % base);
-            index /= base;
-        }
-        return result;
-    }
 
     // Appends a palette to a blackboard's skin matrices, INVALID_SKIN_OFFSET past the frame's budget
     static Uint PushPalette(FrameBlackboard& blackBoard, const SkinMatrix* palette, Uint paletteSize)
     {
-        const size_t used = blackBoard.SkinMatrices.size();
-        if(paletteSize == 0 || used + paletteSize > blackBoard.Animation.MaxSkinMatrices)
+        const size_t used = blackBoard.Submissions.SkinMatrices.size();
+        if(paletteSize == 0 || used + paletteSize > blackBoard.Settings.Animation.MaxSkinMatrices)
         {
-            blackBoard.AnimationStatistics.OverBudget++;
+            blackBoard.Stats.Animation.OverBudget++;
             return INVALID_SKIN_OFFSET;
         }
 
-        blackBoard.SkinMatrices.insert(blackBoard.SkinMatrices.end(), palette, palette + paletteSize); // Capacity is kept across frames
+        blackBoard.Submissions.SkinMatrices.insert(blackBoard.Submissions.SkinMatrices.end(), palette, palette + paletteSize); // Capacity is kept across frames
         return static_cast<Uint>(used);
     }
 
@@ -72,8 +58,14 @@ namespace Surge
         mShaderManager.Load("UI.glsl");
         mShaderManager.Load("Renderer3D.glsl");
         mShaderManager.Load("PostProcess.glsl");
-        mShaderManager.Load("PreethamSky.glsl");
+        mShaderManager.Load("Sky.glsl");
+        mShaderManager.Load("SkyTransmittance.glsl");
+        mShaderManager.Load("SkyMultiScattering.glsl");
+        mShaderManager.Load("SkyView.glsl");
+        mShaderManager.Load("CloudNoise.glsl");
         mShaderManager.Load("Shadow.glsl");
+        mShaderManager.Load("ShadowCutout.glsl");
+        mShaderManager.Load("ShadowCutoutSkinned.glsl");
         mShaderManager.Load("AOLinearDepth.glsl");
         mShaderManager.Load("GTAO.glsl");
         mShaderManager.Load("AOBlur.glsl");
@@ -89,10 +81,9 @@ namespace Surge
             mShaderManager.Load("Renderer3DPBR.glsl");
             mShaderManager.Load("Renderer3DSkinnedPBR.glsl");
             mShaderManager.Load("PostProcessPBR.glsl");
-            mShaderManager.Load("TAA.glsl");
-            mShaderManager.Load("Velocity.glsl");
-            mShaderManager.Load("VelocitySkinned.glsl");
-            mShaderManager.Load("TAASharpen.glsl");
+            mShaderManager.Load("SMAAEdges.glsl");
+            mShaderManager.Load("SMAAWeights.glsl");
+            mShaderManager.Load("SMAABlend.glsl");
         }
 
         mRHI = CreateScope<GraphicsRHI>();
@@ -111,7 +102,7 @@ namespace Surge
             samplerDesc.WrapV = WrapMode::REPEAT;
             samplerDesc.Anisotropy = true;
             samplerDesc.MaxAniso = 4;
-            blackBoard.DefaultSampler = mRHI->CreateSampler(samplerDesc);
+            blackBoard.Resources.DefaultSampler = mRHI->CreateSampler(samplerDesc);
         }
         {
             SamplerDesc samplerDesc = {};
@@ -121,7 +112,7 @@ namespace Surge
             samplerDesc.Mip = MipmapMode::NEAREST;
             samplerDesc.WrapU = WrapMode::CLAMP;
             samplerDesc.WrapV = WrapMode::CLAMP;
-            blackBoard.TextSampler = mRHI->CreateSampler(samplerDesc);
+            blackBoard.Resources.TextSampler = mRHI->CreateSampler(samplerDesc);
         }
         {
             SamplerDesc samplerDesc = {};
@@ -131,7 +122,7 @@ namespace Surge
             samplerDesc.Mip = MipmapMode::NEAREST;
             samplerDesc.WrapU = WrapMode::CLAMP;
             samplerDesc.WrapV = WrapMode::CLAMP;
-            blackBoard.PointClampSampler = mRHI->CreateSampler(samplerDesc);
+            blackBoard.Resources.PointClampSampler = mRHI->CreateSampler(samplerDesc);
         }
         {
             SamplerDesc samplerDesc = {};
@@ -141,7 +132,7 @@ namespace Surge
             samplerDesc.Mip = MipmapMode::NEAREST;
             samplerDesc.WrapU = WrapMode::CLAMP;
             samplerDesc.WrapV = WrapMode::CLAMP;
-            blackBoard.LinearClampSampler = mRHI->CreateSampler(samplerDesc);
+            blackBoard.Resources.LinearClampSampler = mRHI->CreateSampler(samplerDesc);
         }
 
         Byte whitePixel[] = { 255, 255, 255, 255 };
@@ -154,8 +145,8 @@ namespace Surge
         texDesc.InitialData = whitePixel;
         texDesc.GenerateImGuiID = true;
         texDesc.DataSize = sizeof(whitePixel);
-        texDesc.Sampler = blackBoard.DefaultSampler;
-        blackBoard.WhiteImage = mRHI->CreateImage(texDesc);
+        texDesc.Sampler = blackBoard.Resources.DefaultSampler;
+        blackBoard.Resources.WhiteImage = mRHI->CreateImage(texDesc);
 
         // Default particle: white with a soft round alpha falloff
         {
@@ -181,8 +172,8 @@ namespace Surge
             particleDesc.DebugName = "ParticleDefaultTexture";
             particleDesc.InitialData = pixels.data();
             particleDesc.DataSize = static_cast<Uint>(pixels.size());
-            particleDesc.Sampler = blackBoard.LinearClampSampler;
-            blackBoard.ParticleDefaultImage = mRHI->CreateImage(particleDesc);
+            particleDesc.Sampler = blackBoard.Resources.LinearClampSampler;
+            blackBoard.Resources.ParticleDefaultImage = mRHI->CreateImage(particleDesc);
         }
 
         BufferDesc frameUBODesc = {};
@@ -191,20 +182,20 @@ namespace Surge
         frameUBODesc.DebugName = "FrameUBO";
         frameUBODesc.Size = sizeof(FrameUBO);
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            blackBoard.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
+            blackBoard.Resources.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
         CreateSkinBuffers(blackBoard, "SkinMatrices");
 
         // Before the passes set up: GeometryPass binds it in the Full PBR lighting set. Built once, every graph shares it
         if constexpr(FULL_PBR_AVAILABLE)
-            blackBoard.DFGLut = DFGLut::Create(*mRHI, blackBoard.LinearClampSampler);
+            blackBoard.Resources.DFGLut = DFGLut::Create(*mRHI, blackBoard.Resources.LinearClampSampler);
 
         // Before the passes set up: GeometryPass writes the maps into its descriptor sets
-        mEnvironmentMap.Initialize(mRHI.get(), mShaderManager, blackBoard.Reflections.Resolution, "Environment");
+        mEnvironmentMap.Initialize(mRHI.get(), mShaderManager, blackBoard.Settings.Reflections.Resolution, "Environment");
         mEnvironmentMap.WriteTo(blackBoard);
 
         AddScenePasses(mMainRenderGraph, true);
         mMainRenderGraph.AddPass<SwapchainPass>();
-        mMainRenderGraph.Setup(MakeGraphContext());
+        mMainRenderGraph.Setup(MakeGraphContext(RHISettings::RENDER_TO_SWAPCHAIN)); // Player: PostProcess + UI draw into the swapchain
         mMainRenderGraph.Compile();
 
         mUIManager.Initialize();
@@ -215,12 +206,13 @@ namespace Surge
         graph.AddPass<ShadowPass>();
         if constexpr(FULL_PBR_AVAILABLE)
             graph.AddPass<LocalShadowPass>();  // Desktop only, before GeometryPass: it sets the lights' ShadowIndex and creates the atlas set 2 binds
-        graph.AddPass<GeometryPass>();
+        GeometryPass* geometry = graph.AddPass<GeometryPass>();
         graph.AddPass<SkyPass>();
+        graph.AddPass<TransparentPass>(*geometry); // Over the sky, under the sprites and the particles
         graph.AddPass<Renderer2DPass>();
         graph.AddPass<ParticlePass>();         // After the opaque passes: no depth writes, premultiplied alpha
         if constexpr(FULL_PBR_AVAILABLE)
-            graph.AddPass<TAAPass>();          // Desktop only, after GeometryPass (resizes after the main depth it loads), before AO/Bloom read the color
+            graph.AddPass<SMAAPass>();         // Desktop only, over the finished scene color, before PostProcessPass (consumes the anti-aliased one)
         graph.AddPass<AmbientOcclusionPass>(); // After GeometryPass (needs MainPassDepthImage), before PostProcessPass (consumes AOImage)
         graph.AddPass<BloomPass>();            // After GeometryPass (needs MainPassColorImage), before PostProcessPass (consumes BloomImage)
         graph.AddPass<PostProcessPass>();
@@ -228,15 +220,16 @@ namespace Surge
             graph.AddPass<UIOverlayPass>();
     }
 
-    RenderGraphContext Renderer::MakeGraphContext()
+    RenderGraphContext Renderer::MakeGraphContext(bool outputIsSwapchain)
     {
         RenderGraphContext context;
         context.RHI = mRHI.get();
         context.Shaders = &mShaderManager;
-        context.TextSampler = mMainRenderGraph.GetBlackboard().TextSampler;
+        context.TextSampler = mMainRenderGraph.GetBlackboard().Resources.TextSampler;
         context.WindowSize = mWindow->GetSize();
         context.ImGuiEnabled = mImGuiEnabled;
         context.DeferToFrameEnd = &Core::AddFrameEndCallback;
+        context.OutputIsSwapchain = outputIsSwapchain;
         return context;
     }
 
@@ -244,48 +237,57 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("Renderer::BeginFrame(Camera)");
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
-        blackBoard.Env.HasEnvironment = false; //SHOULD we do it here? Seems hacky
-        blackBoard.BakedLighting = nullptr;    // (Rid) Submitted again by the scene with its Environment, like Env
+        blackBoard.Submissions.Env.HasEnvironment = false; //SHOULD we do it here? Seems hacky
+        blackBoard.Submissions.BakedLighting = nullptr;    // (Rid) Submitted again by the scene with its Environment, like Env
 
         // Camera setup
         if (!RHISettings::RENDER_TO_SWAPCHAIN)
         {
-            blackBoard.ScreenWidth = mScreenSize.x;
-            blackBoard.ScreenHeight = mScreenSize.y;
+            blackBoard.Camera.ScreenWidth = mScreenSize.x;
+            blackBoard.Camera.ScreenHeight = mScreenSize.y;
 
             // The main scene isn't drawn, its screen size only feeds the UI layout: the view that shows the UI decides it
             const RenderView* uiView = mMainRenderGraph.IsSceneEnabled() ? nullptr : FindView(mUIView);
             if(uiView && uiView->Size.x > 0 && uiView->Size.y > 0)
             {
-                blackBoard.ScreenWidth = static_cast<float>(uiView->Size.x);
-                blackBoard.ScreenHeight = static_cast<float>(uiView->Size.y);
+                blackBoard.Camera.ScreenWidth = static_cast<float>(uiView->Size.x);
+                blackBoard.Camera.ScreenHeight = static_cast<float>(uiView->Size.y);
             }
         }
         else
         {
             glm::vec2 windowSize = mWindow->GetSize();
-            blackBoard.ScreenWidth = windowSize.x; blackBoard.ScreenHeight = windowSize.y;
+            blackBoard.Camera.ScreenWidth = windowSize.x; blackBoard.Camera.ScreenHeight = windowSize.y;
         }
 
-        blackBoard.ViewMatrix = viewMatrix;
-        blackBoard.ProjectionMatrix = projectionMatrix;
-        blackBoard.ViewProjection = blackBoard.ProjectionMatrix * blackBoard.ViewMatrix;
-        blackBoard.InverseViewProjection = glm::inverse(blackBoard.ViewProjection);
-        blackBoard.CameraPosition = glm::inverse(viewMatrix)[3];
-        blackBoard.CameraNearFarPlane = cameraNearFar;
-        blackBoard.CameraRight = { viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] };
-        blackBoard.CameraUp = { viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] };
-        blackBoard.CameraFrustum.Extract(blackBoard.ViewProjection);
-
-        FrameUBO frameData = {};
-        frameData.View = blackBoard.ViewMatrix;
-        frameData.ViewProjection = blackBoard.ViewProjection;
-        frameData.InverseViewProjection = blackBoard.InverseViewProjection;
-        frameData.CameraPos = blackBoard.CameraPosition;
-        PrepareTemporal(blackBoard, frameData, mMainRenderGraph.IsSceneEnabled());
+        blackBoard.Camera.View = viewMatrix;
+        blackBoard.Camera.Projection = projectionMatrix;
+        blackBoard.Camera.ViewProjection = blackBoard.Camera.Projection * blackBoard.Camera.View;
+        blackBoard.Camera.InverseViewProjection = glm::inverse(blackBoard.Camera.ViewProjection);
+        blackBoard.Camera.Position = glm::inverse(viewMatrix)[3];
+        blackBoard.Camera.NearFar = cameraNearFar;
+        blackBoard.Camera.Right = { viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] };
+        blackBoard.Camera.Up = { viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] };
+        blackBoard.Camera.Frustum_.Extract(blackBoard.Camera.ViewProjection);
 
         mCurrentFrameCtx = mRHI->BeginFrame();
-        mRHI->UploadBuffer(blackBoard.FrameUBOs[mCurrentFrameCtx.FrameIndex], &frameData, sizeof(FrameUBO));
+    }
+
+    void Renderer::UploadFrameUBO(const FrameBlackboard& blackBoard)
+    {
+        const FrameCamera& camera = blackBoard.Camera;
+        const Sky::FogParams fog = Sky::GetFog(blackBoard.Submissions.Env, blackBoard.Resources.SkyHorizon, camera.Position);
+
+        FrameUBO data = {};
+        data.View = camera.View;
+        data.ViewProjection = camera.ViewProjection;
+        data.InverseViewProjection = camera.InverseViewProjection;
+        data.CameraPos = camera.Position;
+        data.FogHeightFalloff = fog.HeightFalloff;
+        data.FogColor = fog.Color;
+        data.FogGlow = fog.Glow;
+        data.FogSun = fog.Sun;
+        mRHI->UploadBuffer(blackBoard.Resources.FrameUBOs[mCurrentFrameCtx.FrameIndex], &data, sizeof(FrameUBO));
     }
 
     void Renderer::EndFrame()
@@ -299,8 +301,9 @@ namespace Surge
 
         // Outside of any render pass, before every graph that samples the maps. Records nothing while the environment stays the same
         FrameBlackboard& mainBlackBoard = mMainRenderGraph.GetBlackboard();
-        mEnvironmentMap.Update(mCurrentFrameCtx, mainBlackBoard.Env, mainBlackBoard.Reflections);
+        mEnvironmentMap.Update(mCurrentFrameCtx, mainBlackBoard.Submissions.Env, mainBlackBoard.Settings.Reflections);
         mEnvironmentMap.WriteTo(mainBlackBoard);
+        UploadFrameUBO(mainBlackBoard); // After the scene submitted its environment: the fog is in it
 
         if(!mViews.empty())
             ExecuteViews();
@@ -310,7 +313,6 @@ namespace Surge
         mRHI->CmdBeginGPUScope(mCurrentFrameCtx, "Main Graph");
         mMainRenderGraph.Execute(mCurrentFrameCtx);
         mRHI->CmdEndGPUScope(mCurrentFrameCtx);
-        FinishTemporal(mainBlackBoard);
 
         mRHI->EndFrame(mCurrentFrameCtx); // Stops command buffer recording & presents image to swapchain
         if(timed)
@@ -320,80 +322,12 @@ namespace Surge
         }
 
         const FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
-        mLastFrameCounts = { .Meshes = static_cast<Uint>(blackBoard.MeshList.size()), .Lights = static_cast<Uint>(blackBoard.LightList.size()),
-                             .Sprites = static_cast<Uint>(blackBoard.QuadList.size()), .Texts = static_cast<Uint>(blackBoard.TextList.size()),
-                             .UIItems = static_cast<Uint>(blackBoard.UISpriteList.size() + blackBoard.UITextList.size()) };
+        mLastFrameCounts = { .Meshes = static_cast<Uint>(blackBoard.Submissions.MeshList.size()), .Lights = static_cast<Uint>(blackBoard.Submissions.LightList.size()),
+                             .Sprites = static_cast<Uint>(blackBoard.Submissions.QuadList.size()), .Texts = static_cast<Uint>(blackBoard.Submissions.TextList.size()),
+                             .UIItems = static_cast<Uint>(blackBoard.Submissions.UISpriteList.size() + blackBoard.Submissions.UITextList.size()) };
         mMainRenderGraph.ClearLists();
-        mMainRenderGraph.GetBlackboard().HasDirectionalLight = false; // Follows LightList: no sun next frame = no shadow cascades rendered
+        mMainRenderGraph.GetBlackboard().Submissions.HasDirectionalLight = false; // Follows LightList: no sun next frame = no shadow cascades rendered
         mOverlayMark.Set = false;
-        mLastMeshIndex = UINT32_MAX;
-        mFrameNumber++;
-    }
-
-    void Renderer::PrepareTemporal(FrameBlackboard& blackBoard, FrameUBO& frameData, bool allowed)
-    {
-        // (Rid) Settings are last frame's here (the scene submits them after BeginFrame), one frame late is fine for a toggle
-        blackBoard.TemporalAA = allowed && ResolveTemporalAA(blackBoard.AntiAliasing.Mode, ResolveShadingModel(blackBoard.Lighting.Shading));
-        frameData.TextureLodBias = 0.0f;
-        if(!blackBoard.TemporalAA)
-        {
-            blackBoard.HasTemporalHistory = false;
-            blackBoard.TemporalJitter = glm::vec2(0.0f);
-            blackBoard.JitteredViewProjection = blackBoard.ViewProjection;
-            return;
-        }
-
-        // The history is only worth keeping when this graph ran TAA the frame right before (a hidden Editor view skips frames)
-        const bool continuous = blackBoard.TemporalLastFrame + 1 == mFrameNumber;
-        blackBoard.HasTemporalHistory = blackBoard.HasTemporalHistory && continuous && !blackBoard.TemporalResetRequested;
-        blackBoard.TemporalResetRequested = false;
-        blackBoard.PreviousViewProjection = continuous ? blackBoard.LastViewProjection : blackBoard.ViewProjection;
-
-        // Sub-pixel offset of this frame, in NDC (2 / size = one pixel). Added to clip space x/y scaled by w: a translation after the projection
-        blackBoard.TemporalFrameIndex = (blackBoard.TemporalFrameIndex + 1) % TEMPORAL_SAMPLE_COUNT;
-        const Uint sample = blackBoard.TemporalFrameIndex + 1; // Halton index 0 is (0, 0)
-        const ImageDesc& sceneDesc = mRHI->GetDesc(blackBoard.MainPassColorImage);
-        const glm::vec2 sceneSize = glm::vec2(static_cast<float>(sceneDesc.Width), static_cast<float>(sceneDesc.Height));
-        blackBoard.TemporalJitter = (glm::vec2(Halton(sample, 2), Halton(sample, 3)) - 0.5f) * 2.0f / sceneSize;
-
-        glm::mat4 jitter = glm::mat4(1.0f);
-        jitter[3][0] = blackBoard.TemporalJitter.x;
-        jitter[3][1] = blackBoard.TemporalJitter.y;
-        blackBoard.JitteredViewProjection = jitter * blackBoard.ViewProjection;
-
-        // Only the FrameUBO is jittered: culling, picking and the blackboard's matrices keep the real camera
-        frameData.ViewProjection = blackBoard.JitteredViewProjection;
-        frameData.InverseViewProjection = glm::inverse(blackBoard.JitteredViewProjection);
-        frameData.TextureLodBias = blackBoard.AntiAliasing.TextureLodBias;
-    }
-
-    void Renderer::FinishTemporal(FrameBlackboard& blackBoard)
-    {
-        if(!blackBoard.TemporalAA)
-            return;
-
-        // A resize queued for this frame's end clears HasTemporalHistory again after this (TAAPass::Resize)
-        blackBoard.HasTemporalHistory = true;
-        blackBoard.TemporalLastFrame = mFrameNumber;
-        blackBoard.LastViewProjection = blackBoard.ViewProjection;
-    }
-
-    void Renderer::SubmitMotion(const glm::mat4& previousTransform)
-    {
-        if(!mWantsMotionVectors || mLastMeshIndex == UINT32_MAX)
-            return;
-
-        FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
-        SG_ASSERT(mLastMeshIndex < blackBoard.MeshList.size(), "[Renderer] SubmitMotion: the last mesh index is past the mesh list");
-        blackBoard.MotionList.emplace_back(MotionSubmitCmd { previousTransform, mLastMeshIndex });
-        mLastMeshIndex = UINT32_MAX; // One motion per submission
-    }
-
-    void Renderer::ResetTemporalHistory()
-    {
-        mMainRenderGraph.GetBlackboard().TemporalResetRequested = true;
-        for(Scope<RenderView>& view : mViews)
-            view->Graph->GetBlackboard().TemporalResetRequested = true;
     }
 
     const Ref<Font>& Renderer::GetEngineFont()
@@ -421,12 +355,6 @@ namespace Surge
         mMainRenderGraph.OnWindowResize(width, height);
     }
 
-    void Renderer::ForceResize(Uint width, Uint height)
-    {
-        mScreenSize = { width, height };
-        mMainRenderGraph.ForceResize(width, height);
-    }
-
     void Renderer::SubmitRenderSettings(const RenderSettings& settings)
     {
         if(mHasAppliedSettings && settings == mAppliedSettings)
@@ -435,54 +363,23 @@ namespace Surge
         mAppliedSettings = settings;
         mHasAppliedSettings = true;
 
-        // Passes compare these with what they built and rebuild their targets themselves (shadow atlas, AO targets, bloom chain)
+        // Passes compare these with what they built and rebuild their targets themselves (shadow atlas, AO targets, bloom chain),
+        // the graph resizes its own on a render scale change
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
-        blackBoard.Lighting = settings.Lighting;
-        if(mRenderProfile == RenderProfile::MOBILE) // Android, or the Editor previewing it: a profile copied from Desktop keeps mobile shading
-            blackBoard.Lighting.Shading = ShadingModel::MOBILE;
-        blackBoard.Particles = settings.Particles;
-        blackBoard.Animation = settings.Animation;
-        blackBoard.ShadowSettings_ = settings.Shadows;
-        blackBoard.AOSettings = settings.AO;
-        blackBoard.Bloom = settings.Bloom;
-        blackBoard.PostProcessSettings_ = settings.PostProcess;
-        blackBoard.Reflections = settings.Reflections;
-        blackBoard.AntiAliasing = settings.AntiAliasing;
-        blackBoard.LocalShadows = settings.LocalShadows;
-        blackBoard.Occlusion = settings.Occlusion;
-        blackBoard.Probes = settings.Probes;
-        mWantsMotionVectors = ResolveTemporalAA(settings.AntiAliasing.Mode, ResolveShadingModel(blackBoard.Lighting.Shading));
+        blackBoard.Settings = settings;
+        if(mRenderProfile == RenderProfile::MOBILE) // Android, or the Editor previewing it: a profile copied from Desktop shows what a phone draws
+        {
+            blackBoard.Settings.Lighting.Shading = ShadingModel::MOBILE;
+            blackBoard.Settings.AntiAliasing.Mode = AntiAliasingMode::OFF;
+        }
         SetRenderScale(settings.RenderScale);
     }
 
     void Renderer::SetRenderScale(float scale)
     {
-        FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
-        const float clamped = glm::clamp(scale, RenderScaleSettings::MIN_SCALE, RenderScaleSettings::MAX_SCALE);
-        if(clamped == blackBoard.RenderScale)
-            return;
-
-        blackBoard.RenderScale = clamped;
-
-        glm::uvec2 size = mScreenSize;
-        if(size.x == 0 || size.y == 0)
-            size = glm::uvec2(mWindow->GetSize());
-
-        mMainRenderGraph.ForceResize(size.x, size.y);
-
-        // Views rebuild their scene targets at the new scale
-        for(Scope<RenderView>& view : mViews)
-        {
-            if(view->Destroyed)
-                continue;
-
-            view->Graph->GetBlackboard().RenderScale = clamped;
-            if(view->Size.x > 0 && view->Size.y > 0)
-            {
-                view->HasOutput = false;
-                view->Graph->ForceResize(view->Size.x, view->Size.y);
-            }
-        }
+        // Every graph compares it with the scale its targets were built at and resizes the scene targets at the frame end
+        // (views get it with the settings in ExecuteViews). The output keeps its size
+        mMainRenderGraph.GetBlackboard().Settings.RenderScale = glm::clamp(scale, RenderScaleSettings::MIN_SCALE, RenderScaleSettings::MAX_SCALE);
     }
 
     void Renderer::SetMainSceneEnabled(bool enabled)
@@ -495,19 +392,20 @@ namespace Surge
         // Unused targets shrink to a minimum while the views draw the scene (they still exist: the passes and their ImGui stay valid)
         constexpr Uint minimalSize = 64;
         const glm::uvec2 size = enabled ? glm::uvec2(mWindow->GetSize()) : glm::uvec2(minimalSize);
-        ForceResize(std::max(size.x, 1u), std::max(size.y, 1u));
+        mScreenSize = glm::max(size, glm::uvec2(1));
+        mMainRenderGraph.Resize(mScreenSize.x, mScreenSize.y);
     }
 
     void Renderer::BeginEditorOverlay()
     {
         const FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
-        mOverlayMark.Meshes = blackBoard.MeshList.size();
-        mOverlayMark.Lights = blackBoard.LightList.size();
-        mOverlayMark.Quads = blackBoard.QuadList.size();
-        mOverlayMark.Lines = blackBoard.LineList.size();
-        mOverlayMark.Texts = blackBoard.TextList.size();
-        mOverlayMark.ParticleEmitters = blackBoard.ParticleEmitterList.size();
-        mOverlayMark.ParticleRecords = blackBoard.ParticleList.size();
+        mOverlayMark.Meshes = blackBoard.Submissions.MeshList.size();
+        mOverlayMark.Lights = blackBoard.Submissions.LightList.size();
+        mOverlayMark.Quads = blackBoard.Submissions.QuadList.size();
+        mOverlayMark.Lines = blackBoard.Submissions.LineList.size();
+        mOverlayMark.Texts = blackBoard.Submissions.TextList.size();
+        mOverlayMark.ParticleEmitters = blackBoard.Submissions.ParticleEmitterList.size();
+        mOverlayMark.ParticleRecords = blackBoard.Submissions.ParticleList.size();
         mOverlayMark.Set = true;
     }
 
@@ -522,17 +420,17 @@ namespace Surge
         }
 
         // The emitter index is 16 bits in ParticleRecord
-        if(count == 0 || blackBoard->ParticleEmitterList.size() >= 0xFFFF)
+        if(count == 0 || blackBoard->Submissions.ParticleEmitterList.size() >= 0xFFFF)
             return {};
 
         ParticleSubmission submission;
-        submission.EmitterIndex = static_cast<Uint>(blackBoard->ParticleEmitterList.size());
+        submission.EmitterIndex = static_cast<Uint>(blackBoard->Submissions.ParticleEmitterList.size());
 
-        ParticleEmitterCmd& emitter = blackBoard->ParticleEmitterList.emplace_back(cmd);
-        emitter.FirstRecord = static_cast<Uint>(blackBoard->ParticleList.size());
+        ParticleEmitterCmd& emitter = blackBoard->Submissions.ParticleEmitterList.emplace_back(cmd);
+        emitter.FirstRecord = static_cast<Uint>(blackBoard->Submissions.ParticleList.size());
         emitter.RecordCount = count;
-        blackBoard->ParticleList.resize(blackBoard->ParticleList.size() + count); // Capacity is kept across frames, no allocation after warm-up
-        submission.Records = blackBoard->ParticleList.data() + emitter.FirstRecord;
+        blackBoard->Submissions.ParticleList.resize(blackBoard->Submissions.ParticleList.size() + count); // Capacity is kept across frames, no allocation after warm-up
+        submission.Records = blackBoard->Submissions.ParticleList.data() + emitter.FirstRecord;
         return submission;
     }
 
@@ -544,37 +442,24 @@ namespace Surge
 
         if(!mesh->IsSkinned())
         {
-            blackBoard->MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow });
+            blackBoard->Submissions.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow });
             return;
         }
 
         const Vector<SkinMatrix>& palette = mesh->GetRestPalette();
         const Uint offset = PushPalette(*blackBoard, palette.data(), static_cast<Uint>(palette.size()));
         if(offset != INVALID_SKIN_OFFSET)
-            blackBoard->MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, mesh->GetRestBounds() });
+            blackBoard->Submissions.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, mesh->GetRestBounds() });
     }
 
-    Uint Renderer::SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds, const SkinMatrix* previousPalette)
+    Uint Renderer::SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds)
     {
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
         SG_ASSERT(mesh->IsSkinned() && paletteSize == mesh->GetSkeleton().GetPaletteSize(), "SubmitSkinnedMesh: the palette doesn't match the mesh's skeleton!");
 
         const Uint offset = PushPalette(blackBoard, palette, paletteSize);
-        if(offset == INVALID_SKIN_OFFSET)
-        {
-            mLastMeshIndex = UINT32_MAX;
-            return offset;
-        }
-
-        mLastMeshIndex = static_cast<Uint>(blackBoard.MeshList.size());
-        blackBoard.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, bounds });
-        if(mWantsMotionVectors)
-        {
-            // (Rid) Kept parallel to SkinMatrices, so a mesh's previous palette sits at the same offset (VelocitySkinned.glsl)
-            const SkinMatrix* previous = previousPalette ? previousPalette : palette;
-            blackBoard.PrevSkinMatrices.insert(blackBoard.PrevSkinMatrices.end(), previous, previous + paletteSize);
-            SG_ASSERT(blackBoard.PrevSkinMatrices.size() == blackBoard.SkinMatrices.size(), "[Renderer] PrevSkinMatrices fell out of step with SkinMatrices");
-        }
+        if(offset != INVALID_SKIN_OFFSET)
+            blackBoard.Submissions.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, bounds });
         return offset;
     }
 
@@ -587,8 +472,8 @@ namespace Surge
             desc.HostVisible = true;
             desc.Size = sizeof(SkinMatrix) * INITIAL_SKIN_MATRIX_CAPACITY;
             desc.DebugName = std::format("{} Frame: {}", debugName, i);
-            blackBoard.SkinBuffers[i] = mRHI->CreateBuffer(desc);
-            blackBoard.SkinBufferCapacity[i] = INITIAL_SKIN_MATRIX_CAPACITY;
+            blackBoard.Resources.SkinBuffers[i] = mRHI->CreateBuffer(desc);
+            blackBoard.Resources.SkinBufferCapacity[i] = INITIAL_SKIN_MATRIX_CAPACITY;
         }
     }
 
@@ -596,61 +481,34 @@ namespace Surge
     {
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
         {
-            mRHI->DestroyBuffer(blackBoard.SkinBuffers[i]);
-            if(!blackBoard.PrevSkinBuffers[i].IsNull())
-                mRHI->DestroyBuffer(blackBoard.PrevSkinBuffers[i]);
+            mRHI->DestroyBuffer(blackBoard.Resources.SkinBuffers[i]);
         }
     }
 
     void Renderer::UploadSkinMatrices(FrameBlackboard& blackBoard)
     {
-        const Uint count = static_cast<Uint>(blackBoard.SkinMatrices.size());
+        const Uint count = static_cast<Uint>(blackBoard.Submissions.SkinMatrices.size());
         if(count == 0)
             return;
 
         const Uint frameIndex = mCurrentFrameCtx.FrameIndex;
-        if(count > blackBoard.SkinBufferCapacity[frameIndex])
+        if(count > blackBoard.Resources.SkinBufferCapacity[frameIndex])
         {
-            Uint capacity = blackBoard.SkinBufferCapacity[frameIndex];
+            Uint capacity = blackBoard.Resources.SkinBufferCapacity[frameIndex];
             while(capacity < count)
                 capacity *= 2;
 
-            mRHI->DestroyBuffer(blackBoard.SkinBuffers[frameIndex]); // Deferred, the previous use of this frame slot has already retired
+            mRHI->DestroyBuffer(blackBoard.Resources.SkinBuffers[frameIndex]); // Deferred, the previous use of this frame slot has already retired
             BufferDesc desc = {};
             desc.Usage = BufferUsage::STORAGE;
             desc.HostVisible = true;
             desc.Size = sizeof(SkinMatrix) * capacity;
             desc.DebugName = std::format("SkinMatrices Frame: {}", frameIndex);
-            blackBoard.SkinBuffers[frameIndex] = mRHI->CreateBuffer(desc);
-            blackBoard.SkinBufferCapacity[frameIndex] = capacity;
-            blackBoard.SkinBufferVersion[frameIndex]++; // The passes rewrite this frame's binding in Prepare
+            blackBoard.Resources.SkinBuffers[frameIndex] = mRHI->CreateBuffer(desc);
+            blackBoard.Resources.SkinBufferCapacity[frameIndex] = capacity;
+            blackBoard.Resources.SkinBufferVersion[frameIndex]++; // The passes rewrite this frame's binding in Prepare
         }
-        mRHI->UploadBuffer(blackBoard.SkinBuffers[frameIndex], blackBoard.SkinMatrices.data(), static_cast<Uint>(sizeof(SkinMatrix) * count), 0);
-
-        // Last frame's palettes for TAA's velocity (desktop only: empty unless WantsMotionVectors). Created on first use, same growth
-        const Uint previousCount = static_cast<Uint>(blackBoard.PrevSkinMatrices.size());
-        if(previousCount == 0 || !blackBoard.TemporalAA)
-            return;
-
-        SG_ASSERT(previousCount == count, "[Renderer] PrevSkinMatrices must be parallel to SkinMatrices");
-        if(blackBoard.PrevSkinBuffers[frameIndex].IsNull() || previousCount > blackBoard.PrevSkinBufferCapacity[frameIndex])
-        {
-            Uint capacity = std::max(blackBoard.PrevSkinBufferCapacity[frameIndex], INITIAL_SKIN_MATRIX_CAPACITY);
-            while(capacity < previousCount)
-                capacity *= 2;
-
-            if(!blackBoard.PrevSkinBuffers[frameIndex].IsNull())
-                mRHI->DestroyBuffer(blackBoard.PrevSkinBuffers[frameIndex]);
-            BufferDesc desc = {};
-            desc.Usage = BufferUsage::STORAGE;
-            desc.HostVisible = true;
-            desc.Size = sizeof(SkinMatrix) * capacity;
-            desc.DebugName = std::format("PrevSkinMatrices Frame: {}", frameIndex);
-            blackBoard.PrevSkinBuffers[frameIndex] = mRHI->CreateBuffer(desc);
-            blackBoard.PrevSkinBufferCapacity[frameIndex] = capacity;
-            blackBoard.PrevSkinBufferVersion[frameIndex]++;
-        }
-        mRHI->UploadBuffer(blackBoard.PrevSkinBuffers[frameIndex], blackBoard.PrevSkinMatrices.data(), static_cast<Uint>(sizeof(SkinMatrix) * previousCount), 0);
+        mRHI->UploadBuffer(blackBoard.Resources.SkinBuffers[frameIndex], blackBoard.Submissions.SkinMatrices.data(), static_cast<Uint>(sizeof(SkinMatrix) * count), 0);
     }
 
     void Renderer::SubmitLight(const Light& light, RenderViewID view)
@@ -661,18 +519,18 @@ namespace Surge
 
         if(light.PositionType.w == (float)LightType::DIRECTIONAL)
         {
-            blackBoard->HasDirectionalLight = true; // Reset with the view's lists after it executed
-            blackBoard->DirectionalLightDir = glm::vec3(light.PositionType);
+            blackBoard->Submissions.HasDirectionalLight = true; // Reset with the view's lists after it executed
+            blackBoard->Submissions.DirectionalLightDir = glm::vec3(light.PositionType);
         }
-        blackBoard->LightList.emplace_back(LightSubmitCmd { light });
+        blackBoard->Submissions.LightList.emplace_back(LightSubmitCmd { light });
     }
 
     void Renderer::SubmitEnvironment(const Environnment& env, RenderViewID view)
     {
         if(FrameBlackboard* blackBoard = FindIsolatedBlackboard(view))
         {
-            blackBoard->Env = env; // Reset with the view's lists after it executed
-            blackBoard->Env.HasEnvironment = true;
+            blackBoard->Submissions.Env = env; // Reset with the view's lists after it executed
+            blackBoard->Submissions.Env.HasEnvironment = true;
         }
     }
 
@@ -692,29 +550,21 @@ namespace Surge
         // Shared resources and settings come from the main graph, the targets and per-frame buffers are the view's own
         const FrameBlackboard& mainBoard = mMainRenderGraph.GetBlackboard();
         FrameBlackboard& blackBoard = view->Graph->GetBlackboard();
-        blackBoard.RenderScale = mainBoard.RenderScale;
-        blackBoard.WhiteImage = mainBoard.WhiteImage;
-        blackBoard.ParticleDefaultImage = mainBoard.ParticleDefaultImage;
-        blackBoard.DefaultSampler = mainBoard.DefaultSampler;
-        blackBoard.TextSampler = mainBoard.TextSampler;
-        blackBoard.PointClampSampler = mainBoard.PointClampSampler;
-        blackBoard.LinearClampSampler = mainBoard.LinearClampSampler;
-        blackBoard.DFGLut = mainBoard.DFGLut;
-        blackBoard.ShadowSettings_ = mainBoard.ShadowSettings_;
-        blackBoard.Lighting = mainBoard.Lighting;
-        blackBoard.Particles = mainBoard.Particles;
-        blackBoard.Animation = mainBoard.Animation;
-        blackBoard.PostProcessSettings_ = mainBoard.PostProcessSettings_;
-        blackBoard.AOSettings = mainBoard.AOSettings;
-        blackBoard.Bloom = mainBoard.Bloom;
-        blackBoard.Reflections = mainBoard.Reflections;
-        blackBoard.ShowUI = desc.ShowUI;
+        blackBoard.Settings = mainBoard.Settings;
+        blackBoard.Resources.WhiteImage = mainBoard.Resources.WhiteImage;
+        blackBoard.Resources.ParticleDefaultImage = mainBoard.Resources.ParticleDefaultImage;
+        blackBoard.Resources.DefaultSampler = mainBoard.Resources.DefaultSampler;
+        blackBoard.Resources.TextSampler = mainBoard.Resources.TextSampler;
+        blackBoard.Resources.PointClampSampler = mainBoard.Resources.PointClampSampler;
+        blackBoard.Resources.LinearClampSampler = mainBoard.Resources.LinearClampSampler;
+        blackBoard.Resources.DFGLut = mainBoard.Resources.DFGLut;
+        blackBoard.Submissions.ShowUI = desc.ShowUI;
 
         // Before the passes set up (GeometryPass binds the maps). Previews get their own: their environment is not the scene's
         if(desc.Isolated)
         {
             view->Environment = CreateScope<EnvironmentMap>();
-            view->Environment->Initialize(mRHI.get(), mShaderManager, blackBoard.Reflections.Resolution, desc.DebugName + " Environment");
+            view->Environment->Initialize(mRHI.get(), mShaderManager, blackBoard.Settings.Reflections.Resolution, desc.DebugName + " Environment");
             view->Environment->WriteTo(blackBoard);
         }
         else
@@ -726,11 +576,11 @@ namespace Surge
         frameUBODesc.DebugName = desc.DebugName + " FrameUBO";
         frameUBODesc.Size = sizeof(FrameUBO);
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            blackBoard.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
+            blackBoard.Resources.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
         CreateSkinBuffers(blackBoard, desc.DebugName + " SkinMatrices");
 
         AddScenePasses(*view->Graph, desc.ShowUI);
-        view->Graph->Setup(MakeGraphContext());
+        view->Graph->Setup(MakeGraphContext(false)); // Shown by ImGui: its OUTPUT is an image
         view->Graph->Compile();
 
         const RenderViewID id = view->ID;
@@ -769,7 +619,7 @@ namespace Surge
         if(view.Environment)
             view.Environment->Shutdown();
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            mRHI->DestroyBuffer(blackBoard.FrameUBOs[i]);
+            mRHI->DestroyBuffer(blackBoard.Resources.FrameUBOs[i]);
         DestroySkinBuffers(blackBoard);
     }
 
@@ -785,16 +635,16 @@ namespace Surge
 
     void Renderer::QueueViewResize(RenderViewID id, glm::uvec2 size)
     {
-        // At frame end: this frame still draws with the current targets, the passes queue their own rebuilds right behind this one
+        // At frame end: this frame still draws with the current targets. The graph's resize lands right behind this callback, in the same
+        // frame end; old targets go through the deletion queue, nothing waits for the GPU
         Core::AddFrameEndCallback([this, id, size]() {
             RenderView* view = FindView(id);
             if(!view || view->Destroyed || view->RequestedSize != size)
                 return; // Destroyed, or resized again in the meantime
 
-            mRHI->WaitIdle();
             view->Size = size;
-            view->HasOutput = false;
-            view->Graph->ForceResize(size.x, size.y);
+            view->HasOutput = false; // ImGui must not show the new OUTPUT before the view drew into it
+            view->Graph->Resize(size.x, size.y);
         });
     }
 
@@ -819,7 +669,7 @@ namespace Surge
     uint64_t Renderer::GetViewImGuiID(RenderViewID id) const
     {
         const RenderView* view = FindView(id);
-        return view ? mRHI->GetImGuiImage(view->Graph->GetBlackboard().FinalImage) : 0;
+        return view ? mRHI->GetImGuiImage(view->Graph->GetBlackboard().Resources.Get(GraphImage::OUTPUT)) : 0;
     }
 
     bool Renderer::HasViewOutput(RenderViewID id) const
@@ -874,8 +724,8 @@ namespace Surge
                 if(view.Desc.Isolated)
                 {
                     view.Graph->ClearLists(); // Its submissions were for this frame only
-                    view.Graph->GetBlackboard().HasDirectionalLight = false;
-                    view.Graph->GetBlackboard().Env = Environnment {};
+                    view.Graph->GetBlackboard().Submissions.HasDirectionalLight = false;
+                    view.Graph->GetBlackboard().Submissions.Env = Environnment {};
                 }
                 continue;
             }
@@ -883,47 +733,27 @@ namespace Surge
             FrameBlackboard& blackBoard = view.Graph->GetBlackboard();
 
             // Camera
-            blackBoard.ScreenWidth = static_cast<float>(view.Size.x);
-            blackBoard.ScreenHeight = static_cast<float>(view.Size.y);
-            blackBoard.ViewMatrix = view.ViewMatrix;
-            blackBoard.ProjectionMatrix = view.ProjectionMatrix;
-            blackBoard.ViewProjection = view.ProjectionMatrix * view.ViewMatrix;
-            blackBoard.InverseViewProjection = glm::inverse(blackBoard.ViewProjection);
-            blackBoard.CameraPosition = glm::inverse(view.ViewMatrix)[3];
-            blackBoard.CameraNearFarPlane = view.NearFar;
-            blackBoard.CameraRight = { view.ViewMatrix[0][0], view.ViewMatrix[1][0], view.ViewMatrix[2][0] };
-            blackBoard.CameraUp = { view.ViewMatrix[0][1], view.ViewMatrix[1][1], view.ViewMatrix[2][1] };
+            blackBoard.Camera.ScreenWidth = static_cast<float>(view.Size.x);
+            blackBoard.Camera.ScreenHeight = static_cast<float>(view.Size.y);
+            blackBoard.Camera.View = view.ViewMatrix;
+            blackBoard.Camera.Projection = view.ProjectionMatrix;
+            blackBoard.Camera.ViewProjection = view.ProjectionMatrix * view.ViewMatrix;
+            blackBoard.Camera.InverseViewProjection = glm::inverse(blackBoard.Camera.ViewProjection);
+            blackBoard.Camera.Position = glm::inverse(view.ViewMatrix)[3];
+            blackBoard.Camera.NearFar = view.NearFar;
+            blackBoard.Camera.Right = { view.ViewMatrix[0][0], view.ViewMatrix[1][0], view.ViewMatrix[2][0] };
+            blackBoard.Camera.Up = { view.ViewMatrix[0][1], view.ViewMatrix[1][1], view.ViewMatrix[2][1] };
 
-            // Settings edited on the main graph (Diagnostics panel), passes rebuild their targets themselves when these change
-            blackBoard.ShadowSettings_ = mainBlackBoard.ShadowSettings_;
-            blackBoard.Lighting = mainBlackBoard.Lighting;
-            blackBoard.Particles = mainBlackBoard.Particles;
-            blackBoard.ParticleStatistics = mainBlackBoard.ParticleStatistics;
-            blackBoard.Animation = mainBlackBoard.Animation;
-            blackBoard.AnimationStatistics = mainBlackBoard.AnimationStatistics;
-            blackBoard.PostProcessSettings_ = mainBlackBoard.PostProcessSettings_;
-            blackBoard.AOSettings = mainBlackBoard.AOSettings;
-            blackBoard.Bloom = mainBlackBoard.Bloom;
-            blackBoard.Reflections = mainBlackBoard.Reflections;
-            blackBoard.AntiAliasing = mainBlackBoard.AntiAliasing;
-            blackBoard.LocalShadows = mainBlackBoard.LocalShadows;
-            blackBoard.Occlusion = mainBlackBoard.Occlusion;
-            blackBoard.Probes = mainBlackBoard.Probes;
-            blackBoard.BakedLighting = view.Desc.Isolated ? nullptr : mainBlackBoard.BakedLighting; // A preview lights its object with the sky only
-
-            // After the settings: TAA jitters the view's FrameUBO. Isolated previews never run it (their particles carry no motion)
-            FrameUBO frameData = {};
-            frameData.View = blackBoard.ViewMatrix;
-            frameData.ViewProjection = blackBoard.ViewProjection;
-            frameData.InverseViewProjection = blackBoard.InverseViewProjection;
-            frameData.CameraPos = blackBoard.CameraPosition;
-            PrepareTemporal(blackBoard, frameData, !view.Desc.Isolated);
-            mRHI->UploadBuffer(blackBoard.FrameUBOs[mCurrentFrameCtx.FrameIndex], &frameData, sizeof(FrameUBO));
+            // Settings submitted to the main graph (the scene's RendererSettingsComponent): passes rebuild their targets themselves when these
+            // change, the graph resizes its scene targets on a render scale change
+            blackBoard.Settings = mainBlackBoard.Settings;
+            blackBoard.Stats = mainBlackBoard.Stats;
+            blackBoard.Submissions.BakedLighting = view.Desc.Isolated ? nullptr : mainBlackBoard.Submissions.BakedLighting; // A preview lights its object with the sky only
 
             // The scene's environment maps (updated in EndFrame), or the preview's own from what was submitted to it
             if(view.Environment)
             {
-                view.Environment->Update(mCurrentFrameCtx, blackBoard.Env, blackBoard.Reflections);
+                view.Environment->Update(mCurrentFrameCtx, blackBoard.Submissions.Env, blackBoard.Settings.Reflections);
                 view.Environment->WriteTo(blackBoard);
             }
             else
@@ -932,52 +762,51 @@ namespace Surge
             // Isolated views draw only what was submitted to them (previews): no scene lights, sky or environment
             if(!view.Desc.Isolated)
             {
-                blackBoard.Env = mainBlackBoard.Env;
-                blackBoard.HasDirectionalLight = mainBlackBoard.HasDirectionalLight;
-                blackBoard.DirectionalLightDir = mainBlackBoard.DirectionalLightDir;
+                blackBoard.Submissions.Env = mainBlackBoard.Submissions.Env;
+                blackBoard.Submissions.HasDirectionalLight = mainBlackBoard.Submissions.HasDirectionalLight;
+                blackBoard.Submissions.DirectionalLightDir = mainBlackBoard.Submissions.DirectionalLightDir;
 
                 // Submissions, assign() reuses the view's capacity so this does no allocations
                 const bool overlay = view.Desc.EditorOverlay || (mark.Set == false);
                 const auto copyList = [overlay](auto& destination, const auto& source, size_t sceneCount) {
                     destination.assign(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(overlay ? source.size() : sceneCount));
                 };
-                copyList(blackBoard.MeshList, mainBlackBoard.MeshList, mark.Meshes);
-                copyList(blackBoard.LightList, mainBlackBoard.LightList, mark.Lights);
-                copyList(blackBoard.QuadList, mainBlackBoard.QuadList, mark.Quads);
-                copyList(blackBoard.LineList, mainBlackBoard.LineList, mark.Lines);
-                copyList(blackBoard.TextList, mainBlackBoard.TextList, mark.Texts);
-                copyList(blackBoard.ParticleEmitterList, mainBlackBoard.ParticleEmitterList, mark.ParticleEmitters);
-                copyList(blackBoard.ParticleList, mainBlackBoard.ParticleList, mark.ParticleRecords);
-                blackBoard.SkinMatrices.assign(mainBlackBoard.SkinMatrices.begin(), mainBlackBoard.SkinMatrices.end()); // Indexed by the copied lists
-                blackBoard.PrevSkinMatrices.assign(mainBlackBoard.PrevSkinMatrices.begin(), mainBlackBoard.PrevSkinMatrices.end());
-                blackBoard.MotionList.assign(mainBlackBoard.MotionList.begin(), mainBlackBoard.MotionList.end()); // Scene meshes only: below the overlay mark
+                copyList(blackBoard.Submissions.MeshList, mainBlackBoard.Submissions.MeshList, mark.Meshes);
+                copyList(blackBoard.Submissions.LightList, mainBlackBoard.Submissions.LightList, mark.Lights);
+                copyList(blackBoard.Submissions.QuadList, mainBlackBoard.Submissions.QuadList, mark.Quads);
+                copyList(blackBoard.Submissions.LineList, mainBlackBoard.Submissions.LineList, mark.Lines);
+                copyList(blackBoard.Submissions.TextList, mainBlackBoard.Submissions.TextList, mark.Texts);
+                copyList(blackBoard.Submissions.ParticleEmitterList, mainBlackBoard.Submissions.ParticleEmitterList, mark.ParticleEmitters);
+                copyList(blackBoard.Submissions.ParticleList, mainBlackBoard.Submissions.ParticleList, mark.ParticleRecords);
+                blackBoard.Submissions.SkinMatrices.assign(mainBlackBoard.Submissions.SkinMatrices.begin(), mainBlackBoard.Submissions.SkinMatrices.end()); // Indexed by the copied lists
             }
+
+            UploadFrameUBO(blackBoard);
 
             if(view.Desc.ShowUI)
             {
-                blackBoard.ShowUI = mainBlackBoard.ShowUI;
-                blackBoard.UIResolution = { mainBlackBoard.ScreenWidth, mainBlackBoard.ScreenHeight }; // Laid out once (UI view size), stretched to this view
-                blackBoard.UISpriteList.assign(mainBlackBoard.UISpriteList.begin(), mainBlackBoard.UISpriteList.end());
-                blackBoard.UITextList.assign(mainBlackBoard.UITextList.begin(), mainBlackBoard.UITextList.end());
-                blackBoard.UIDrawOrder.assign(mainBlackBoard.UIDrawOrder.begin(), mainBlackBoard.UIDrawOrder.end());
-                blackBoard.UIClipRects.assign(mainBlackBoard.UIClipRects.begin(), mainBlackBoard.UIClipRects.end());
+                blackBoard.Submissions.ShowUI = mainBlackBoard.Submissions.ShowUI;
+                blackBoard.Submissions.UIResolution = { mainBlackBoard.Camera.ScreenWidth, mainBlackBoard.Camera.ScreenHeight }; // Laid out once (UI view size), stretched to this view
+                blackBoard.Submissions.UISpriteList.assign(mainBlackBoard.Submissions.UISpriteList.begin(), mainBlackBoard.Submissions.UISpriteList.end());
+                blackBoard.Submissions.UITextList.assign(mainBlackBoard.Submissions.UITextList.begin(), mainBlackBoard.Submissions.UITextList.end());
+                blackBoard.Submissions.UIDrawOrder.assign(mainBlackBoard.Submissions.UIDrawOrder.begin(), mainBlackBoard.Submissions.UIDrawOrder.end());
+                blackBoard.Submissions.UIClipRects.assign(mainBlackBoard.Submissions.UIClipRects.begin(), mainBlackBoard.Submissions.UIClipRects.end());
             }
 
             UploadSkinMatrices(blackBoard);
             mRHI->CmdBeginGPUScope(mCurrentFrameCtx, view.Desc.DebugName);
             view.Graph->Execute(mCurrentFrameCtx);
-            FinishTemporal(blackBoard);
 
-            // ImGui samples it in the main graph's swapchain pass
-            mRHI->CmdTransitionImageLayout(mCurrentFrameCtx, blackBoard.FinalImage, ImageUsage::SAMPLED);
+            // ImGui samples it in the main graph's swapchain pass (the view's graph leaves OUTPUT as an attachment: nothing in it reads it)
+            mRHI->CmdTransitionImageLayout(mCurrentFrameCtx, blackBoard.Resources.Get(GraphImage::OUTPUT), ImageUsage::SAMPLED);
             mRHI->CmdEndGPUScope(mCurrentFrameCtx);
             view.HasOutput = true;
 
             if(view.Desc.Isolated)
             {
                 view.Graph->ClearLists();
-                blackBoard.HasDirectionalLight = false;
-                blackBoard.Env = Environnment {};
+                blackBoard.Submissions.HasDirectionalLight = false;
+                blackBoard.Submissions.Env = Environnment {};
             }
         }
     }
@@ -1003,19 +832,19 @@ namespace Surge
         mMainRenderGraph.Shutdown();
         mEnvironmentMap.Shutdown();
 
-        mRHI->DestroyImage(blackBoard.WhiteImage);
-        mRHI->DestroyImage(blackBoard.ParticleDefaultImage);
-        if(!blackBoard.DFGLut.IsNull())
-            mRHI->DestroyImage(blackBoard.DFGLut);
+        mRHI->DestroyImage(blackBoard.Resources.WhiteImage);
+        mRHI->DestroyImage(blackBoard.Resources.ParticleDefaultImage);
+        if(!blackBoard.Resources.DFGLut.IsNull())
+            mRHI->DestroyImage(blackBoard.Resources.DFGLut);
 
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            mRHI->DestroyBuffer(blackBoard.FrameUBOs[i]);
+            mRHI->DestroyBuffer(blackBoard.Resources.FrameUBOs[i]);
         DestroySkinBuffers(blackBoard);
 
-        mRHI->DestroySampler(blackBoard.DefaultSampler);
-        mRHI->DestroySampler(blackBoard.TextSampler);
-        mRHI->DestroySampler(blackBoard.PointClampSampler);
-        mRHI->DestroySampler(blackBoard.LinearClampSampler);
+        mRHI->DestroySampler(blackBoard.Resources.DefaultSampler);
+        mRHI->DestroySampler(blackBoard.Resources.TextSampler);
+        mRHI->DestroySampler(blackBoard.Resources.PointClampSampler);
+        mRHI->DestroySampler(blackBoard.Resources.LinearClampSampler);
         mRHI->Shutdown();
     }
 

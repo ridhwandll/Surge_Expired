@@ -1,0 +1,89 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Physically based atmosphere: "A Scalable and Production Ready Sky and Atmosphere Rendering Technique" (Hillaire 2020, Unreal's Sky
+// Atmosphere). Shared by the SkyLut bakes (SkyTransmittance, SkyMultiScattering, SkyView). Kilometers, radiance per unit of sun illuminance.
+// SkyAtmosphere.cpp holds the CPU twin of the medium (sun light color): keep the constants in sync
+
+const float SKY_PI = 3.14159265359;
+const float PLANET_RADIUS = 6360.0;
+const float ATMOSPHERE_RADIUS = 6460.0;
+
+const vec3 RAYLEIGH_SCATTERING = vec3(0.005802, 0.013558, 0.0331);
+const float MIE_SCATTERING = 0.003996;
+const float MIE_EXTINCTION = 0.008396;
+const float MIE_G = 0.8;
+const vec3 OZONE_ABSORPTION = vec3(0.00065, 0.001881, 0.000085);
+
+struct Medium
+{
+    vec3 Rayleigh;   // Scattering
+    vec3 Mie;        // Scattering
+    vec3 Extinction;
+};
+
+// haze: scales the aerosols (dust, humidity), 1 = clear day
+Medium SampleMedium(float radius, float haze)
+{
+    float altitude = max(radius - PLANET_RADIUS, 0.0);
+    float rayleighDensity = exp(-altitude / 8.0);
+    float mieDensity = exp(-altitude / 1.2) * haze;
+    float ozoneDensity = max(0.0, 1.0 - abs(altitude - 25.0) / 15.0);
+
+    Medium medium;
+    medium.Rayleigh = RAYLEIGH_SCATTERING * rayleighDensity;
+    medium.Mie = vec3(MIE_SCATTERING * mieDensity);
+    medium.Extinction = medium.Rayleigh + vec3(MIE_EXTINCTION * mieDensity) + OZONE_ABSORPTION * ozoneDensity;
+    return medium;
+}
+
+// Distance along the ray to a sphere around the planet's center, < 0 = missed. position is relative to the center
+float RaySphere(vec3 position, vec3 dir, float radius)
+{
+    float b = dot(position, dir);
+    float c = dot(position, position) - radius * radius;
+    float discriminant = b * b - c;
+    if (discriminant < 0.0)
+        return -1.0;
+    float root = sqrt(discriminant);
+    float nearHit = -b - root;
+    return nearHit >= 0.0 ? nearHit : -b + root;
+}
+
+// Bruneton's mapping: the texels crowd around the horizon, where transmittance changes fast
+vec2 TransmittanceUV(float radius, float cosZenith)
+{
+    float horizon = sqrt(ATMOSPHERE_RADIUS * ATMOSPHERE_RADIUS - PLANET_RADIUS * PLANET_RADIUS);
+    float rho = sqrt(max(radius * radius - PLANET_RADIUS * PLANET_RADIUS, 0.0));
+    float discriminant = radius * radius * (cosZenith * cosZenith - 1.0) + ATMOSPHERE_RADIUS * ATMOSPHERE_RADIUS;
+    float dist = max(-radius * cosZenith + sqrt(max(discriminant, 0.0)), 0.0);
+    float minDist = ATMOSPHERE_RADIUS - radius;
+    float maxDist = rho + horizon;
+    return vec2((dist - minDist) / (maxDist - minDist), rho / horizon);
+}
+
+vec2 MultiScatteringUV(float radius, float cosZenith)
+{
+    return vec2(cosZenith * 0.5 + 0.5, (radius - PLANET_RADIUS) / (ATMOSPHERE_RADIUS - PLANET_RADIUS));
+}
+
+// Light left of the sun at a point, 0 in the planet's shadow
+vec3 SunTransmittance(sampler2D transmittanceLut, vec3 position, float radius, vec3 sunDir)
+{
+    float cosZenith = dot(position, sunDir) / radius;
+    float sinHorizon = PLANET_RADIUS / radius;
+    float cosHorizon = -sqrt(max(1.0 - sinHorizon * sinHorizon, 0.0));
+    float lit = smoothstep(-0.0047, 0.0047, cosZenith - cosHorizon); // Half a sun disk: no hard shadow line across the sky
+    return lit <= 0.0 ? vec3(0.0) : textureLod(transmittanceLut, TransmittanceUV(radius, cosZenith), 0.0).rgb * lit;
+}
+
+float RayleighPhase(float cosTheta)
+{
+    return 3.0 / (16.0 * SKY_PI) * (1.0 + cosTheta * cosTheta);
+}
+
+// Cornette-Shanks
+float MiePhase(float cosTheta)
+{
+    float g2 = MIE_G * MIE_G;
+    float denominator = 1.0 + g2 - 2.0 * MIE_G * cosTheta;
+    return 3.0 / (8.0 * SKY_PI) * (1.0 - g2) * (1.0 + cosTheta * cosTheta) / ((2.0 + g2) * denominator * sqrt(denominator));
+}

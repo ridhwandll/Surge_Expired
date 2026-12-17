@@ -9,6 +9,6 @@ namespace Surge
     public:
         virtual bool Cook(const CookContext& context) const override;
         virtual AssetType GetAssetType() const override { return AssetType::MATERIAL; }
-        virtual Uint GetCookerVersion() const override { return 3; }
+        virtual Uint GetCookerVersion() const override { return 4; }
     };
 }

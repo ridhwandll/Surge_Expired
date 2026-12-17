@@ -32,8 +32,8 @@
 
 namespace Surge::Core
 {
-    // Holds one subsystem: Shutdown() (when it has one) runs right before the delete. The pointer stays readable through both,
-    // what the subsystem frees while shutting down can still reach it (assets released by the AssetManager use their AssetManager).
+    // Holds one subsystem: Shutdown() (when it has one) runs right before the delete. The pointer stays readable through both, what the subsystem frees while
+    // shutting down can still reach it (assets released by the AssetManager use their AssetManager).
     // Every subsystem's lifecycle is logged here, the same two lines for all of them (a subsystem logs no lines of its own for it):
     //   [Name] Initialized in X ms (GetInitSummary(), when the subsystem has one)
     //   [Name] Shut down in X ms
@@ -46,8 +46,11 @@ namespace Surge::Core
         static constexpr bool HAS_SUMMARY = requires(const T& subsystem) { { subsystem.GetInitSummary() } -> std::convertible_to<String>; };
 
     public:
-        explicit Subsystem(const char* name) : mName(name) {}
+        explicit Subsystem(const char* name)
+            : mName(name) {}
+
         ~Subsystem() { Destroy(); }
+
         SURGE_DISABLE_COPY_AND_MOVE(Subsystem);
 
         // A subsystem without an Initialize() (the Window) is ready once constructed: its line is logged here

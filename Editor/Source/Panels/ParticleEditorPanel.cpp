@@ -625,7 +625,7 @@ namespace Surge
         mPreviewTransform = transform;
 
         ParticleBudget budget;
-        budget.MaxParticles = renderer->GetRenderGraphBlackBoard().Particles.MaxParticles;
+        budget.MaxParticles = renderer->GetRenderGraphBlackBoard().Settings.Particles.MaxParticles;
         mPreview.Runtime.Update(mPreview, transform, deltaTime, nullptr, budget);
 
         // One-shot effects play again after a short pause

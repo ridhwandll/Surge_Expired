@@ -28,7 +28,7 @@ namespace Surge
             case Surge::ImageFormat::RGBA8_UNORM:
             case Surge::ImageFormat::BGRA8_SRGB:
             case Surge::ImageFormat::R16G16B16A16_SFLOAT:
-            case Surge::ImageFormat::R16G16_SFLOAT:
+            case Surge::ImageFormat::R8G8_UNORM:
             case Surge::ImageFormat::B10G11R11_UFLOAT_PACK32:
                 return false;
             default:
@@ -122,6 +122,25 @@ namespace Surge
             {
                 SG_ASSERT_INTERNAL("Compute shaders must be created with VulkanPipeline::CreateCompute (GraphicsRHI::CreateComputePipeline)");
             }
+        }
+
+        // Specialization constants: one list for both stages, a stage ignores the IDs it doesn't declare
+        Vector<VkSpecializationMapEntry> constantEntries;
+        constantEntries.reserve(desc.Constants.size());
+        for(const SpecializationConstant& constant : desc.Constants)
+        {
+            const Uint offset = static_cast<Uint>(constantEntries.size() * sizeof(SpecializationConstant) + offsetof(SpecializationConstant, Value));
+            constantEntries.push_back({ constant.ID, offset, sizeof(constant.Value) });
+        }
+        VkSpecializationInfo specialization = {};
+        specialization.mapEntryCount = static_cast<Uint>(constantEntries.size());
+        specialization.pMapEntries = constantEntries.data();
+        specialization.dataSize = desc.Constants.size() * sizeof(SpecializationConstant);
+        specialization.pData = desc.Constants.data();
+        if(!desc.Constants.empty())
+        {
+            for(VkPipelineShaderStageCreateInfo& stage : stages)
+                stage.pSpecializationInfo = &specialization;
         }
 
         // Vertex input

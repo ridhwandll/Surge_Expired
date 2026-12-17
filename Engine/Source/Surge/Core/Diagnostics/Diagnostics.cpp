@@ -344,17 +344,17 @@ namespace Surge
         mCounters.Sprites = counts.Sprites;
         mCounters.Texts = counts.Texts;
         mCounters.UIItems = counts.UIItems;
-        mCounters.MaxLights = blackBoard.Lighting.MaxLights;
-        mCounters.Particles = blackBoard.ParticleStatistics.AliveParticles;
-        mCounters.MaxParticles = blackBoard.Particles.MaxParticles;
-        mCounters.Animators = blackBoard.AnimationStatistics.Animators;
+        mCounters.MaxLights = blackBoard.Settings.Lighting.MaxLights;
+        mCounters.Particles = blackBoard.Stats.Particles.AliveParticles;
+        mCounters.MaxParticles = blackBoard.Settings.Particles.MaxParticles;
+        mCounters.Animators = blackBoard.Stats.Animation.Animators;
 
-        mCounters.ScreenWidth = static_cast<Uint>(blackBoard.ScreenWidth);
-        mCounters.ScreenHeight = static_cast<Uint>(blackBoard.ScreenHeight);
+        mCounters.ScreenWidth = static_cast<Uint>(blackBoard.Camera.ScreenWidth);
+        mCounters.ScreenHeight = static_cast<Uint>(blackBoard.Camera.ScreenHeight);
         const glm::uvec2 renderSize = blackBoard.GetSceneSize(mCounters.ScreenWidth, mCounters.ScreenHeight);
         mCounters.RenderWidth = renderSize.x;
         mCounters.RenderHeight = renderSize.y;
-        mCounters.RenderScale = blackBoard.RenderScale;
+        mCounters.RenderScale = blackBoard.Settings.RenderScale;
 
         Scene* scene = Core::GetSceneManager()->GetActiveScene();
         mCounters.Entities = scene ? static_cast<Uint>(scene->GetRegistry().alive()) : 0;

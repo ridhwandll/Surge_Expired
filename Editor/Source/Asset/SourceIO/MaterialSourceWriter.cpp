@@ -9,10 +9,22 @@
 
 namespace Surge::MaterialSourceWriter
 {
+    static SurfaceType SurfaceFromString(const String& name)
+    {
+        for(const SurfaceType surface : { SurfaceType::CUTOUT, SurfaceType::TRANSLUCENT })
+        {
+            if(SurgeReflect::EnumToString(surface) == name)
+                return surface;
+        }
+        return SurfaceType::SOLID; // Also materials saved before surface types existed
+    }
+
     bool Write(const Ref<Material>& mat, const String& absolutePath)
     {
         nlohmann::json j;
         j["Name"] = mat->GetName();
+        j["Surface"] = SurgeReflect::EnumToString(mat->GetSurface());
+        j["DoubleSided"] = mat->IsDoubleSided();
 
         const MemoryBlock& cpuData = mat->GetCPUData();
         const ShaderBuffer& reflectedBuffer = mat->GetReflectedBuffer();
@@ -74,6 +86,8 @@ namespace Surge::MaterialSourceWriter
         SG_ASSERT(!j.is_discarded(), "[MaterialSourceWriter] Failed to parse JSON: {}", absolutePath);
 
         mat->SetName(j.value("Name", "Unnamed"));
+        mat->SetSurface(SurfaceFromString(j.value("Surface", String())));
+        mat->SetDoubleSided(j.value("DoubleSided", false));
 
         MemoryBlock& cpuData = mat->GetCPUData();
         const ShaderBuffer& reflectedBuffer = mat->GetReflectedBuffer();

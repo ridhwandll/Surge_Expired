@@ -6,7 +6,6 @@
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/Graphics/Camera/CameraFraming.hpp"
 #include "Surge/Graphics/Camera/CameraSpline.hpp"
-#include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Surge/Core/Profiler.hpp"
 #include <algorithm>
@@ -47,7 +46,7 @@ namespace Surge
         return entity != entt::null ? Entity(entity, this) : Entity {};
     }
 
-    Pair<RuntimeCamera*, glm::mat4> Scene::GetMainCameraEntity()
+    Pair<RuntimeCamera*, glm::mat4> Scene::GetMainCameraObj()
     {
         const Entity entity = GetPrimaryCameraEntity();
         if(!entity)
@@ -127,11 +126,7 @@ namespace Surge
         if(blend)
             target.Blend.Start(fromPose, blendSeconds, easing);
         else
-        {
             target.Blend.Cancel();
-            if(mContext.Renderer_)
-                mContext.Renderer_->ResetTemporalHistory(); // A cut: TAA must not smear the old view into the new one
-        }
     }
 
     bool Scene::FrameDialogue(Entity camera, Entity speaker, Entity listener, const DialogueFramingDesc& desc, float fieldOfView, float blendSeconds, CameraEasing easing)
@@ -210,7 +205,7 @@ namespace Surge
         if(view.empty())
             return;
 
-        // Without an Activator a zone watches the first character (the player in most games)
+        // Without an Activator a zone watches the first character
         auto characters = mRegistry.view<CharacterControllerComponent>();
         const entt::entity defaultActivator = characters.empty() ? entt::null : *characters.begin();
 

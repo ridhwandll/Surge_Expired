@@ -124,7 +124,7 @@ namespace Surge::VulkanUtils
         case ImageFormat::D32_SFLOAT:  return VK_FORMAT_D32_SFLOAT;
         case ImageFormat::D16_UNORM:  return VK_FORMAT_D16_UNORM;
         case ImageFormat::R16G16B16A16_SFLOAT: return VK_FORMAT_R16G16B16A16_SFLOAT;
-        case ImageFormat::R16G16_SFLOAT: return VK_FORMAT_R16G16_SFLOAT;
+        case ImageFormat::R8G8_UNORM:  return VK_FORMAT_R8G8_UNORM;
         case ImageFormat::B10G11R11_UFLOAT_PACK32: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
 
         case ImageFormat::ASTC4x4_SRGB: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
@@ -316,6 +316,9 @@ namespace Surge::VulkanUtils
         case ShaderDataType::MAT4: return 4 * 4 * 4;
         case ShaderDataType::INT: return 4;
         case ShaderDataType::UINT: return 4;
+        case ShaderDataType::UINT2: return 4 * 2;
+        case ShaderDataType::UINT3: return 4 * 3;
+        case ShaderDataType::UINT4: return 4 * 4;
         case ShaderDataType::BOOL: return 4;
         case ShaderDataType::STRUCT: return -1;
         default: SG_ASSERT_INTERNAL("Invalid case!");
@@ -376,6 +379,9 @@ namespace Surge::VulkanUtils
         switch (type)
         {
         case ShaderDataType::UINT: return VK_FORMAT_R32_UINT;
+        case ShaderDataType::UINT2: return VK_FORMAT_R32G32_UINT;
+        case ShaderDataType::UINT3: return VK_FORMAT_R32G32B32_UINT;
+        case ShaderDataType::UINT4: return VK_FORMAT_R32G32B32A32_UINT;
         case ShaderDataType::FLOAT: return VK_FORMAT_R32_SFLOAT;
         case ShaderDataType::FLOAT2: return VK_FORMAT_R32G32_SFLOAT;
         case ShaderDataType::FLOAT3: return VK_FORMAT_R32G32B32_SFLOAT;

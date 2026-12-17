@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "LocalShadowPass.hpp"
 #include "Surge/Core/Profiler.hpp"
+#include "Surge/Graphics/HighLevel/Material.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 
 #include "SurgeMath/Frustum.hpp"
@@ -33,18 +34,6 @@ namespace Surge
             }
         }
 
-        // Arvo's world space box against the frustum, like ShadowPass
-        bool IntersectsBox(const Frustum& frustum, const glm::vec3& center, const glm::vec3& extents)
-        {
-            for(const glm::vec4& plane : frustum.Planes)
-            {
-                const float radius = glm::dot(extents, glm::abs(glm::vec3(plane)));
-                if(glm::dot(glm::vec3(plane), center) + plane.w < -radius)
-                    return false;
-            }
-            return true;
-        }
-
         bool SphereTouchesBox(const glm::vec3& sphereCenter, float radius, const glm::vec3& center, const glm::vec3& extents)
         {
             const glm::vec3 delta = glm::max(glm::abs(sphereCenter - center) - extents, glm::vec3(0.0f));
@@ -71,11 +60,11 @@ namespace Surge
         atlasDesc.Usage = ImageUsage::DEPTH_ATTACHMENT | ImageUsage::SAMPLED;
         atlasDesc.GenerateImGuiID = true;
         atlasDesc.DebugName = "LocalShadowAtlas";
-        blackBoard.LocalShadowAtlas = mRHI->CreateImage(atlasDesc);
+        blackBoard.Resources.Set(GraphImage::LOCAL_SHADOW_ATLAS, mRHI->CreateImage(atlasDesc));
 
         FramebufferDesc fbDesc = {};
         fbDesc.ColorAttachmentCount = 0;
-        fbDesc.DepthAttachment.Handle = blackBoard.LocalShadowAtlas;
+        fbDesc.DepthAttachment.Handle = blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS);
         fbDesc.DepthAttachment.Load = LoadOp::LOAD; // Cached tiles survive, the redrawn ones are cleared with CmdClearDepthRegion
         fbDesc.DepthAttachment.Store = StoreOp::STORE;
         fbDesc.HasDepth = true;
@@ -84,28 +73,10 @@ namespace Surge
         fbDesc.DebugName = "LocalShadowPass Framebuffer";
         mFramebuffer = mRHI->CreateFramebuffer(fbDesc);
 
-        // Same shaders as the cascades (one view projection push constant, pancaking), own render pass
-        PipelineDesc desc = {};
-        desc.Shader_ = mContext.Shaders->Get("Shadow.glsl");
-        desc.Raster.Topo = Topology::TRIANGLE_LIST;
-        desc.Raster.Polygon = PolygonMode::FILL;
-        desc.Raster.Cull = CullMode::BACK;
-        desc.Raster.DepthBiasEnable = true;
-        desc.Stencil.Enable = false;
-        desc.Depth.TestEnable = true;
-        desc.Depth.WriteEnable = true;
-        desc.Depth.Op = CompareOp::LESS_OR_EQUAL;
-        desc.Blend.Enable = false;
-        desc.TargetSwapchain = false;
-        desc.TargetFramebuffer = mFramebuffer;
-        desc.DebugName = "LocalShadowPass";
-        mPipeline = mRHI->CreatePipeline(desc);
-        desc.Shader_ = mContext.Shaders->Get("ShadowSkinned.glsl");
-        desc.DebugName = "LocalShadowPassSkinned";
-        mSkinnedPipeline = mRHI->CreatePipeline(desc);
+        mPipelines.Setup(mRHI, *mContext.Shaders, mFramebuffer, "LocalShadowPass");
 
-        mInstanceSet = mRHI->CreateDescriptorSet(mPipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "LocalShadowInstances [Set0]");
-        mSkinnedInstanceSet = mRHI->CreateDescriptorSet(mSkinnedPipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "LocalShadowSkinnedInstances [Set0]");
+        mInstanceSet = mRHI->CreateDescriptorSet(mPipelines.Get(0), DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "LocalShadowInstances [Set0]");
+        mSkinnedInstanceSet = mRHI->CreateDescriptorSet(mPipelines.Get(SHADOW_SKINNED), DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "LocalShadowSkinnedInstances [Set0]");
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
         {
             EnsureInstanceCapacity(i, INITIAL_INSTANCE_CAPACITY, INITIAL_SKINNED_INSTANCE_CAPACITY);
@@ -115,8 +86,8 @@ namespace Surge
             uboDesc.HostVisible = true;
             uboDesc.Size = sizeof(LocalShadowUBO);
             uboDesc.DebugName = std::format("LocalShadowUBO Frame: {}", i);
-            blackBoard.LocalShadowUBOs[i] = mRHI->CreateBuffer(uboDesc);
-            mRHI->UploadBuffer(blackBoard.LocalShadowUBOs[i], &mUBOData, sizeof(LocalShadowUBO), 0);
+            blackBoard.Resources.LocalShadowUBOs[i] = mRHI->CreateBuffer(uboDesc);
+            mRHI->UploadBuffer(blackBoard.Resources.LocalShadowUBOs[i], &mUBOData, sizeof(LocalShadowUBO), 0);
 
             std::array<DescriptorWrite, 2> skinnedWrites = {};
             skinnedWrites[0].Binding = 0;
@@ -124,10 +95,10 @@ namespace Surge
             skinnedWrites[0].Buffer = mSkinnedInstanceBuffers[i];
             skinnedWrites[1].Binding = 1;
             skinnedWrites[1].Type = DescriptorType::STORAGE_BUFFER;
-            skinnedWrites[1].Buffer = blackBoard.SkinBuffers[i];
-            skinnedWrites[1].BufferRange = sizeof(SkinMatrix) * blackBoard.SkinBufferCapacity[i];
+            skinnedWrites[1].Buffer = blackBoard.Resources.SkinBuffers[i];
+            skinnedWrites[1].BufferRange = sizeof(SkinMatrix) * blackBoard.Resources.SkinBufferCapacity[i];
             mRHI->UpdateDescriptorSet(mSkinnedInstanceSet, skinnedWrites.data(), static_cast<Uint>(skinnedWrites.size()), i);
-            mSkinBufferVersion[i] = blackBoard.SkinBufferVersion[i];
+            mSkinBufferVersion[i] = blackBoard.Resources.SkinBufferVersion[i];
 
             DescriptorWrite staticWrite = {};
             staticWrite.Binding = 0;
@@ -139,7 +110,6 @@ namespace Surge
         mCandidates.reserve(16);
         mCasters.reserve(INITIAL_INSTANCE_CAPACITY);
         mInstanceData.reserve(INITIAL_INSTANCE_CAPACITY);
-        mImageWrites.push_back(blackBoard.LocalShadowAtlas);
     }
 
     void LocalShadowPass::EnsureInstanceCapacity(Uint frameIndex, Uint staticCount, Uint skinnedCount)
@@ -176,21 +146,21 @@ namespace Surge
         };
 
         grow(mInstanceBuffers[frameIndex], mInstanceCapacity[frameIndex], staticCount, INITIAL_INSTANCE_CAPACITY, sizeof(glm::mat4), mInstanceSet, "LocalShadowInstances");
-        grow(mSkinnedInstanceBuffers[frameIndex], mSkinnedInstanceCapacity[frameIndex], skinnedCount, INITIAL_SKINNED_INSTANCE_CAPACITY, sizeof(SkinnedInstance), mSkinnedInstanceSet, "LocalShadowSkinnedInstances");
+        grow(mSkinnedInstanceBuffers[frameIndex], mSkinnedInstanceCapacity[frameIndex], skinnedCount, INITIAL_SKINNED_INSTANCE_CAPACITY, sizeof(ShadowSkinnedInstance), mSkinnedInstanceSet, "LocalShadowSkinnedInstances");
     }
 
     void LocalShadowPass::UpdateSkinDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard)
     {
-        if(mSkinBufferVersion[ctx.FrameIndex] == blackBoard.SkinBufferVersion[ctx.FrameIndex])
+        if(mSkinBufferVersion[ctx.FrameIndex] == blackBoard.Resources.SkinBufferVersion[ctx.FrameIndex])
             return;
 
         DescriptorWrite write = {};
         write.Binding = 1;
         write.Type = DescriptorType::STORAGE_BUFFER;
-        write.Buffer = blackBoard.SkinBuffers[ctx.FrameIndex];
-        write.BufferRange = sizeof(SkinMatrix) * blackBoard.SkinBufferCapacity[ctx.FrameIndex];
+        write.Buffer = blackBoard.Resources.SkinBuffers[ctx.FrameIndex];
+        write.BufferRange = sizeof(SkinMatrix) * blackBoard.Resources.SkinBufferCapacity[ctx.FrameIndex];
         mRHI->UpdateDescriptorSet(mSkinnedInstanceSet, &write, 1, ctx.FrameIndex);
-        mSkinBufferVersion[ctx.FrameIndex] = blackBoard.SkinBufferVersion[ctx.FrameIndex];
+        mSkinBufferVersion[ctx.FrameIndex] = blackBoard.Resources.SkinBufferVersion[ctx.FrameIndex];
     }
 
     void LocalShadowPass::EnsureAtlas(FrameBlackboard& blackBoard, Uint resolution)
@@ -204,47 +174,21 @@ namespace Surge
 
         mResolution = resolution;
         mTileSize = resolution / LOCAL_SHADOW_TILES_PER_ROW;
-        mRHI->ResizeImage(blackBoard.LocalShadowAtlas, resolution, resolution); // Same handle, the old image goes through the deletion queue
+        mRHI->ResizeImage(blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS), resolution, resolution); // Same handle, the old image goes through the deletion queue
         mRHI->ResizeFramebuffer(mFramebuffer, resolution, resolution, false);
-        blackBoard.LocalShadowAtlasVersion++; // GeometryPass rewrites its binding (new image view)
+        blackBoard.Resources.LocalShadowAtlasVersion++; // GeometryPass rewrites its binding (new image view)
         for(Slot& slot : mSlots)
             slot.Valid = false; // The new image holds nothing
-    }
-
-    void LocalShadowPass::GatherCasters(const FrameBlackboard& blackBoard)
-    {
-        // World transform + AABB of every shadow casting submesh, shared by every light and face (same as ShadowPass::GatherCasters)
-        mCasters.clear();
-        for(const MeshSubmitCmd& cmd : blackBoard.MeshList)
-        {
-            if(!cmd.DropShadow)
-                continue;
-
-            const bool skinned = cmd.SkinOffset != INVALID_SKIN_OFFSET;
-            const Vector<Submesh>& submeshes = cmd.Mesh_->GetSubmeshes();
-            for(Uint i = 0; i < static_cast<Uint>(submeshes.size()); i++)
-            {
-                const Submesh& submesh = submeshes[i];
-                const glm::mat4 transform = skinned ? cmd.Transform : cmd.Transform * submesh.Transform;
-                const AABB& bounds = skinned ? cmd.SkinBounds : submesh.BoundingBox;
-                const glm::vec3 localCenter = (bounds.Min + bounds.Max) * 0.5f;
-                const glm::vec3 localExtents = (bounds.Max - bounds.Min) * 0.5f;
-                const glm::mat3 basis = glm::mat3(transform);
-                const glm::vec3 center = glm::vec3(transform * glm::vec4(localCenter, 1.0f));
-                const glm::vec3 extents = glm::abs(basis[0]) * localExtents.x + glm::abs(basis[1]) * localExtents.y + glm::abs(basis[2]) * localExtents.z;
-                mCasters.push_back({ transform, center, extents, cmd.Mesh_, i, cmd.SkinOffset });
-            }
-        }
     }
 
     void LocalShadowPass::PickLights(const FrameBlackboard& blackBoard)
     {
         // (Rid) The lights worth a shadow: CastShadows, touching the view, the largest on screen first (radius over distance)
         mCandidates.clear();
-        const Frustum frustum(blackBoard.ViewProjection);
-        for(Uint i = 0; i < static_cast<Uint>(blackBoard.LightList.size()); i++)
+        const Frustum frustum(blackBoard.Camera.ViewProjection);
+        for(Uint i = 0; i < static_cast<Uint>(blackBoard.Submissions.LightList.size()); i++)
         {
-            const LightSubmitCmd& cmd = blackBoard.LightList[i];
+            const LightSubmitCmd& cmd = blackBoard.Submissions.LightList[i];
             if(!cmd.CastShadows || cmd.GPULight.PositionType.w == static_cast<float>(LightType::DIRECTIONAL) || cmd.GPULight.Radius <= 0.0f)
                 continue;
 
@@ -252,12 +196,12 @@ namespace Surge
             if(!frustum.IntersectsSphere(glm::vec3(sphere), sphere.w))
                 continue;
 
-            const float distance = glm::length(glm::vec3(sphere) - blackBoard.CameraPosition);
+            const float distance = glm::length(glm::vec3(sphere) - blackBoard.Camera.Position);
             mCandidates.push_back({ i, sphere.w / std::max(distance - sphere.w, 0.5f), 0 }); // Inside the sphere: the highest scores
         }
 
         std::sort(mCandidates.begin(), mCandidates.end(), [](const Candidate& a, const Candidate& b) { return a.Score > b.Score; });
-        const Uint maxLights = std::min(blackBoard.LocalShadows.MaxShadowedLights, MAX_LOCAL_SHADOWS);
+        const Uint maxLights = std::min(blackBoard.Settings.LocalShadows.MaxShadowedLights, MAX_LOCAL_SHADOWS);
         if(mCandidates.size() > maxLights)
             mCandidates.resize(maxLights);
     }
@@ -273,7 +217,7 @@ namespace Surge
         for(Candidate& candidate : mCandidates)
         {
             candidate.SlotIndex = NO_SLOT;
-            const Uint id = blackBoard.LightList[candidate.LightIndex].ID;
+            const Uint id = blackBoard.Submissions.LightList[candidate.LightIndex].ID;
             for(Uint s = 0; s < MAX_LOCAL_SHADOWS; s++)
             {
                 if(mSlots[s].Owned && mSlots[s].LightID == id && !mSlots[s].Used)
@@ -305,7 +249,7 @@ namespace Surge
 
             Slot& slot = mSlots[free];
             slot = Slot {};
-            slot.LightID = blackBoard.LightList[candidate.LightIndex].ID;
+            slot.LightID = blackBoard.Submissions.LightList[candidate.LightIndex].ID;
             slot.Owned = true;
             slot.Used = true;
             candidate.SlotIndex = static_cast<Uint>(free);
@@ -315,7 +259,7 @@ namespace Surge
     uint64_t LocalShadowPass::HashCastersInRange(const glm::vec3& position, float radius) const
     {
         uint64_t hash = FNV_OFFSET;
-        for(const Caster& caster : mCasters)
+        for(const ShadowCaster& caster : mCasters)
         {
             if(!SphereTouchesBox(position, radius, caster.Center, caster.Extents))
                 continue;
@@ -324,7 +268,10 @@ namespace Surge
             HashBytes(hash, &caster.Mesh_, sizeof(caster.Mesh_));
             HashBytes(hash, &caster.SubmeshIndex, sizeof(caster.SubmeshIndex));
             HashBytes(hash, &caster.Transform, sizeof(caster.Transform));
-            if(caster.SkinOffset != INVALID_SKIN_OFFSET)
+            HashBytes(hash, &caster.Variant, sizeof(caster.Variant));
+            if(caster.Cutout) // Its holes: a script fading Opacity or AlphaCutoff reshapes the shadow
+                HashBytes(hash, caster.Cutout->GetCPUData().As<Byte>(), caster.Cutout->GetCPUData().GetSize());
+            if(caster.IsSkinned())
                 return 0; // Never equal to a stored hash (FNV of anything is never exactly 0 in practice), always dirty
         }
         return hash;
@@ -375,21 +322,18 @@ namespace Surge
         {
             TileDraw tile = { slotIndex * LOCAL_SHADOW_TILES_PER_LIGHT + face, data.Faces[face], static_cast<Uint>(mDraws.size()), 0 };
             const Frustum frustum(data.Faces[face]);
-            for(const Caster& caster : mCasters)
+            for(const ShadowCaster& caster : mCasters)
             {
                 if(!IntersectsBox(frustum, caster.Center, caster.Extents))
                     continue;
 
-                if(caster.SkinOffset != INVALID_SKIN_OFFSET)
-                {
-                    mDraws.push_back({ caster.Mesh_, caster.SubmeshIndex, static_cast<Uint>(mSkinnedInstanceData.size()), true });
+                const bool skinned = caster.IsSkinned();
+                const Uint instance = static_cast<Uint>(skinned ? mSkinnedInstanceData.size() : mInstanceData.size());
+                if(skinned)
                     mSkinnedInstanceData.push_back({ caster.Transform, caster.SkinOffset, {} });
-                }
                 else
-                {
-                    mDraws.push_back({ caster.Mesh_, caster.SubmeshIndex, static_cast<Uint>(mInstanceData.size()), false });
                     mInstanceData.push_back(caster.Transform);
-                }
+                mDraws.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, instance, 1, caster.Variant });
             }
             tile.DrawCount = static_cast<Uint>(mDraws.size()) - tile.FirstDraw;
             mTileDraws.push_back(tile);
@@ -406,8 +350,8 @@ namespace Surge
         mShadowedThisFrame = 0;
         mRedrawnThisFrame = 0;
 
-        const LocalShadowSettings& settings = blackBoard.LocalShadows;
-        if(ResolveShadingModel(blackBoard.Lighting.Shading) != ShadingModel::FULL_PBR || settings.MaxShadowedLights == 0)
+        const LocalShadowSettings& settings = blackBoard.Settings.LocalShadows;
+        if(ResolveShadingModel(blackBoard.Settings.Lighting.Shading) != ShadingModel::FULL_PBR || settings.MaxShadowedLights == 0)
             return; // Every light keeps ShadowIndex -1
 
         PickLights(blackBoard);
@@ -415,7 +359,7 @@ namespace Surge
             return;
 
         EnsureAtlas(blackBoard, settings.AtlasResolution);
-        GatherCasters(blackBoard);
+        GatherShadowCasters(blackBoard, mPipelines, mCasters);
         AssignSlots(blackBoard);
 
         // Settings that change every tile (bias, filter) are in the light hash, so editing them redraws everything over a few frames
@@ -428,7 +372,7 @@ namespace Surge
                 if((pass == 0) == slot.Valid || updatesLeft == 0)
                     continue;
 
-                const LightSubmitCmd& light = blackBoard.LightList[candidate.LightIndex];
+                const LightSubmitCmd& light = blackBoard.Submissions.LightList[candidate.LightIndex];
                 uint64_t lightHash = FNV_OFFSET;
                 HashBytes(lightHash, &light.GPULight.PositionType, sizeof(glm::vec4));
                 HashBytes(lightHash, &light.GPULight.DirectionScale, sizeof(glm::vec4));
@@ -459,14 +403,14 @@ namespace Surge
             if(!mSlots[slotIndex].Valid)
                 continue; // Still waiting for its first draw: unshadowed this frame
 
-            blackBoard.LightList[candidate.LightIndex].GPULight.ShadowIndex = static_cast<int>(slotIndex);
+            blackBoard.Submissions.LightList[candidate.LightIndex].GPULight.ShadowIndex = static_cast<int>(slotIndex);
             mUBOData.Shadows[slotIndex] = mSlots[slotIndex].Data;
             mShadowedThisFrame++;
         }
         const int filterSize = settings.FilterSize == 1 || settings.FilterSize == 5 ? settings.FilterSize : 3;
         mUBOData.Atlas = glm::vec4(1.0f / static_cast<float>(LOCAL_SHADOW_TILES_PER_ROW), 1.0f / static_cast<float>(mResolution),
                                    TILE_BORDER_TEXELS / static_cast<float>(mTileSize), static_cast<float>(filterSize));
-        mRHI->UploadBuffer(blackBoard.LocalShadowUBOs[ctx.FrameIndex], &mUBOData, sizeof(LocalShadowUBO), 0);
+        mRHI->UploadBuffer(blackBoard.Resources.LocalShadowUBOs[ctx.FrameIndex], &mUBOData, sizeof(LocalShadowUBO), 0);
 
         if(mTileDraws.empty())
             return;
@@ -476,72 +420,35 @@ namespace Surge
         if(!mInstanceData.empty())
             mRHI->UploadBuffer(mInstanceBuffers[ctx.FrameIndex], mInstanceData.data(), static_cast<Uint>(sizeof(glm::mat4) * mInstanceData.size()), 0);
         if(!mSkinnedInstanceData.empty())
-            mRHI->UploadBuffer(mSkinnedInstanceBuffers[ctx.FrameIndex], mSkinnedInstanceData.data(), static_cast<Uint>(sizeof(SkinnedInstance) * mSkinnedInstanceData.size()), 0);
+            mRHI->UploadBuffer(mSkinnedInstanceBuffers[ctx.FrameIndex], mSkinnedInstanceData.data(), static_cast<Uint>(sizeof(ShadowSkinnedInstance) * mSkinnedInstanceData.size()), 0);
     }
 
     void LocalShadowPass::Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard)
     {
         SURGE_PROFILE_FUNC("LocalShadowPass::Execute");
-        if(mTileDraws.empty())
-        {
-            // Nothing redrawn: the cached tiles (or the placeholder) are sampled as they are
-            mRHI->CmdTransitionImageLayout(ctx, blackBoard.LocalShadowAtlas, ImageUsage::SAMPLED);
-            return;
-        }
+        SG_ASSERT(!mTileDraws.empty(), "[LocalShadowPass] Executed without redrawn tiles (HasWork)");
 
-        const LocalShadowSettings& settings = blackBoard.LocalShadows;
-        mRHI->CmdTransitionImageLayout(ctx, blackBoard.LocalShadowAtlas, ImageUsage::DEPTH_ATTACHMENT); // LOAD expects the attachment layout
+        const LocalShadowSettings& settings = blackBoard.Settings.LocalShadows;
+        mRHI->CmdTransitionImageLayout(ctx, blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS), ImageUsage::DEPTH_ATTACHMENT); // LOAD expects the attachment layout
         mRHI->CmdBeginRenderPass(ctx, mFramebuffer);
 
-        int boundPipeline = -1; // 0 = static, 1 = skinned
-        const Mesh* boundMesh = nullptr;
+        ShadowDrawRecorder recorder(mRHI, ctx, mPipelines, mInstanceSet, mSkinnedInstanceSet, { .Constant = settings.DepthBiasConstant, .Slope = settings.DepthBiasSlope });
         for(const TileDraw& tile : mTileDraws)
         {
             const Uint x = (tile.Tile % LOCAL_SHADOW_TILES_PER_ROW) * mTileSize;
             const Uint y = (tile.Tile / LOCAL_SHADOW_TILES_PER_ROW) * mTileSize;
             mRHI->CmdSetViewport(ctx, x, y, mTileSize, mTileSize);
             mRHI->CmdClearDepthRegion(ctx, x, y, mTileSize, mTileSize);
-
-            int pushedFor = -1; // The view projection is pushed again whenever the pipeline switches inside a tile
-            for(Uint d = tile.FirstDraw; d < tile.FirstDraw + tile.DrawCount; d++)
-            {
-                const CasterDraw& draw = mDraws[d];
-                const int kind = draw.Skinned ? 1 : 0;
-                const PipelineHandle pipeline = draw.Skinned ? mSkinnedPipeline : mPipeline;
-                if(boundPipeline != kind)
-                {
-                    mRHI->CmdBindPipeline(ctx, pipeline);
-                    mRHI->CmdBindDescriptorSet(ctx, pipeline, draw.Skinned ? mSkinnedInstanceSet : mInstanceSet, DescriptorSetSlot::ZERO);
-                    mRHI->CmdSetDepthBias(ctx, settings.DepthBiasConstant, 0.0f, settings.DepthBiasSlope);
-                    boundPipeline = kind;
-                    pushedFor = -1;
-                }
-                if(pushedFor != kind)
-                {
-                    mRHI->CmdPushConstants(ctx, pipeline, ShaderType::VERTEX | ShaderType::FRAGMENT, 0, sizeof(glm::mat4), &tile.ViewProjection);
-                    pushedFor = kind;
-                }
-                if(draw.Mesh_ != boundMesh)
-                {
-                    mRHI->CmdBindVertexBuffer(ctx, draw.Mesh_->GetVertexBuffer());
-                    mRHI->CmdBindIndexBuffer(ctx, draw.Mesh_->GetIndexBuffer());
-                    boundMesh = draw.Mesh_;
-                }
-
-                const Submesh& submesh = draw.Mesh_->GetSubmeshes()[draw.SubmeshIndex];
-                mRHI->CmdDrawIndexed(ctx, submesh.IndexCount, 1, submesh.BaseIndex, submesh.BaseVertex, draw.Instance);
-            }
+            recorder.Draw(tile.ViewProjection, std::span(mDraws).subspan(tile.FirstDraw, tile.DrawCount));
         }
-
-        mRHI->CmdEndRenderPass(ctx, mFramebuffer);
-        mRHI->CmdTransitionImageLayout(ctx, blackBoard.LocalShadowAtlas, ImageUsage::SAMPLED);
+        mRHI->CmdEndRenderPass(ctx, mFramebuffer); // GeometryPass samples the atlas: the graph transitions it
     }
 
     void LocalShadowPass::Resize(Uint /*width*/, Uint /*height*/, FrameBlackboard& /*blackBoard*/) {}
 
     void LocalShadowPass::RenderStatsViaImGui(FrameBlackboard& blackBoard)
     {
-        if(mResolution == 0 || blackBoard.LocalShadows.MaxShadowedLights == 0)
+        if(mResolution == 0 || blackBoard.Settings.LocalShadows.MaxShadowedLights == 0)
             return;
 
         ImGui::SeparatorText("Local Shadows");
@@ -553,16 +460,15 @@ namespace Surge
     void LocalShadowPass::Shutdown(FrameBlackboard& blackBoard)
     {
         mRHI->DestroyFramebuffer(mFramebuffer);
-        mRHI->DestroyImage(blackBoard.LocalShadowAtlas);
-        mRHI->DestroyPipeline(mPipeline);
-        mRHI->DestroyPipeline(mSkinnedPipeline);
+        mRHI->DestroyImage(blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS));
+        mPipelines.Shutdown();
         mRHI->DestroyDescriptorSet(mInstanceSet);
         mRHI->DestroyDescriptorSet(mSkinnedInstanceSet);
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
         {
             mRHI->DestroyBuffer(mInstanceBuffers[i]);
             mRHI->DestroyBuffer(mSkinnedInstanceBuffers[i]);
-            mRHI->DestroyBuffer(blackBoard.LocalShadowUBOs[i]);
+            mRHI->DestroyBuffer(blackBoard.Resources.LocalShadowUBOs[i]);
         }
     }
 }

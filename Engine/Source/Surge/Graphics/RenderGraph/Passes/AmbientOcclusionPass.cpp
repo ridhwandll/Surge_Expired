@@ -42,12 +42,12 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("AmbientOcclusionPass::Setup");
         mRHI = rhi;
-        mSceneDepth = blackBoard.MainPassDepthImage;
-        mPointClampSampler = blackBoard.PointClampSampler;
+        mSceneDepth = blackBoard.Resources.Get(GraphImage::MAIN_DEPTH); // The graph's: stable handle, its view changes with GraphResources::Version
+        mPointClampSampler = blackBoard.Resources.PointClampSampler;
 
         const glm::vec2 windowSize = mContext.WindowSize;
         mFullSize = blackBoard.GetSceneSize(static_cast<Uint>(windowSize.x), static_cast<Uint>(windowSize.y)); // Same as the main pass depth
-        mAOSize = ComputeAOSize(blackBoard.AOSettings.ResolutionScale);
+        mAOSize = ComputeAOSize(blackBoard.Settings.AO.ResolutionScale);
 
         ImageDesc imageDesc = {};
         imageDesc.Width = mAOSize.x;
@@ -67,8 +67,8 @@ namespace Surge
         imageDesc.DebugName = "AmbientOcclusionBlur";
         mAOBlur = mRHI->CreateImage(imageDesc);
 
-        blackBoard.AOLinearDepth = mLinearDepth;
-        blackBoard.AOImage = mAO;
+        blackBoard.Resources.Set(GraphImage::AO_LINEAR_DEPTH, mLinearDepth);
+        blackBoard.Resources.Set(GraphImage::AO, mAO);
 
         // Every pass overwrites the full target, so DONT_CARE skips the clear/load (free on tilers)
         auto createFramebuffer = [this](ImageHandle target, const char* debugName) -> FramebufferHandle
@@ -124,32 +124,37 @@ namespace Surge
         mBlurVSet = mRHI->CreateDescriptorSet(mBlurPipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "AOBlurV [Set0]");
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
             mDescriptorsDirty[i] = true;
+        mGraphVersion = blackBoard.Resources.Version;
+    }
 
-        mImageReads.push_back(mSceneDepth);
-        mImageWrites.push_back(mLinearDepth);
-        mImageWrites.push_back(mAO);
-        mImageWrites.push_back(mAOBlur);
+    void AmbientOcclusionPass::Prepare(const FrameContext& ctx, FrameBlackboard& blackBoard)
+    {
+        if(!blackBoard.Settings.AO.Enable)
+            return;
+
+        // Resolution scale changed (Inspector/gameplay code): rebuilt here, before anything is recorded (old images go through the deletion queue)
+        if(ComputeAOSize(blackBoard.Settings.AO.ResolutionScale) != mAOSize)
+            RecreateTargets(blackBoard.Settings.AO.ResolutionScale, blackBoard.Resources);
+
+        // The scene depth was resized or became a real image (it is lazily allocated while AO is off)
+        if(mGraphVersion != blackBoard.Resources.Version)
+        {
+            mGraphVersion = blackBoard.Resources.Version;
+            for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+                mDescriptorsDirty[i] = true;
+        }
+
+        if(mDescriptorsDirty[ctx.FrameIndex])
+            UpdateDescriptorSets(ctx.FrameIndex);
     }
 
     void AmbientOcclusionPass::Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard)
     {
         SURGE_PROFILE_FUNC("AmbientOcclusionPass::Execute");
-        const AmbientOcclusionSettings& settings = blackBoard.AOSettings;
-        if(!blackBoard.RunsAO())
-            return;
+        const AmbientOcclusionSettings& settings = blackBoard.Settings.AO;
+        SG_ASSERT(!mDescriptorsDirty[ctx.FrameIndex], "[AmbientOcclusionPass] Runs without its descriptors (Prepare)");
 
-        // Resolution scale changed (ImGui/gameplay code), rebuild targets at frame end, this frame still uses the old ones
-        if(ComputeAOSize(settings.ResolutionScale) != mAOSize && !mRecreatePending)
-        {
-            mRecreatePending = true;
-            const float scale = settings.ResolutionScale;
-            mContext.DeferToFrameEnd([this, scale]() { RecreateTargets(scale); });
-        }
-
-        if(mDescriptorsDirty[ctx.FrameIndex])
-            UpdateDescriptorSets(ctx.FrameIndex);
-
-        const glm::mat4& proj = blackBoard.ProjectionMatrix;
+        const glm::mat4& proj = blackBoard.Camera.Projection;
         if(proj[0][0] == 0.0f || proj[1][1] == 0.0f)
             return;
 
@@ -197,7 +202,7 @@ namespace Surge
             pc.Direction = glm::vec2(0.0f, 1.0f / static_cast<float>(mAOSize.y));
             FullscreenPass(ctx, mBlurVFramebuffer, mBlurPipeline, mBlurVSet, &pc, sizeof(pc));
         }
-        // mAO is transitioned to SAMPLED by the RenderGraph before PostProcess
+        // mAO is left as an attachment: the graph transitions it for PostProcess (it declares GraphImage::AO)
     }
 
     void AmbientOcclusionPass::FullscreenPass(const FrameContext& ctx, FramebufferHandle framebuffer, PipelineHandle pipeline, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize)
@@ -243,7 +248,7 @@ namespace Surge
         return glm::max(glm::uvec2(glm::vec2(mFullSize) * scale), glm::uvec2(1));
     }
 
-    void AmbientOcclusionPass::RecreateTargets(float resolutionScale)
+    void AmbientOcclusionPass::RecreateTargets(float resolutionScale, GraphResources& resources)
     {
         // Images are shared between framebuffers (mAO), so resize them once here and rebuild the framebuffers without touching their images
         // Old images/framebuffers go through the RHI deletion queue, no device drain needed
@@ -258,11 +263,11 @@ namespace Surge
         mRHI->ResizeFramebuffer(mBlurHFramebuffer, mAOSize.x, mAOSize.y, false);
         mRHI->ResizeFramebuffer(mBlurVFramebuffer, mAOSize.x, mAOSize.y, false);
 
-        // New image views (and possibly a new scene depth view from GeometryPass), refresh every frame's copy lazily
+        // New image views: this pass's sets, and PostProcess samples mAO + mLinearDepth (same handles)
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
             mDescriptorsDirty[i] = true;
-
-        mRecreatePending = false;
+        resources.MarkChanged();
+        mGraphVersion = resources.Version;
     }
 
     void AmbientOcclusionPass::Resize(Uint width, Uint height, FrameBlackboard& blackBoard)
@@ -270,14 +275,13 @@ namespace Surge
         if(width == 0 || height == 0)
             return;
 
-        AmbientOcclusionSettings* settings = &blackBoard.AOSettings;
-        const glm::uvec2 sceneSize = blackBoard.GetSceneSize(width, height);
-        mContext.DeferToFrameEnd([this, sceneSize, settings]() { mFullSize = sceneSize; RecreateTargets(settings->ResolutionScale); });
+        mFullSize = blackBoard.GetSceneSize(width, height); // Same as the main depth, the graph resized it right before
+        RecreateTargets(blackBoard.Settings.AO.ResolutionScale, blackBoard.Resources);
     }
 
     void AmbientOcclusionPass::RenderStatsViaImGui(FrameBlackboard& blackBoard)
     {
-        const AmbientOcclusionSettings& settings = blackBoard.AOSettings;
+        const AmbientOcclusionSettings& settings = blackBoard.Settings.AO;
         if(!settings.Enable)
             return;
 

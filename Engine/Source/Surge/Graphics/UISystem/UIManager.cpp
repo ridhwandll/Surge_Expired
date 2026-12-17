@@ -301,8 +301,8 @@ namespace Surge::UI
     void Manager::ExtractRenderData(FrameBlackboard& blackboard)
     {
         SURGE_PROFILE_FUNC("Surge::UI::Manager::ExtractRenderData");
-        mUIVisible = blackboard.ShowUI;
-        mTargetResolution = { blackboard.ScreenWidth, blackboard.ScreenHeight };
+        mUIVisible = blackboard.Submissions.ShowUI;
+        mTargetResolution = { blackboard.Camera.ScreenWidth, blackboard.Camera.ScreenHeight };
         UpdateFrameInfo();
         PollTextInput();
         mScreenEffects.Update(GetFrameInfo().DeltaTime); // Real time: a fade finishes while the game is paused
@@ -315,7 +315,7 @@ namespace Surge::UI
         const float keyboardHeight = mViewportSize.y > 0.0f ? Platform::GetSoftKeyboardHeight() * (mTargetResolution.y / mViewportSize.y) : 0.0f;
         float targetShift = 0.0f;
 
-        DrawList drawList = { .Sprites = blackboard.UISpriteList, .Texts = blackboard.UITextList, .Order = blackboard.UIDrawOrder, .ClipRects = blackboard.UIClipRects };
+        DrawList drawList = { .Sprites = blackboard.Submissions.UISpriteList, .Texts = blackboard.Submissions.UITextList, .Order = blackboard.Submissions.UIDrawOrder, .ClipRects = blackboard.Submissions.UIClipRects };
         auto generateRootDrawCommands = [&](Widget* root, const CanvasScaler& scaler) {
             if(!root || !root->IsVisible())
                 return;

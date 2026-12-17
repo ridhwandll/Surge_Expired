@@ -1,13 +1,14 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Surge/Graphics/RenderGraph/RenderPass.hpp"
+#include "Surge/Graphics/RenderGraph/Passes/ShadowCasters.hpp"
 
 namespace Surge
 {
     /*
     * LocalShadowPass (desktop only, never added to an Android graph):
     * Reads : Nothing
-    * Writes: BlackBoard.LocalShadowAtlas, BlackBoard.LocalShadowUBOs, LightSubmitCmd::GPULight.ShadowIndex
+    * Writes: LOCAL_SHADOW_ATLAS (only redrawn tiles: no work, no render pass), Resources.LocalShadowUBOs, LightSubmitCmd::GPULight.ShadowIndex
     *
     * (Rid) Shadows of point and spot lights with CastShadows, Full PBR only. Prepare picks the lights that matter (the largest on screen
     * first, LocalShadowSettings::MaxShadowedLights), gives each one a slot of the atlas (a slot = 6 tiles: one per cube face, spot lights
@@ -20,27 +21,24 @@ namespace Surge
     class LocalShadowPass : public RenderPass
     {
     public:
-        LocalShadowPass() { mName = "LocalShadowPass"; mGroup = PassGroup::SHADOW; }
+        LocalShadowPass()
+        {
+            mName = "LocalShadowPass";
+            mGroup = PassGroup::SHADOW;
+            mWrites = ImageBit(GraphImage::LOCAL_SHADOW_ATLAS);
+            mManagesOwnExecution = true;
+        }
         virtual ~LocalShadowPass() = default;
 
         void Setup(GraphicsRHI* rhi, FrameBlackboard& blackBoard) override;
         void Prepare(const FrameContext& ctx, FrameBlackboard& blackBoard) override;
+        bool HasWork(const FrameBlackboard& /*blackBoard*/) const override { return !mTileDraws.empty(); } // Cached tiles are sampled as they are
         void Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard) override;
         void Resize(Uint width, Uint height, FrameBlackboard& blackBoard) override;
         void RenderStatsViaImGui(FrameBlackboard& blackBoard) override;
         void Shutdown(FrameBlackboard& blackBoard) override;
 
     private:
-        struct Caster
-        {
-            glm::mat4 Transform;
-            glm::vec3 Center;  // World space AABB
-            glm::vec3 Extents;
-            const Mesh* Mesh_;
-            Uint SubmeshIndex;
-            Uint SkinOffset;   // INVALID_SKIN_OFFSET for static casters
-        };
-
         struct Slot
         {
             Uint LightID = 0;
@@ -67,24 +65,7 @@ namespace Surge
             Uint DrawCount;
         };
 
-        struct CasterDraw
-        {
-            const Mesh* Mesh_;
-            Uint SubmeshIndex;
-            Uint Instance;
-            bool Skinned;
-        };
-
-        struct SkinnedInstance // Mirrored in ShadowSkinned.glsl
-        {
-            glm::mat4 Transform;
-            Uint SkinOffset;
-            Uint _pad[3];
-        };
-        static_assert(sizeof(SkinnedInstance) == 80, "SkinnedInstance is mirrored by ShadowSkinned.glsl (std430)");
-
         void EnsureAtlas(FrameBlackboard& blackBoard, Uint resolution);
-        void GatherCasters(const FrameBlackboard& blackBoard);
         void PickLights(const FrameBlackboard& blackBoard);
         void AssignSlots(const FrameBlackboard& blackBoard);
         uint64_t HashCastersInRange(const glm::vec3& position, float radius) const;
@@ -96,18 +77,17 @@ namespace Surge
     private:
         GraphicsRHI* mRHI = nullptr;
         FramebufferHandle mFramebuffer;
-        PipelineHandle mPipeline;
-        PipelineHandle mSkinnedPipeline;
+        ShadowPipelines mPipelines;
         Uint mResolution = 0;  // Atlas size, 0 = still the placeholder
         Uint mTileSize = 0;
 
         std::array<Slot, MAX_LOCAL_SHADOWS> mSlots = {};
         Vector<Candidate> mCandidates;
-        Vector<Caster> mCasters;
+        Vector<ShadowCaster> mCasters;
         Vector<TileDraw> mTileDraws;   // This frame's redrawn tiles
-        Vector<CasterDraw> mDraws;
+        Vector<ShadowDraw> mDraws;
         Vector<glm::mat4> mInstanceData;
-        Vector<SkinnedInstance> mSkinnedInstanceData;
+        Vector<ShadowSkinnedInstance> mSkinnedInstanceData;
         Uint mShadowedThisFrame = 0;
         Uint mRedrawnThisFrame = 0;
 

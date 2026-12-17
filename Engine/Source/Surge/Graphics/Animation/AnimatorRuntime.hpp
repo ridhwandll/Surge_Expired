@@ -115,7 +115,6 @@ namespace Surge
         Vector<JointPose> mFadePose;
         Vector<glm::mat4> mWorld;
         Vector<SkinMatrix> mPalette;
-        Vector<SkinMatrix> mPreviousPalette; // Last submitted pose, kept only while the Renderer wants motion vectors (desktop TAA)
         AABB mBounds;
         glm::mat4 mEntityTransform = glm::mat4(1.0f);
         bool mHasPose = false;

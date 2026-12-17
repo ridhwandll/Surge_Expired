@@ -1,0 +1,19 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Mirrors SkyPass.cpp's SkyUBO (std140)
+
+layout(set = 0, binding = 0) uniform SkyUBO
+{
+    vec4 RayX;          // World view ray = RayX * ndc.x + RayY * ndc.y + RayCenter. w: exposure
+    vec4 RayY;          // w: time in seconds (twinkling)
+    vec4 RayCenter;
+    vec4 SunDirection;  // w: radius of the disk in radians, 0 = no disk
+    vec4 SunColor;      // rgb: radiance, w: glow, < 0 = the sun is gone
+    vec4 MoonDirection; // w: radius in radians
+    vec4 MoonColor;     // rgb: radiance, w: glow, 0 = no moon
+    vec4 StarRotation0; // World -> stars, they turn with the sun. w: brightness, 0 = no stars
+    vec4 StarRotation1;
+    vec4 StarRotation2;
+    vec4 CloudLight;    // xyz: toward the light, w: coverage
+    vec4 CloudColor;    // rgb: radiance of a lit cloud, w: density
+    vec4 CloudLayer;    // xy: wind offset, z: UV scale, w: parallax slices, 0 = no clouds
+} sky;

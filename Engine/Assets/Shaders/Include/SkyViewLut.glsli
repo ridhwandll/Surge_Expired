@@ -1,0 +1,20 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Layout of the sky view LUT (SkyLut): the sky's radiance in every direction, without Exposure. u = azimuth, v = latitude with the texels
+// crowded around the horizon (v = 0.5). Sampled with textureLod: atan's seam would break the derivatives
+
+vec2 SkyViewUV(vec3 dir)
+{
+    float latitude = asin(clamp(dir.y, -1.0, 1.0));
+    float u = atan(dir.x, dir.z) * 0.15915494 + 0.5;
+    float v = 0.5 + 0.5 * sign(latitude) * sqrt(abs(latitude) * 0.63661977);
+    return vec2(u, v);
+}
+
+vec3 SkyViewDirection(vec2 uv)
+{
+    float azimuth = (uv.x - 0.5) * 6.28318531;
+    float t = uv.y * 2.0 - 1.0;
+    float latitude = sign(t) * t * t * 1.57079633;
+    float c = cos(latitude);
+    return vec3(sin(azimuth) * c, sin(latitude), cos(azimuth) * c);
+}

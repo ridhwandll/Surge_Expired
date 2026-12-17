@@ -1,0 +1,42 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Set 1 of everything drawn with a material: both shading models and the cutout shadow shaders. One declaration, so one descriptor set per
+// Material binds with all of their pipelines
+layout(set = 1, binding = 0) uniform Material
+{
+    vec3 Albedo;
+    float Metallic;
+    float Roughness;
+    float Reflectance;
+    int UseAlbedoMap;
+    int UseNormalMap;
+    int UseMetallicMap;
+    int UseRoughnessMap; // 0 = off, 1 = green is roughness (glTF), 2 = green is smoothness (Unity style palettes, e.g. Imphenzia PixPal)
+    int UseEmissionMap;
+    float OcclusionStrength; // Full PBR only: the packed map's red channel occludes the indirect light (glTF ORM), 0 = off. Fills std140 padding
+    vec3 Emission;
+    float EmissionIntensity;
+    float Opacity;     // Times the Albedo Map's alpha. Cutout and translucent surfaces only
+    float AlphaCutoff; // Cutout: less alpha than this is a hole
+} uMaterial;
+
+layout(set = 1, binding = 1) uniform sampler2D AlbedoMap;
+layout(set = 1, binding = 2) uniform sampler2D NormalMap;
+layout(set = 1, binding = 3) uniform sampler2D RoughnessMetallicMap;
+layout(set = 1, binding = 4) uniform sampler2D EmissionMap;
+
+// rgb: albedo, a: opacity
+mediump vec4 SampleBaseColor(vec2 uv)
+{
+    mediump vec4 color = vec4(uMaterial.Albedo, uMaterial.Opacity);
+    if (uMaterial.UseAlbedoMap == 1)
+        color *= texture(AlbedoMap, uv);
+    return color;
+}
+
+// Cutout surfaces. Averaging thins the map's alpha with every mip and far leaves would vanish: the alpha grows with the mip to keep them
+void DiscardHoles(mediump float alpha, vec2 uv)
+{
+    float mip = uMaterial.UseAlbedoMap == 1 ? max(textureQueryLod(AlbedoMap, uv).x, 0.0) : 0.0;
+    if (alpha * (1.0 + mip * 0.25) < uMaterial.AlphaCutoff)
+        discard;
+}

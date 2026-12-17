@@ -1,0 +1,74 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// A layer of clouds over the sky, shared by Sky.glsl and EnvironmentCapture.glsl: a tiling 2D noise (CloudNoise.glsl) seen through a few
+// parallax slices, so the clouds look thick without a 3D texture or a volume march. Cost: Steps + 3 fetches of it per sky pixel
+
+struct CloudParams
+{
+    vec3 LightDirection; // Toward the sun, or the moon at night
+    float Coverage;      // 0 = clear, 1 = overcast
+    vec3 LightColor;     // Radiance of a fully lit cloud
+    float Density;
+    vec2 Wind;           // UV offset
+    float Scale;         // UV per unit of the layer plane: higher = smaller clouds
+    int Steps;           // Parallax slices
+};
+
+vec2 CloudUV(vec3 dir, float scale)
+{
+    return dir.xz / (max(dir.y, 0.0) + 0.14) * scale;
+}
+
+// How far a point of the layer is inside a cloud (< 0 = clear air). height: 0 = the flat base we look at, 1 = the tops, narrower
+float CloudShape(sampler2D noiseTexture, vec2 uv, float lod, float threshold, float wisps, float height)
+{
+    return textureLod(noiseTexture, uv, lod).r - height * height * 0.3 - wisps * (0.6 + 0.4 * height) - threshold;
+}
+
+// rgb premultiplied, a = opacity. ambient: the sky's light on the clouds, horizon: the sky behind them (far clouds sink into it)
+// uvFootprint: CloudUV's screen space derivative length, taken by the caller outside of any branch
+vec4 Clouds(sampler2D noiseTexture, vec3 dir, vec3 ambient, vec3 horizon, float uvFootprint, CloudParams params)
+{
+    float visibility = smoothstep(0.0, 0.1, dir.y);
+    if (visibility <= 0.0)
+        return vec4(0.0);
+
+    float lod = log2(max(uvFootprint * float(textureSize(noiseTexture, 0).x), 1.0));
+    vec2 uv = CloudUV(dir, params.Scale) + params.Wind;
+    vec2 parallax = dir.xz / (dir.y + 0.4) * params.Scale * 0.2; // UV the layer's thickness spans along this ray
+    float threshold = mix(0.85, -0.3, params.Coverage);
+
+    // Wisps eat the edges: ragged rims, solid cores
+    float wisps = (1.0 - textureLod(noiseTexture, uv * 3.0, lod + 1.585).g) * 0.34 + (1.0 - textureLod(noiseTexture, uv * 9.0, lod + 3.17).g) * 0.16;
+
+    float transmittance = 1.0;
+    float brightness = 0.0; // Front to back, bright where the light still reaches
+    float sliceWeight = 1.0 / float(params.Steps);
+    for (int i = 0; i < params.Steps; i++)
+    {
+        float height = (float(i) + 0.5) * sliceWeight;
+        float shape = CloudShape(noiseTexture, uv + parallax * height, lod, threshold, wisps, height);
+        float density = smoothstep(0.0, 0.3, shape);
+        float sliceTransmittance = exp(-density * params.Density * 6.0 * sliceWeight);
+        brightness += transmittance * (1.0 - sliceTransmittance) * mix(0.35, 1.0, height) * mix(1.0, 0.45, smoothstep(0.1, 0.8, shape)); // Thick parts are darker below
+        transmittance *= sliceTransmittance;
+    }
+    float alpha = 1.0 - transmittance;
+    if (alpha <= 0.002)
+        return vec4(0.0);
+    brightness /= alpha;
+
+    // One step toward the light: how much cloud is in its way. More than here = the dark side
+    vec2 towardLight = params.LightDirection.xz / (max(params.LightDirection.y, 0.0) + 0.35) * params.Scale * 0.09;
+    float shadow = smoothstep(0.0, 0.3, CloudShape(noiseTexture, uv + parallax * 0.5 + towardLight, lod + 1.0, threshold - 0.1, wisps * 0.5, 0.3));
+    float lit = mix(exp(-shadow * params.Density * 2.0), 1.0, 0.15) * brightness;
+
+    // Light bends forward around the droplets: thin edges glow around the sun (the silver lining), thick cores stay dark
+    float cosLight = dot(dir, params.LightDirection);
+    float forward = 0.18 / pow(1.5184 - 1.44 * cosLight, 1.5); // Henyey-Greenstein, g = 0.72
+    float silver = min(forward, 5.0) * transmittance;
+
+    vec3 color = params.LightColor * (lit + silver) + ambient * mix(0.55, 1.0, brightness);
+    color = mix(horizon, color, smoothstep(0.0, 0.26, dir.y)); // Aerial perspective
+    alpha *= visibility;
+    return vec4(color * alpha, alpha);
+}

@@ -68,7 +68,7 @@ namespace Surge
         D16_UNORM,
         D24_UNORM_S8_UINT,
         R16G16B16A16_SFLOAT,
-        R16G16_SFLOAT,      // Motion vectors (VelocityPass)
+        R8G8_UNORM,
         B10G11R11_UFLOAT_PACK32,
 
         ASTC4x4_SRGB,
@@ -250,12 +250,20 @@ namespace Surge
         StencilOpState Back;
     };
 
+    // Value of a layout(constant_id = ID) constant, baked in when the driver compiles the pipeline: the branches it turns off cost nothing
+    struct SpecializationConstant
+    {
+        Uint ID;
+        Uint Value; // Raw 32 bits: int, uint or bool (0/1)
+    };
+
     struct PipelineDesc
     {
         // Attributes and bindings are reflected from shader via SPIRV-Cross
 
         // Shaders
         Shader Shader_; 
+        Vector<SpecializationConstant> Constants; // For both stages, the ones left out keep the shader's default
 
         // State
         RasterDesc Raster = {};

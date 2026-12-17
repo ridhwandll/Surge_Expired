@@ -1,0 +1,26 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Exponential height fog in closed form: no texture and no march. Everything that can be fogged (3D geometry, sky, particles) uses the same
+// two functions and the color the CPU picked for the frame (Sky::GetFog), so the far terrain and the sky behind it melt into one another
+// Needs Include/FrameUBO.glsli. ray: unit vector from the camera
+
+// Share of what lies that far along the ray that the fog hides
+float GetFogAmount(vec3 ray, float distanceToCamera)
+{
+    float clear = min(uFrame.FogSun.w, distanceToCamera);
+    float travelled = distanceToCamera - clear;
+
+    // The density falls off exponentially with the height: its integral along the ray is density * travelled * (1 - exp(-x)) / x
+    float climb = uFrame.FogHeightFalloff * ray.y;
+    float density = uFrame.FogGlow.a * exp(-climb * clear);
+    float x = max(climb * travelled, -60.0); // Looking far down: exp(60) is opaque already, exp(90) would be infinite
+    float average = abs(x) > 0.001 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
+    return uFrame.FogColor.a * (1.0 - exp(-density * travelled * average));
+}
+
+vec3 GetFogColor(vec3 ray)
+{
+    float toSun = max(dot(ray, uFrame.FogSun.xyz), 0.0);
+    toSun *= toSun;
+    toSun *= toSun;
+    return uFrame.FogColor.rgb + uFrame.FogGlow.rgb * (toSun * toSun);
+}

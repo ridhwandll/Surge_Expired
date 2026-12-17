@@ -51,7 +51,7 @@ namespace Surge::UI
         cmd.Min = { 0.0f, 0.0f };
         cmd.Max = resolution;
         cmd.Color = glm::vec4(mFadeColor, mFadeAlpha);
-        cmd.Texture = ImageHandle::Invalid(); // The UI pass binds its white image
+        cmd.Texture = ImageHandle::Invalid();
         drawList.AddSprite(cmd);
     }
 

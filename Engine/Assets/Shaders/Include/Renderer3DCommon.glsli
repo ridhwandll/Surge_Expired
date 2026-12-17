@@ -2,6 +2,14 @@
 // Shared by both fragment shading models (Renderer3DFragment.glsli = Mobile, Renderer3DFragmentPBR.glsli = Full PBR): inputs, sets 0-2,
 // cascaded shadows and the normal. Sets 0 and 1 must stay identical between the two: GeometryPass binds the same frame set and every
 // material's set with both pipelines. Set 2 differs (Full PBR adds the DFG LUT), each model has its own
+
+// Baked into the pipeline, GeometryPass compiles one per combination its materials need: a branch on these costs nothing at runtime
+layout(constant_id = 0) const int SURFACE_TYPE = 0; // SurfaceType in Material.hpp
+layout(constant_id = 1) const bool DOUBLE_SIDED = false;
+layout(constant_id = 2) const bool FOG = false;
+const int SURFACE_CUTOUT = 1;
+const int SURFACE_TRANSLUCENT = 2;
+
 const int MAX_CASCADE_COUNT = 3;
 const int MAX_LIGHTS = 64; // GeometryPass::MAX_LIGHTS
 
@@ -38,14 +46,8 @@ layout(push_constant) uniform PushConstants
 } uMesh;
 
 // Set 0: Frame + Lights
-layout(std140, set = 0, binding = 0) uniform FrameUBO
-{
-    mat4 View;
-    mat4 ViewProjection;
-    mat4 InverseViewProjection;
-    vec3 CameraPos;
-    float TextureLodBias; // Full PBR material maps only, AntiAliasingSettings::TextureLodBias while TAA runs
-} uFrame;
+#include "Include/FrameUBO.glsli"
+#include "Include/Fog.glsli"
 
 // (Rid) A UBO, not an SSBO: Adreno preloads UBOs into constant RAM, SSBO reads are memory loads paid per pixel (~16 ms for one light at 720p on Adreno 610)
 layout(std140, set = 0, binding = 1) uniform Lights
@@ -70,26 +72,7 @@ float SpotCone(uint i, vec3 L)
 }
 
 // Set 1: Materials
-layout(set = 1, binding = 0) uniform Material
-{
-    vec3 Albedo;
-    float Metallic;
-    float Roughness;
-    float Reflectance;
-    int UseAlbedoMap;
-    int UseNormalMap;
-    int UseMetallicMap;
-    int UseRoughnessMap; // 0 = off, 1 = green is roughness (glTF), 2 = green is smoothness (Unity style palettes, e.g. Imphenzia PixPal)
-    int UseEmissionMap;
-    float OcclusionStrength; // Full PBR only: the packed map's red channel occludes the indirect light (glTF ORM), 0 = off. Fills std140 padding
-    vec3 Emission;
-    float EmissionIntensity;
-} uMaterial;
-
-layout(set = 1, binding = 1) uniform sampler2D AlbedoMap;
-layout(set = 1, binding = 2) uniform sampler2D NormalMap;
-layout(set = 1, binding = 3) uniform sampler2D RoughnessMetallicMap;
-layout(set = 1, binding = 4) uniform sampler2D EmissionMap;
+#include "Include/Material.glsli"
 
 // Set 2: Shadows, one D16 atlas with the cascades side by side
 layout(set = 2, binding = 0) uniform sampler2DShadow uShadowAtlas;
@@ -115,6 +98,15 @@ layout(std140, set = 2, binding = 1) uniform ShadowUBO
 // Environment maps (EnvironmentMap.cpp), rebuilt only when the sky changes: GGX prefiltered (mip = roughness) and diffuse irradiance
 layout(set = 2, binding = 2) uniform samplerCube uEnvironmentMap;
 layout(set = 2, binding = 3) uniform samplerCube uIrradianceMap;
+
+// The interpolated vertex normal, turned toward the viewer on the back of a double sided surface
+vec3 GetGeometricNormal()
+{
+    vec3 normal = normalize(vInput.Normal);
+    if (DOUBLE_SIDED && !gl_FrontFacing)
+        normal = -normal;
+    return normal;
+}
 
 float SampleShadowTap(vec2 baseUV, float u, float v, float depth)
 {
@@ -215,7 +207,7 @@ float CalculateDirectionalShadow(vec3 L)
         blend = clamp((depth - bandStart) / max(cascadeEnd - bandStart, 0.0001), 0.0, 1.0);
     }
 
-    vec3 N = normalize(vInput.Normal); // Geometric normal, a normal map would make the offset noisy
+    vec3 N = GetGeometricNormal(); // A normal map would make the offset noisy
     float NdotL = clamp(dot(N, L), 0.0, 1.0);
 
     // Dithered: one cascade per pixel, picked with interleaved gradient noise (a single lookup set, the filter hides the noise).
@@ -251,7 +243,7 @@ vec3 CalculateNormal()
 {
     if (uMaterial.UseNormalMap == 1)
     {
-        vec3 normal = normalize(vInput.Normal);
+        vec3 normal = GetGeometricNormal();
         vec3 tangent = normalize(vInput.Tangent);
         vec3 bitangent = normalize(vInput.BiTangent);
 
@@ -264,7 +256,15 @@ vec3 CalculateNormal()
         return normalize(newNormal);
     }
 
-    return normalize(vInput.Normal);
+    return GetGeometricNormal();
+}
+
+// Translucent surfaces: the diffuse light fades with the opacity, the reflections stay (clear glass still mirrors the sky) until the last
+// tenth, so an object fading to 0 really disappears. The albedo carries the first part, ComposeOutput does the second
+const float REFLECTION_FADE = 0.1;
+mediump vec3 PremultiplyAlbedo(mediump vec4 baseColor)
+{
+    return SURFACE_TYPE == SURFACE_TRANSLUCENT ? baseColor.rgb * max(baseColor.a, REFLECTION_FADE) : baseColor.rgb;
 }
 
 // Hemispherical gradient of the three ambient colors around dir
@@ -287,4 +287,26 @@ vec3 VisualizeCascades(vec3 finalColor, int cascadeIndex)
         }
     }
     return finalColor;
+}
+
+// The last step of both models: the cascade debug tint, the fog, and premultiplied alpha for the translucent blend
+vec4 ComposeOutput(vec3 color, mediump float opacity)
+{
+    float alpha = 1.0;
+    if (SURFACE_TYPE == SURFACE_TRANSLUCENT)
+    {
+        alpha = clamp(opacity, 0.0, 1.0);
+        color *= min(alpha / REFLECTION_FADE, 1.0);
+    }
+    color = VisualizeCascades(color, gCascadeIndex);
+
+    if (FOG)
+    {
+        vec3 ray = vInput.WorldPos - uFrame.CameraPos;
+        float distanceToCamera = length(ray);
+        ray /= max(distanceToCamera, 1e-4);
+        float fog = GetFogAmount(ray, distanceToCamera);
+        color = color * (1.0 - fog) + GetFogColor(ray) * (fog * alpha); // It covers as much as the surface does
+    }
+    return vec4(color, alpha);
 }

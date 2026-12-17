@@ -40,9 +40,9 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("BloomPass::Setup");
         mRHI = rhi;
-        mSceneColor = blackBoard.MainPassColorImage;
-        mLinearClampSampler = blackBoard.LinearClampSampler;
-        const glm::vec2 windowSize = mContext.WindowSize;
+        mSceneColor = blackBoard.Resources.Get(GraphImage::MAIN_COLOR); // The graph's: stable handle, its view changes with GraphResources::Version
+        mLinearClampSampler = blackBoard.Resources.LinearClampSampler;
+        const glm::vec2& windowSize = mContext.WindowSize;
         mFullSize = blackBoard.GetSceneSize(static_cast<Uint>(windowSize.x), static_cast<Uint>(windowSize.y)); // Same as the main pass color
 
         if(mRHI->SupportsCompute())
@@ -53,10 +53,32 @@ namespace Surge
             mComputePipeline = mRHI->CreateComputePipeline(computeDesc);
         }
 
-        BuildChain(ComputeConfig(blackBoard.Bloom));
-        blackBoard.BloomImage = mBloomOutput;
+        BuildChain(ComputeConfig(blackBoard.Settings.Bloom));
+        blackBoard.Resources.Set(GraphImage::BLOOM, mBloomOutput);
+        mGraphVersion = blackBoard.Resources.Version;
+    }
 
-        mImageReads.push_back(mSceneColor);
+    void BloomPass::Prepare(const FrameContext& ctx, FrameBlackboard& blackBoard)
+    {
+        const BloomSettings& settings = blackBoard.Settings.Bloom;
+        if(!settings.Enable)
+            return;
+
+        // Settings changed (Inspector/gameplay code): rebuilt here, before anything is recorded (old images go through the deletion queue)
+        const ChainConfig desired = ComputeConfig(settings);
+        if(!(desired == mConfig))
+            Rebuild(desired, blackBoard.Resources);
+
+        // The scene color was resized
+        if(mGraphVersion != blackBoard.Resources.Version)
+        {
+            mGraphVersion = blackBoard.Resources.Version;
+            for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+                mDescriptorsDirty[i] = true;
+        }
+
+        if(mDescriptorsDirty[ctx.FrameIndex])
+            UpdateDescriptorSets(ctx.FrameIndex);
     }
 
     BloomPass::ChainConfig BloomPass::ComputeConfig(const BloomSettings& settings) const
@@ -149,7 +171,7 @@ namespace Surge
             for(Uint i = 0; i < mUpMips.size(); i++)
                 mUpFramebuffers.push_back(createFramebuffer(mUpMips[i], mMipSizes[i], std::format("BloomUp [{}] Framebuffer", i)));
 
-            // Every bloom framebuffer shares the same renderpass (same format/load/store), so one pipeline serves all of them
+            // Every bloom framebuffer shares the same renderpass (same format/load/store), one pipeline serves all of them
             if(mFragmentPipeline.IsNull())
             {
                 PipelineDesc pipelineDesc = {};
@@ -176,12 +198,6 @@ namespace Surge
 
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
             mDescriptorsDirty[i] = true;
-
-        // RenderGraph barriers only care about mBloomOutput (read by PostProcess), the rest is listed for the visualizer
-        mImageWrites.clear();
-        mImageWrites.push_back(mBloomOutput);
-        mImageWrites.insert(mImageWrites.end(), mDownMips.begin(), mDownMips.end());
-        mImageWrites.insert(mImageWrites.end(), mUpMips.begin() + 1, mUpMips.end());
     }
 
     void BloomPass::DestroyChain()
@@ -208,12 +224,13 @@ namespace Surge
         mMipSizes.clear();
     }
 
-    void BloomPass::Rebuild(const ChainConfig& config)
+    void BloomPass::Rebuild(const ChainConfig& config, GraphResources& resources)
     {
         // Every Destroy* is deferred by the RHI until in-flight frames retire, no device drain needed
         DestroyChain();
         BuildChain(config);
-        mRebuildPending = false;
+        resources.MarkChanged(); // mBloomOutput has a new view: PostProcess rewrites its binding
+        mGraphVersion = resources.Version;
     }
 
     void BloomPass::UpdateDescriptorSets(Uint frameIndex)
@@ -268,20 +285,8 @@ namespace Surge
     void BloomPass::Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard)
     {
         SURGE_PROFILE_FUNC("BloomPass::Execute");
-        const BloomSettings& settings = blackBoard.Bloom;
-        if(!blackBoard.RunsBloom())
-            return;
-
-        // Settings changed (ImGui/gameplay code), rebuild at frame end, this frame still renders with the current chain
-        const ChainConfig desired = ComputeConfig(settings);
-        if(!(desired == mConfig) && !mRebuildPending)
-        {
-            mRebuildPending = true;
-            mContext.DeferToFrameEnd([this, desired]() { Rebuild(desired); });
-        }
-
-        if(mDescriptorsDirty[ctx.FrameIndex])
-            UpdateDescriptorSets(ctx.FrameIndex);
+        const BloomSettings& settings = blackBoard.Settings.Bloom;
+        SG_ASSERT(!mDescriptorsDirty[ctx.FrameIndex], "[BloomPass] Runs without its descriptors (Prepare)");
 
         const float knee = glm::max(settings.Threshold * settings.Knee, 1e-5f);
 
@@ -342,14 +347,13 @@ namespace Surge
         if(width == 0 || height == 0)
             return;
 
-        const BloomSettings* settings = &blackBoard.Bloom;
-        const glm::uvec2 sceneSize = blackBoard.GetSceneSize(width, height);
-        mContext.DeferToFrameEnd([this, sceneSize, settings]() { mFullSize = sceneSize; Rebuild(ComputeConfig(*settings)); });
+        mFullSize = blackBoard.GetSceneSize(width, height); // Same as the main color, the graph resized it right before
+        Rebuild(ComputeConfig(blackBoard.Settings.Bloom), blackBoard.Resources);
     }
 
     void BloomPass::RenderStatsViaImGui(FrameBlackboard& blackBoard)
     {
-        if(!blackBoard.Bloom.Enable)
+        if(!blackBoard.Settings.Bloom.Enable)
             return;
 
         uint64_t bytes = 0;

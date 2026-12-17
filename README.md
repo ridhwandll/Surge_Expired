@@ -107,7 +107,7 @@ Surge is designed to be lightweight and follows good code over good sphagetti co
 **3D renderer**
 - **Per-submesh frustum culling** (AABBs), material/mesh sorting and **automatic instancing**: identical (material, mesh, submesh) runs become one instanced draw, transforms live in a per-frame storage buffer indexed by `gl_InstanceIndex`.
 - **Energy-conserving Blinn-Phong with PBR parameters** (albedo, metallic, roughness, normal maps), tuned for mobile precision (`mediump` where it is safe).
-- Hemispherical sky/horizon/ground ambient + sky reflections, a **procedural Preetham sky** with sun disk, directional and point lights culled per frame.
+- Hemispherical sky/horizon/ground ambient + sky reflections, a **procedural sky** (an Unreal style physically based atmosphere) with glowing sun, clouds, stars and moon, directional and point lights culled per frame.
 - **Cascaded shadow maps** (2 cascades on mobile, 3 on desktop) with per-cascade caster culling and practical split scheme.
 - **GTAO** ambient occlusion from depth only, with bilateral blur and Low to Ultra presets.
 - **HDR bloom** with a soft-knee threshold, fragment or compute path, anti-flicker filter.

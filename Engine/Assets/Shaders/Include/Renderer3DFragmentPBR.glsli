@@ -373,26 +373,28 @@ vec3 ClusterHeat(uint count)
 void main()
 {
     vec2 uv = vInput.TexCoord;
-    vec3 albedo = uMaterial.Albedo;
-    if (uMaterial.UseAlbedoMap == 1)
-        albedo *= texture(AlbedoMap, uv, uFrame.TextureLodBias).rgb; // (Rid) Negative bias under TAA: it resolves the extra detail, 0 otherwise
+    vec4 baseColor = SampleBaseColor(uv);
+    if (SURFACE_TYPE == SURFACE_CUTOUT)
+        DiscardHoles(baseColor.a, uv);
 
     // glTF ORM packing: occlusion (R), roughness (G), metallic (B). The white texture when no map is assigned
-    vec3 packedMap = texture(RoughnessMetallicMap, uv, uFrame.TextureLodBias).rgb;
+    vec3 packedMap = texture(RoughnessMetallicMap, uv).rgb;
     float metallic = uMaterial.UseMetallicMap == 1 ? packedMap.b * uMaterial.Metallic : uMaterial.Metallic;
     float roughness = uMaterial.Roughness;
     if (uMaterial.UseRoughnessMap != 0)
         roughness *= uMaterial.UseRoughnessMap == 2 ? 1.0 - packedMap.g : packedMap.g;
 
     gPixel.N = CalculateNormal();
-    gPixel.GeometricNormal = normalize(vInput.Normal);
+    gPixel.GeometricNormal = GetGeometricNormal();
     gPixel.V = normalize(uFrame.CameraPos - vInput.WorldPos);
-    PreparePixel(albedo, metallic, roughness, packedMap.r);
+    PreparePixel(PremultiplyAlbedo(baseColor), metallic, roughness, packedMap.r);
 
     // Environment lighting plus emission first: the one accumulator the lights add to (same structure as the Mobile model)
     vec3 emission = uMaterial.Emission * uMaterial.EmissionIntensity;
     if (uMaterial.UseEmissionMap == 1)
-        emission *= texture(EmissionMap, uv, uFrame.TextureLodBias).rgb;
+        emission *= texture(EmissionMap, uv).rgb;
+    if (SURFACE_TYPE == SURFACE_TRANSLUCENT)
+        emission *= baseColor.a;
     vec3 HDRColor = EvaluateIBL() + emission;
 
     // Direct lighting. GeometryPass uploads directional lights first, so Lights[0] is the sun when there is one: shaded outside the
@@ -429,5 +431,5 @@ void main()
     if (uCluster.Grid.w != 0u)
         HDRColor = HDRColor * 0.25 + ClusterHeat(cell.y);
 
-    FinalColor = vec4(VisualizeCascades(HDRColor, gCascadeIndex), 1.0);
+    FinalColor = ComposeOutput(HDRColor, baseColor.a);
 }

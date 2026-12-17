@@ -88,12 +88,12 @@ namespace Surge
         // The camera the game renders from: the first active Primary one (the loaded scene's before a carried one), null when there is none
         Entity GetPrimaryCameraEntity();
         // The primary camera and its steady world matrix, without blend or shake (audio listener)
-        Pair<RuntimeCamera*, glm::mat4> GetMainCameraEntity();
+        Pair<RuntimeCamera*, glm::mat4> GetMainCameraObj();
         // The view the frame renders: the primary camera's pose with its blend and shake. viewportSize replaces the camera's aspect unless it
         // has FixedAspectRatio (the Editor's Game view, screen conversions). False without a camera
         bool GetRenderCamera(SceneRenderCamera& out, const glm::vec2* viewportSize = nullptr);
         // Makes 'camera' the only primary camera (Active too). blendSeconds > 0 eases from 'from' (null: the pose on screen now) into it,
-        // 0 cuts and resets TAA's history
+        // 0 cuts
         void SetPrimaryCamera(Entity camera, float blendSeconds = 0.0f, CameraEasing easing = CameraEasing::SINE_IN_OUT, const CameraPose* from = nullptr);
         // Places 'camera' for a dialogue shot of 'speaker' talking to 'listener' and makes it primary (blendSeconds as SetPrimaryCamera).
         // fieldOfView > 0 sets the lens. The side of the line comes from the pair in UUID order: reverse shots keep the 180 degree rule
@@ -255,9 +255,6 @@ namespace Surge
         Vector<entt::entity> mScriptEntities;      // UpdateScripts() scratch, reused every frame
         Vector<entt::entity> mFixedScriptEntities; // FixedUpdateScripts() scratch
         Vector<std::pair<entt::entity, Uint>> mCreatedScripts; // (entity, script index) instantiated this frame
-
-        // Rendering (SceneRendering.cpp)
-        Uint mRenderFrame = 0; // UpdateRendering calls so far: motion history skips a mesh's velocity after a frame it wasn't drawn
 
         // Physics (ScenePhysics.cpp)
         struct JointBreakEvent

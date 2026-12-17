@@ -106,6 +106,7 @@ namespace Surge
         void CmdBeginRenderPass(const FrameContext& ctx, FramebufferHandle h) { mBackendRHI.CmdBeginRenderPass(ctx, h); }
         void CmdEndRenderPass(const FrameContext& ctx, FramebufferHandle h) { mBackendRHI.CmdEndRenderPass(ctx, h); }
         void CmdTransitionImageLayout(const FrameContext& ctx, ImageHandle h, ImageUsage newLayout) { mBackendRHI.CmdTransitionImageLayout(ctx, h, newLayout); }
+        void CmdTransitionImageLayouts(const FrameContext& ctx, const ImageHandle* images, Uint count, ImageUsage newLayout) { mBackendRHI.CmdTransitionImageLayouts(ctx, images, count, newLayout); } // One barrier for all, skips those already there
         // Outside render passes: blits level 0 of every layer down the mip chain (TRANSFER_DST usage, a blittable format such as RGBA16F), leaves it SAMPLED
         void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h) { mBackendRHI.CmdGenerateMipmaps(ctx, h); }
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor) { mBackendRHI.CmdSetDepthBias(ctx, constantFactor, clamp, slopeFactor); }

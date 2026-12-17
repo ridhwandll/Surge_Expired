@@ -33,7 +33,7 @@ namespace Surge
         desc.Blend.DstAlpha = BlendFactor::ONE_MINUS_SRC_ALPHA;
         desc.Blend.AlphaOp = BlendOp::ADD;
 
-        desc.TargetFramebuffer = blackBoard.MainPassFramebuffer;
+        desc.TargetFramebuffer = blackBoard.Resources.MainFramebuffer;
         desc.TargetSwapchain = false;
         desc.DebugName = "Particles";
         mPipeline = mRHI->CreatePipeline(desc);
@@ -47,7 +47,7 @@ namespace Surge
         samplerDesc.DebugName = "ParticleSampler";
         mSampler = mRHI->CreateSampler(samplerDesc);
 
-        mDefaultTexture = blackBoard.ParticleDefaultImage;
+        mDefaultTexture = blackBoard.Resources.ParticleDefaultImage;
 
         mFrameDescriptorSet = mRHI->CreateDescriptorSet(mPipeline, DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "Particles_FrameData [Set0]");
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
@@ -55,15 +55,13 @@ namespace Surge
             DescriptorWrite write = {};
             write.Binding = 0;
             write.Type = DescriptorType::UNIFORM_BUFFER;
-            write.Buffer = blackBoard.FrameUBOs[i];
+            write.Buffer = blackBoard.Resources.FrameUBOs[i];
             write.BufferRange = sizeof(FrameUBO);
             mRHI->UpdateDescriptorSet(mFrameDescriptorSet, &write, 1, i);
 
             EnsureCapacity(mRecordBuffers, mRecordCapacity, i, MIN_RECORD_CAPACITY, sizeof(ParticleRecord), 1, "Particles_Records");
             EnsureCapacity(mEmitterBuffers, mEmitterCapacity, i, MIN_EMITTER_CAPACITY, sizeof(EmitterGPU), 2, "Particles_Emitters");
         }
-
-        mImageWrites.push_back(blackBoard.MainPassColorImage);
     }
 
     void ParticlePass::EnsureCapacity(BufferHandle (&buffers)[RHISettings::FRAMES_IN_FLIGHT], Uint (&capacities)[RHISettings::FRAMES_IN_FLIGHT],
@@ -120,10 +118,10 @@ namespace Surge
 
     void ParticlePass::SortByDistance(const FrameBlackboard& blackBoard, const ParticleEmitterCmd& emitter)
     {
-        const ParticleRecord* records = blackBoard.ParticleList.data() + emitter.FirstRecord;
+        const ParticleRecord* records = blackBoard.Submissions.ParticleList.data() + emitter.FirstRecord;
         const Uint count = emitter.RecordCount;
-        const glm::vec3 cameraPosition = blackBoard.CameraPosition;
-        const glm::vec3 forward = -glm::vec3(blackBoard.ViewMatrix[0][2], blackBoard.ViewMatrix[1][2], blackBoard.ViewMatrix[2][2]);
+        const glm::vec3 cameraPosition = blackBoard.Camera.Position;
+        const glm::vec3 forward = -glm::vec3(blackBoard.Camera.View[0][2], blackBoard.Camera.View[1][2], blackBoard.Camera.View[2][2]);
 
         float nearest = FLT_MAX;
         float farthest = -FLT_MAX;
@@ -187,11 +185,11 @@ namespace Surge
             }
         }
 
-        const Vector<ParticleEmitterCmd>& emitters = blackBoard.ParticleEmitterList;
+        const Vector<ParticleEmitterCmd>& emitters = blackBoard.Submissions.ParticleEmitterList;
         if(emitters.empty())
             return;
 
-        mProjectionScaleY = std::abs(blackBoard.ProjectionMatrix[1][1]);
+        mProjectionScaleY = std::abs(blackBoard.Camera.Projection[1][1]);
 
         // Emitter parameters, indexed by the emitter index stored in every record (submission order)
         const Uint emitterCount = static_cast<Uint>(emitters.size());
@@ -215,8 +213,8 @@ namespace Surge
         mRHI->UploadBuffer(mEmitterBuffers[ctx.FrameIndex], mEmitterData.data(), static_cast<Uint>(sizeof(EmitterGPU) * emitterCount), 0);
 
         // Back to front between emitters: SortingOrder first, then the distance of their bounds along the view direction
-        const glm::vec3 cameraPosition = blackBoard.CameraPosition;
-        const glm::vec3 forward = -glm::vec3(blackBoard.ViewMatrix[0][2], blackBoard.ViewMatrix[1][2], blackBoard.ViewMatrix[2][2]);
+        const glm::vec3 cameraPosition = blackBoard.Camera.Position;
+        const glm::vec3 forward = -glm::vec3(blackBoard.Camera.View[0][2], blackBoard.Camera.View[1][2], blackBoard.Camera.View[2][2]);
         mEmitterOrder.resize(emitterCount);
         std::iota(mEmitterOrder.begin(), mEmitterOrder.end(), 0u);
         std::sort(mEmitterOrder.begin(), mEmitterOrder.end(), [&](Uint a, Uint b) {
@@ -232,7 +230,7 @@ namespace Surge
         });
 
         // Records in draw order, consecutive emitters with the same texture become one draw
-        const Uint totalRecords = static_cast<Uint>(blackBoard.ParticleList.size());
+        const Uint totalRecords = static_cast<Uint>(blackBoard.Submissions.ParticleList.size());
         EnsureCapacity(mRecordBuffers, mRecordCapacity, ctx.FrameIndex, totalRecords, sizeof(ParticleRecord), 1, "Particles_Records");
 
         Uint offset = 0;
@@ -242,7 +240,7 @@ namespace Surge
             if(cmd.RecordCount == 0)
                 continue;
 
-            const ParticleRecord* source = blackBoard.ParticleList.data() + cmd.FirstRecord;
+            const ParticleRecord* source = blackBoard.Submissions.ParticleList.data() + cmd.FirstRecord;
             if(cmd.Sort == ParticleSortMode::DISTANCE && cmd.RecordCount > 1)
             {
                 SortByDistance(blackBoard, cmd);
@@ -292,12 +290,12 @@ namespace Surge
 
     void ParticlePass::RenderStatsViaImGui(FrameBlackboard& blackBoard)
     {
-        const ParticleStats& stats = blackBoard.ParticleStatistics;
+        const ParticleStats& stats = blackBoard.Stats.Particles;
         if(stats.Systems == 0 && mDrawnParticles == 0)
             return;
 
         ImGui::SeparatorText("Particles");
-        ImGui::Text("Particles: %u drawn / %u alive (budget %u)", mDrawnParticles, stats.AliveParticles, blackBoard.Particles.MaxParticles);
+        ImGui::Text("Particles: %u drawn / %u alive (budget %u)", mDrawnParticles, stats.AliveParticles, blackBoard.Settings.Particles.MaxParticles);
         ImGui::Text("Systems: %u (%u culled)", stats.Systems, stats.CulledSystems);
         ImGui::Text("Emitters: %u, draw calls: %u", mDrawnEmitters, static_cast<Uint>(mDraws.size()));
         if(mSortedParticles > 0)

@@ -6,6 +6,7 @@
 #include "Utility/EditorUI.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <format>
 
 namespace Surge
@@ -34,7 +35,63 @@ namespace Surge
         constexpr float EDGE_HOVER_DISTANCE = 5.0f;
         constexpr float GRID_STEP = 24.0f;
 
-        bool Contains(const Vector<ImageHandle>& list, ImageHandle h) { return std::find(list.begin(), list.end(), h) != list.end(); }
+        template<typename Fn>
+        void ForEachSlot(GraphImageMask mask, Fn&& fn)
+        {
+            while(mask != 0)
+            {
+                fn(static_cast<GraphImage>(std::countr_zero(mask)));
+                mask &= mask - 1;
+            }
+        }
+
+        Uint SlotCount(GraphImageMask mask) { return static_cast<Uint>(std::popcount(mask)); }
+
+        // "MainColor, MainDepth", "None" when empty
+        const char* SlotsToString(GraphImageMask mask, char (&buffer)[160])
+        {
+            char* out = buffer;
+            const char* end = buffer + sizeof(buffer) - 1;
+            ForEachSlot(mask, [&](GraphImage slot)
+            {
+                if(out != buffer)
+                    out = std::format_to_n(out, end - out, ", ").out;
+                out = std::format_to_n(out, end - out, "{}", GraphImageToString(slot)).out;
+            });
+            *out = '\0';
+            return out == buffer ? "None" : buffer;
+        }
+
+        // The slots of a mask that hold an image a pass can sample (null slots and lazily allocated targets are never transitioned)
+        GraphImageMask SampleableSlots(const GraphResources& resources, GraphImageMask mask)
+        {
+            GraphImageMask result = 0;
+            ForEachSlot(mask, [&](GraphImage slot)
+            {
+                if(resources.IsSampleable(slot))
+                    result |= ImageBit(slot);
+            });
+            return result;
+        }
+
+        // The step of the last frame the pass ran in, null when it didn't run
+        const GraphStep* FindStep(const FramePlan& plan, const RenderPass* pass)
+        {
+            for(const GraphStep& step : plan.Steps)
+            {
+                for(Uint i = 0; i < step.PassCount; i++)
+                {
+                    if(plan.Passes[step.FirstPass + i] == pass)
+                        return &step;
+                }
+            }
+            return nullptr;
+        }
+
+        bool DrawsIntoSwapchain(const RenderGraph& graph, const RenderPass& pass)
+        {
+            return pass.DrawsIntoSwapchain() || (graph.OutputIsSwapchain() && pass.GetAttachments() == ImageBit(GraphImage::OUTPUT));
+        }
 
         ImU32 GroupColor(PassGroup type)
         {
@@ -42,7 +99,7 @@ namespace Surge
             {
                 case PassGroup::SHADOW:            return ToU32(Colors::PassGroup::Shadow);
                 case PassGroup::MAIN_SCENE:        return ToU32(Colors::PassGroup::MainScene);
-                case PassGroup::TEMPORAL:          return ToU32(Colors::PassGroup::Temporal);
+                case PassGroup::ANTI_ALIASING:     return ToU32(Colors::PassGroup::AntiAliasing);
                 case PassGroup::AMBIENT_OCCLUSION: return ToU32(Colors::PassGroup::AmbientOcclusion);
                 case PassGroup::BLOOM:             return ToU32(Colors::PassGroup::Bloom);
                 case PassGroup::POST_PROCESS:      return ToU32(Colors::PassGroup::PostProcess);
@@ -105,11 +162,47 @@ namespace Surge
 
     const char* RenderGraphVisualizer::ImageName(ImageHandle h) const
     {
-        // Barriers and pass lists may hold handles of images a pass destroyed since Compile(), never look them up
+        // A slot may hold an image a pass destroyed since, never look it up
         if(!mRHI->IsValid(h))
             return "<Destroyed Image>";
         const String& name = mRHI->GetDesc(h).DebugName;
         return name.empty() ? "<Unnamed Image>" : name.c_str();
+    }
+
+    void RenderGraphVisualizer::BuildGroups(const RenderGraph& graph)
+    {
+        mGroups.clear();
+        const Vector<RenderPass*>& order = graph.GetExecutionOrder();
+        for(Uint i = 0; i < static_cast<Uint>(order.size()); i++)
+        {
+            if(mGroups.empty() || mGroups.back().Group != order[i]->GetGroup())
+            {
+                GroupBlock& block = mGroups.emplace_back();
+                block.Group = order[i]->GetGroup();
+                block.FirstPass = i;
+            }
+            mGroups.back().PassCount++;
+        }
+
+        // Last frame's barriers: a step's batch is recorded before its first pass, so it belongs to that pass's block
+        const FramePlan& plan = graph.GetFramePlan();
+        const GraphResources& resources = graph.GetBlackboard().Resources;
+        for(const GraphStep& step : plan.Steps)
+        {
+            if(step.PassCount == 0)
+                continue;
+
+            const RenderPass* first = plan.Passes[step.FirstPass];
+            for(GroupBlock& block : mGroups)
+            {
+                const auto begin = order.begin() + block.FirstPass;
+                if(std::find(begin, begin + block.PassCount, first) != begin + block.PassCount)
+                {
+                    block.Transitioned |= SampleableSlots(resources, step.Reads);
+                    break;
+                }
+            }
+        }
     }
 
     RenderPass* RenderGraphVisualizer::FindSelectedPass(RenderGraph& graph, size_t& outGroup, int& outOrder) const
@@ -117,19 +210,18 @@ namespace Surge
         if(mSelectedPass.empty())
             return nullptr;
 
-        const Vector<ExecutionGroup>& groups = graph.GetCompiledGraph().Groups;
-        int order = 0;
-        for(size_t groupIndex = 0; groupIndex < groups.size(); groupIndex++)
+        const Vector<RenderPass*>& order = graph.GetExecutionOrder();
+        for(size_t groupIndex = 0; groupIndex < mGroups.size(); groupIndex++)
         {
-            for(RenderPass* pass : groups[groupIndex].Passes)
+            const GroupBlock& block = mGroups[groupIndex];
+            for(Uint i = block.FirstPass; i < block.FirstPass + block.PassCount; i++)
             {
-                if(pass->GetName() == mSelectedPass)
+                if(order[i]->GetName() == mSelectedPass)
                 {
                     outGroup = groupIndex;
-                    outOrder = order;
-                    return pass;
+                    outOrder = static_cast<int>(i);
+                    return order[i];
                 }
-                order++;
             }
         }
         return nullptr;
@@ -164,12 +256,13 @@ namespace Surge
     void RenderGraphVisualizer::Draw(RenderGraph& graph, const RenderGraphTarget& target)
     {
         mRHI = graph.GetRHI();
-        if(!mRHI || !graph.GetCompiledGraph().IsValid || graph.GetCompiledGraph().Groups.empty())
+        if(!mRHI || graph.GetExecutionOrder().empty())
         {
             ImGui::TextDisabled("This RenderGraph has not been compiled yet.");
             return;
         }
 
+        BuildGroups(graph);
         DrawToolbar(graph, target);
 
         // Side by side when there is room, otherwise the inspector goes under the graph (narrow docks)
@@ -210,18 +303,20 @@ namespace Surge
     void RenderGraphVisualizer::DrawToolbar(RenderGraph& graph, const RenderGraphTarget& target)
     {
         const ImGuiStyle& style = ImGui::GetStyle();
-        const Vector<ExecutionGroup>& groups = graph.GetCompiledGraph().Groups;
+        const Vector<RenderPass*>& order = graph.GetExecutionOrder();
+        const FramePlan& plan = graph.GetFramePlan();
 
-        Uint passCount = 0, enabledCount = 0, barrierCount = 0;
-        for(const ExecutionGroup& group : groups)
-        {
-            barrierCount += static_cast<Uint>(group.BarriersBeforeGroup.size());
-            for(RenderPass* pass : group.Passes)
-            {
-                passCount++;
-                enabledCount += pass->IsEnabled() ? 1 : 0;
-            }
-        }
+        Uint enabledCount = 0;
+        for(const RenderPass* pass : order)
+            enabledCount += pass->IsEnabled() ? 1 : 0;
+
+        Uint renderPassCount = 0;
+        for(const GraphStep& step : plan.Steps)
+            renderPassCount += step.SelfManaged ? 0 : 1;
+
+        Uint transitioned = 0;
+        for(const GroupBlock& block : mGroups)
+            transitioned += SlotCount(block.Transitioned);
 
         // Right of the target selector when it fits, own row otherwise
         const char* enableAllLabel = "Enable All";
@@ -238,20 +333,20 @@ namespace Surge
         ImGui::SetItemTooltip("Enabling or disabling a pass applies to every viewport's graph");
         ImGui::SameLine();
 
+        const Uint passCount = static_cast<Uint>(order.size());
         ImGui::BeginDisabled(enabledCount == passCount);
         if(ImGui::Button(enableAllLabel))
         {
-            for(const ExecutionGroup& group : groups)
-            {
-                for(RenderPass* pass : group.Passes)
-                    SetPassEnabled(pass, true);
-            }
+            for(RenderPass* pass : order)
+                SetPassEnabled(pass, true);
         }
         ImGui::EndDisabled();
 
-        const FrameBlackboard& blackboard = graph.GetBlackboard();
-        ImGui::TextDisabled("%u x %u  |  %u groups  |  %u/%u passes  |  %u barriers", static_cast<Uint>(blackboard.ScreenWidth), static_cast<Uint>(blackboard.ScreenHeight),
-                            static_cast<Uint>(groups.size()), enabledCount, passCount, barrierCount);
+        const glm::uvec2 size = graph.GetOutputSize();
+        ImGui::TextDisabled("%u x %u  |  %u/%u passes enabled, %u ran  |  %u render passes  |  %u images transitioned", size.x, size.y, enabledCount, passCount,
+                            static_cast<Uint>(plan.Passes.size()), renderPassCount, transitioned);
+        ImGui::SetItemTooltip("Last frame: passes without work are left out, consecutive passes drawing into the same targets share one render pass\n"
+                              "and every render pass gets at most one barrier batch (the images it samples)");
 
         const ImVec4 warningColor(1.0f, 0.75f, 0.3f, 1.0f);
         if(target.IsMainGraph() && !graph.IsSceneEnabled())
@@ -265,8 +360,9 @@ namespace Surge
     {
         const ImGuiIO& io = ImGui::GetIO();
         ImFont* boldFont = EditorUI::BoldFont();
-        const Vector<ExecutionGroup>& groups = graph.GetCompiledGraph().Groups;
-        const size_t groupCount = groups.size();
+        const Vector<RenderPass*>& order = graph.GetExecutionOrder();
+        const FramePlan& plan = graph.GetFramePlan();
+        const size_t groupCount = mGroups.size();
         const bool sceneSkipped = !graph.IsSceneEnabled();
 
         ImDrawList* drawList = ImGui::GetWindowDrawList();
@@ -279,17 +375,16 @@ namespace Surge
         // Uniform group width that fits the longest label
         float groupWidth = GROUP_MIN_WIDTH;
         ImGui::PushFont(boldFont, HEADER_FONT_SIZE);
-        for(const ExecutionGroup& group : groups)
-            groupWidth = std::max(groupWidth, ImGui::CalcTextSize(group.Name.c_str()).x + PAD_X * 4.0f);
+        for(const GroupBlock& block : mGroups)
+            groupWidth = std::max(groupWidth, ImGui::CalcTextSize(PassGroupToString(block.Group)).x + PAD_X * 4.0f);
         ImGui::PopFont();
 
-        for(const ExecutionGroup& group : groups)
+        for(const GroupBlock& block : mGroups)
         {
-            for(const RenderPass* pass : group.Passes)
-                groupWidth = std::max(groupWidth, PAD_X * 2.0f + 6.0f + orderColumnWidth + ImGui::CalcTextSize(pass->GetName().c_str()).x + 8.0f + checkSize + 6.0f);
+            for(Uint i = block.FirstPass; i < block.FirstPass + block.PassCount; i++)
+                groupWidth = std::max(groupWidth, PAD_X * 2.0f + 6.0f + orderColumnWidth + ImGui::CalcTextSize(order[i]->GetName().c_str()).x + 8.0f + checkSize + 6.0f);
 
-            for(const ImageBarrier& barrier : group.BarriersBeforeGroup)
-                groupWidth = std::max(groupWidth, PAD_X * 2.0f + 14.0f + ImGui::CalcTextSize(ImageName(barrier.Handle)).x);
+            ForEachSlot(block.Transitioned, [&](GraphImage slot) { groupWidth = std::max(groupWidth, PAD_X * 2.0f + 14.0f + ImGui::CalcTextSize(GraphImageToString(slot)).x); });
         }
 
         // Vertical layout in execution order
@@ -299,12 +394,12 @@ namespace Surge
             float y = canvasPos.y + MARGIN;
             for(size_t groupIndex = 0; groupIndex < groupCount; ++groupIndex)
             {
-                const ExecutionGroup& group = groups[groupIndex];
+                const GroupBlock& block = mGroups[groupIndex];
                 float height = HEADER_HEIGHT + PAD_Y;
-                if(!group.BarriersBeforeGroup.empty())
-                    height += lineHeight + 2.0f + static_cast<float>(group.BarriersBeforeGroup.size()) * lineHeight + PAD_Y;
+                if(block.Transitioned != 0)
+                    height += lineHeight + 2.0f + static_cast<float>(SlotCount(block.Transitioned)) * lineHeight + PAD_Y;
 
-                const size_t rows = std::max<size_t>(group.Passes.size(), 1);
+                const size_t rows = std::max<size_t>(block.PassCount, 1);
                 height += static_cast<float>(rows) * passHeight + static_cast<float>(rows - 1) * PASS_GAP + PAD_Y;
 
                 mLayouts[groupIndex] = { ImVec2(x, y), ImVec2(x + groupWidth, y + height) };
@@ -312,41 +407,37 @@ namespace Surge
             }
         }
 
-        // Dependency edges: every barrier comes from the most recent group (executed before the reader) that writes the image
-        mEdges.clear();
-        mEdgeImages.clear();
-        const auto producerGroup = [&](size_t dst, ImageHandle h) -> size_t {
-            for(size_t i = dst; i-- > 0;)
-            {
-                for(const RenderPass* pass : groups[i].Passes)
-                {
-                    if(Contains(pass->GetImageWrites(), h))
-                        return i;
-                }
-            }
-            return SIZE_MAX;
+        // Dependency edges: every slot a group samples comes from the most recent group before it that writes the slot
+        const auto groupWrites = [&](size_t groupIndex) {
+            GraphImageMask writes = 0;
+            const GroupBlock& block = mGroups[groupIndex];
+            for(Uint i = block.FirstPass; i < block.FirstPass + block.PassCount; i++)
+                writes |= order[i]->GetWrites();
+            return writes;
+        };
+        const auto groupReads = [&](size_t groupIndex) {
+            GraphImageMask reads = 0;
+            const GroupBlock& block = mGroups[groupIndex];
+            for(Uint i = block.FirstPass; i < block.FirstPass + block.PassCount; i++)
+                reads |= order[i]->GetDeclaredReads();
+            return reads;
         };
 
+        mEdges.clear();
+        mEdgeImages.clear();
         for(size_t dst = 0; dst < groupCount; ++dst)
         {
-            for(size_t src = dst; src-- > 0;)
+            GraphImageMask unresolved = groupReads(dst);
+            for(size_t src = dst; src-- > 0 && unresolved != 0;)
             {
+                const GraphImageMask produced = unresolved & groupWrites(src);
+                if(produced == 0)
+                    continue;
+
+                unresolved &= ~produced;
                 const size_t first = mEdgeImages.size();
-                for(const ImageBarrier& barrier : groups[dst].BarriersBeforeGroup)
-                {
-                    if(producerGroup(dst, barrier.Handle) != src)
-                        continue;
-
-                    bool duplicate = false;
-                    for(size_t k = first; k < mEdgeImages.size() && !duplicate; ++k)
-                        duplicate = mEdgeImages[k].Handle == barrier.Handle;
-
-                    if(!duplicate)
-                        mEdgeImages.push_back(barrier);
-                }
-
-                if(mEdgeImages.size() > first)
-                    mEdges.push_back({ src, dst, first, mEdgeImages.size() - first, -1, 0.0f, 0.0f });
+                ForEachSlot(produced, [&](GraphImage slot) { mEdgeImages.push_back(slot); });
+                mEdges.push_back({ src, dst, first, mEdgeImages.size() - first, -1, 0.0f, 0.0f });
             }
         }
 
@@ -433,18 +524,18 @@ namespace Surge
                 drawList->AddLine(ImVec2(windowMin.x, gridY), ImVec2(windowMax.x, gridY), gridColor);
         }
 
-        // Execution groups
+        // Groups
         size_t selectedGroup = SIZE_MAX;
         int unusedOrder = 0;
         RenderPass* selectedPass = FindSelectedPass(graph, selectedGroup, unusedOrder);
 
-        int executionOrder = 0;
         for(size_t groupIndex = 0; groupIndex < groupCount; ++groupIndex)
         {
-            const ExecutionGroup& group = groups[groupIndex];
+            const GroupBlock& block = mGroups[groupIndex];
             const GroupLayout& layout = mLayouts[groupIndex];
-            const bool skipped = sceneSkipped && !group.IsSwapchain; // RenderGraph::SetSceneEnabled(false)
-            const ImU32 color = skipped ? ToU32(Colors::Tone34) : GroupColor(group.Type);
+            const char* groupName = PassGroupToString(block.Group);
+            const bool skipped = sceneSkipped && block.Group != PassGroup::SWAPCHAIN; // RenderGraph::SetSceneEnabled(false)
+            const ImU32 color = skipped ? ToU32(Colors::Tone34) : GroupColor(block.Group);
             const ImVec2 headerMax(layout.Max.x, layout.Min.y + HEADER_HEIGHT);
 
             drawList->AddRectFilled(layout.Min, layout.Max, ToU32(WithAlpha(Colors::Tone07, 0.92f)), ROUNDING);
@@ -453,18 +544,26 @@ namespace Surge
 
             ImGui::PushFont(boldFont, HEADER_FONT_SIZE);
             char header[96];
-            *std::format_to_n(header, sizeof(header) - 1, "{}{}", group.Name, skipped ? " (Skipped)" : "").out = '\0';
+            *std::format_to_n(header, sizeof(header) - 1, "{}{}", groupName, skipped ? " (Skipped)" : "").out = '\0';
             const ImVec2 nameSize = ImGui::CalcTextSize(header);
             drawList->AddText(ImVec2(std::floor(layout.Min.x + (groupWidth - nameSize.x) * 0.5f), std::floor(layout.Min.y + (HEADER_HEIGHT - nameSize.y) * 0.5f)), ToU32(Colors::OnAccent), header);
             ImGui::PopFont();
 
             if(canvasHovered && ImGui::IsMouseHoveringRect(layout.Min, headerMax) && ImGui::BeginTooltip())
             {
-                ImGui::TextUnformatted(group.Name.c_str());
+                bool selfManaged = true, swapchain = false;
+                for(Uint i = block.FirstPass; i < block.FirstPass + block.PassCount; i++)
+                {
+                    selfManaged = selfManaged && order[i]->ManagesOwnExecution();
+                    swapchain = swapchain || DrawsIntoSwapchain(graph, *order[i]);
+                }
+
+                char slots[160];
+                ImGui::TextUnformatted(groupName);
                 ImGui::Separator();
-                ImGui::Text("Passes: %u", static_cast<Uint>(group.Passes.size()));
-                ImGui::Text("Barriers before group: %u", static_cast<Uint>(group.BarriersBeforeGroup.size()));
-                ImGui::Text("Render pass: %s", group.IsSwapchain ? "Swapchain" : (group.ManagesOwnExecution ? "Managed by its passes" : "Begun by RenderGraph"));
+                ImGui::Text("Passes: %u", block.PassCount);
+                ImGui::Text("Render pass: %s", selfManaged ? "Begun by its passes" : (swapchain ? "Swapchain" : "Begun by RenderGraph"));
+                ImGui::Text("Barrier last frame: %s", SlotsToString(block.Transitioned, slots));
                 if(skipped)
                     ImGui::TextDisabled("Skipped: the scene is disabled on this graph");
                 ImGui::EndTooltip();
@@ -472,31 +571,27 @@ namespace Surge
 
             float y = layout.Min.y + HEADER_HEIGHT + PAD_Y;
 
-            // Barriers recorded before this group begins
-            if(!group.BarriersBeforeGroup.empty())
+            // One barrier batch per render pass: the images the group's render passes sampled last frame
+            if(block.Transitioned != 0)
             {
-                drawList->AddText(ImVec2(layout.Min.x + PAD_X, y), ToU32(Colors::Warning), "BARRIERS");
+                drawList->AddText(ImVec2(layout.Min.x + PAD_X, y), ToU32(Colors::Warning), "BARRIER");
                 y += lineHeight + 2.0f;
-                for(const ImageBarrier& barrier : group.BarriersBeforeGroup)
+                ForEachSlot(block.Transitioned, [&](GraphImage slot)
                 {
                     drawList->AddCircleFilled(ImVec2(layout.Min.x + PAD_X + 4.0f, y + lineHeight * 0.5f), 2.5f, ToU32(Colors::Warning));
-                    drawList->AddText(ImVec2(layout.Min.x + PAD_X + 14.0f, y), ToU32(Colors::Tone86), ImageName(barrier.Handle));
+                    drawList->AddText(ImVec2(layout.Min.x + PAD_X + 14.0f, y), ToU32(Colors::Tone86), GraphImageToString(slot));
                     y += lineHeight;
-                }
+                });
                 drawList->AddLine(ImVec2(layout.Min.x + PAD_X, y + PAD_Y * 0.5f), ImVec2(layout.Max.x - PAD_X, y + PAD_Y * 0.5f), ToU32(WithAlpha(Colors::Tone30, 0.78f)));
                 y += PAD_Y;
             }
 
-            if(group.Passes.empty())
+            for(Uint passIndex = block.FirstPass; passIndex < block.FirstPass + block.PassCount; passIndex++)
             {
-                const char* emptyText = "(No passes)";
-                const ImVec2 textSize = ImGui::CalcTextSize(emptyText);
-                drawList->AddText(ImVec2(layout.Min.x + (groupWidth - textSize.x) * 0.5f, y + (passHeight - textSize.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), emptyText);
-            }
-
-            for(RenderPass* pass : group.Passes)
-            {
+                RenderPass* pass = order[passIndex];
                 bool enabled = pass->IsEnabled();
+                const bool ran = FindStep(plan, pass) != nullptr;
+                const bool presents = pass->DrawsIntoSwapchain();
                 const ImVec2 passMin(layout.Min.x + PAD_X, y);
                 const ImVec2 passMax(layout.Max.x - PAD_X, y + passHeight);
                 const ImVec2 checkPos(passMax.x - checkSize - 3.0f, passMin.y + (passHeight - checkSize) * 0.5f);
@@ -515,7 +610,8 @@ namespace Surge
                 if(ImGui::BeginItemTooltip())
                 {
                     ImGui::TextUnformatted(pass->GetName().c_str());
-                    ImGui::TextDisabled("Reads: %u  |  Writes: %u", static_cast<Uint>(pass->GetImageReads().size()), static_cast<Uint>(pass->GetImageWrites().size()));
+                    ImGui::TextDisabled("Reads: %u  |  Writes: %u", SlotCount(pass->GetDeclaredReads()), SlotCount(pass->GetWrites()));
+                    ImGui::TextDisabled("%s", ran ? "Ran last frame" : (enabled ? "Didn't run last frame (no work)" : "Disabled"));
                     ImGui::TextDisabled("Click to inspect");
                     ImGui::EndTooltip();
                 }
@@ -527,13 +623,13 @@ namespace Surge
                 drawList->AddRect(passMin, passMax, borderColor, 4.0f, 0, (selected || hovered) ? 1.5f : 1.0f);
 
                 char orderText[16];
-                *std::format_to_n(orderText, sizeof(orderText) - 1, "{}", executionOrder + 1).out = '\0';
+                *std::format_to_n(orderText, sizeof(orderText) - 1, "{}", passIndex + 1).out = '\0';
                 const float textY = std::floor(passMin.y + (passHeight - lineHeight) * 0.5f);
                 drawList->AddText(ImVec2(passMin.x + 6.0f, textY), ToU32(Colors::TextMuted), orderText);
 
                 const char* passName = pass->GetName().c_str();
                 const ImVec2 nameMin(passMin.x + 6.0f + orderColumnWidth, textY);
-                drawList->AddText(nameMin, enabled && !skipped ? ToU32(Colors::Tone88) : ToU32(Colors::Tone60), passName);
+                drawList->AddText(nameMin, enabled && ran ? ToU32(Colors::Tone88) : ToU32(Colors::Tone60), passName);
                 if(!enabled)
                 {
                     const float strikeY = textY + lineHeight * 0.55f;
@@ -542,16 +638,14 @@ namespace Surge
 
                 // The swapchain pass presents the frame (and ImGui): disabling it would leave no way to turn it back on
                 ImGui::SetCursorScreenPos(checkPos);
-                ImGui::BeginDisabled(group.IsSwapchain);
+                ImGui::BeginDisabled(presents);
                 if(ImGui::Checkbox("##Enabled", &enabled))
                     SetPassEnabled(pass, enabled);
                 ImGui::EndDisabled();
-                ImGui::SetItemTooltip("%s", group.IsSwapchain ? "Presents the frame, can't be disabled" : (enabled ? "Disable pass" : "Enable pass"));
+                ImGui::SetItemTooltip("%s", presents ? "Presents the frame, can't be disabled" : (enabled ? "Disable pass" : "Enable pass"));
 
                 ImGui::PopID();
-
                 y += passHeight + PASS_GAP;
-                executionOrder++;
             }
         }
 
@@ -586,9 +680,8 @@ namespace Surge
             {
                 for(size_t k = edge.FirstImage; k < edge.FirstImage + edge.ImageCount && !related; ++k)
                 {
-                    const ImageHandle h = mEdgeImages[k].Handle;
-                    related = (selectedGroup == edge.Src && Contains(selectedPass->GetImageWrites(), h)) ||
-                              (selectedGroup == edge.Dst && Contains(selectedPass->GetImageReads(), h));
+                    const GraphImageMask bit = ImageBit(mEdgeImages[k]);
+                    related = (selectedGroup == edge.Src && (selectedPass->GetWrites() & bit)) || (selectedGroup == edge.Dst && (selectedPass->GetDeclaredReads() & bit));
                 }
             }
 
@@ -611,7 +704,7 @@ namespace Surge
             if(edge.Lane < 0)
             {
                 char label[128];
-                const char* firstName = ImageName(mEdgeImages[edge.FirstImage].Handle);
+                const char* firstName = GraphImageToString(mEdgeImages[edge.FirstImage]);
                 const float labelX = points[0].x + 8.0f;
                 const float maxLabelWidth = mLayouts[edge.Src].Max.x - labelX;
 
@@ -630,11 +723,13 @@ namespace Surge
         if(hoveredEdge >= 0 && ImGui::BeginTooltip())
         {
             const GraphEdge& edge = mEdges[static_cast<size_t>(hoveredEdge)];
-            ImGui::Text("%s  ->  %s", groups[edge.Src].Name.c_str(), groups[edge.Dst].Name.c_str());
+            ImGui::Text("%s  ->  %s", PassGroupToString(mGroups[edge.Src].Group), PassGroupToString(mGroups[edge.Dst].Group));
             ImGui::Separator();
-            char usage[160];
             for(size_t k = edge.FirstImage; k < edge.FirstImage + edge.ImageCount; ++k)
-                ImGui::BulletText("%s  (-> %s)", ImageName(mEdgeImages[k].Handle), UsageToString(mEdgeImages[k].NewUsage, usage));
+            {
+                const GraphImage slot = mEdgeImages[k];
+                ImGui::BulletText("%s  (%s)", GraphImageToString(slot), (mGroups[edge.Dst].Transitioned & ImageBit(slot)) ? "sampled last frame" : "not sampled last frame");
+            }
             ImGui::EndTooltip();
         }
 
@@ -645,32 +740,30 @@ namespace Surge
         ImGui::Dummy(ImVec2(canvasWidth, canvasHeight));
     }
 
-    void RenderGraphVisualizer::DrawPassLinks(RenderGraph& graph, const char* label, ImageHandle image, bool producers, const RenderPass* self)
+    void RenderGraphVisualizer::DrawPassLinks(RenderGraph& graph, const char* label, GraphImage slot, bool producers, const RenderPass* self)
     {
         const ImGuiStyle& style = ImGui::GetStyle();
         const float maxX = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
         ImGui::TextDisabled("%s", label);
 
         bool any = false;
-        for(const ExecutionGroup& group : graph.GetCompiledGraph().Groups)
+        for(RenderPass* pass : graph.GetExecutionOrder())
         {
-            for(RenderPass* pass : group.Passes)
-            {
-                if(pass == self || !Contains(producers ? pass->GetImageWrites() : pass->GetImageReads(), image))
-                    continue;
+            const GraphImageMask slots = producers ? pass->GetWrites() : pass->GetDeclaredReads();
+            if(pass == self || (slots & ImageBit(slot)) == 0)
+                continue;
 
-                const char* name = pass->GetName().c_str();
-                const float buttonWidth = ImGui::CalcTextSize(name).x + style.FramePadding.x * 2.0f;
-                if(ImGui::GetItemRectMax().x + style.ItemSpacing.x + buttonWidth <= maxX)
-                    ImGui::SameLine();
+            const char* name = pass->GetName().c_str();
+            const float buttonWidth = ImGui::CalcTextSize(name).x + style.FramePadding.x * 2.0f;
+            if(ImGui::GetItemRectMax().x + style.ItemSpacing.x + buttonWidth <= maxX)
+                ImGui::SameLine();
 
-                ImGui::PushID(pass);
-                if(ImGui::SmallButton(name))
-                    mSelectedPass = pass->GetName();
-                ImGui::SetItemTooltip("Inspect %s", name);
-                ImGui::PopID();
-                any = true;
-            }
+            ImGui::PushID(pass);
+            if(ImGui::SmallButton(name))
+                mSelectedPass = pass->GetName();
+            ImGui::SetItemTooltip("Inspect %s", name);
+            ImGui::PopID();
+            any = true;
         }
 
         if(!any)
@@ -680,40 +773,95 @@ namespace Surge
         }
     }
 
-    void RenderGraphVisualizer::DrawImageList(RenderGraph& graph, const char* title, const Vector<ImageHandle>& images, bool isReads, const RenderPass* self)
+    void RenderGraphVisualizer::DrawFrameStep(RenderGraph& graph, const RenderPass* pass)
+    {
+        if(!ImGui::CollapsingHeader("Last Frame", ImGuiTreeNodeFlags_DefaultOpen))
+            return;
+
+        const FramePlan& plan = graph.GetFramePlan();
+        const GraphStep* step = FindStep(plan, pass);
+        if(!step)
+        {
+            ImGui::TextDisabled("%s", pass->IsEnabled() ? "Didn't run (no work, or the scene is disabled on this graph)" : "Disabled");
+            ImGui::Spacing();
+            return;
+        }
+
+        const GraphResources& resources = graph.GetBlackboard().Resources;
+        char slots[160];
+        ImGui::Text("Render pass: %s", step->SelfManaged ? "its own (self managed)" : (step->Swapchain ? "the swapchain's" : "begun by RenderGraph"));
+        if(step->PassCount > 1)
+        {
+            ImGui::TextDisabled("Shared with:");
+            for(Uint i = 0; i < step->PassCount; i++)
+            {
+                RenderPass* other = plan.Passes[step->FirstPass + i];
+                if(other == pass)
+                    continue;
+
+                ImGui::SameLine();
+                ImGui::PushID(other);
+                if(ImGui::SmallButton(other->GetName().c_str()))
+                    mSelectedPass = other->GetName();
+                ImGui::PopID();
+            }
+        }
+
+        ImGui::Text("Barrier before: %s", SlotsToString(SampleableSlots(resources, step->Reads), slots));
+        if(!step->SelfManaged && !step->Swapchain)
+        {
+            ImGui::Text("Stored: %s", SlotsToString(step->Stored, slots));
+            ImGui::Text("Discarded (DONT_CARE): %s", SlotsToString(step->Attachments & ~step->Stored, slots));
+            ImGui::SetItemTooltip("Nothing samples them later this frame: a tiler never writes them back to memory");
+        }
+        ImGui::Spacing();
+    }
+
+    void RenderGraphVisualizer::DrawSlotList(RenderGraph& graph, const char* title, GraphImageMask slots, GraphImageMask usedThisFrame, bool isReads, const RenderPass* self)
     {
         char header[64];
-        *std::format_to_n(header, sizeof(header) - 1, "{} ({})###{}", title, images.size(), title).out = '\0';
+        *std::format_to_n(header, sizeof(header) - 1, "{} ({})###{}", title, SlotCount(slots), title).out = '\0';
         if(!ImGui::CollapsingHeader(header, ImGuiTreeNodeFlags_DefaultOpen))
             return;
 
-        if(images.empty())
+        if(slots == 0)
         {
             ImGui::TextDisabled("None");
             return;
         }
 
+        const GraphResources& resources = graph.GetBlackboard().Resources;
         ImFont* boldFont = EditorUI::BoldFont();
         ImGui::PushID(title);
-        for(size_t i = 0; i < images.size(); ++i)
+        Uint index = 0;
+        const Uint count = SlotCount(slots);
+        ForEachSlot(slots, [&](GraphImage slot)
         {
-            const ImageHandle h = images[i];
-            ImGui::PushID(static_cast<int>(i));
+            ImGui::PushID(static_cast<int>(slot));
 
             ImGui::PushFont(boldFont, 0.0f);
-            ImGui::TextUnformatted(ImageName(h));
+            ImGui::TextUnformatted(GraphImageToString(slot));
             ImGui::PopFont();
+            if(!(usedThisFrame & ImageBit(slot)))
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", isReads ? "(not sampled under the current settings)" : "(not written last frame)");
+            }
 
-            if(mRHI->IsValid(h))
+            const ImageHandle h = resources.Get(slot);
+            if(h.IsNull())
+                ImGui::TextDisabled("%s", slot == GraphImage::OUTPUT && graph.OutputIsSwapchain() ? "The swapchain" : "No image in this graph");
+            else if(mRHI->IsValid(h))
             {
                 const ImageDesc& desc = mRHI->GetDesc(h);
                 char usage[160];
-                ImGui::TextDisabled("%u x %u  |  Mips: %u  |  Layers: %u%s", desc.Width, desc.Height, desc.MipLevel, desc.Layers, desc.Transient ? "  |  Transient" : "");
+                ImGui::TextDisabled("%s  |  %u x %u  |  Mips: %u  |  Layers: %u%s", ImageName(h), desc.Width, desc.Height, desc.MipLevel, desc.Layers,
+                                    desc.Transient ? "  |  Lazily allocated" : "");
                 ImGui::TextDisabled("Usage: %s", UsageToString(desc.Usage, usage));
-                DrawPassLinks(graph, isReads ? "Produced by:" : "Consumed by:", h, isReads, self);
+                DrawPassLinks(graph, isReads ? "Produced by:" : "Consumed by:", slot, isReads, self);
 
                 // ImGui samples it later in this frame's swapchain pass: only images that ended up in the SAMPLED layout can be shown, anything
-                // else (never drawn, still an attachment, transient) would be an invalid descriptor read
+                // else (never drawn, still an attachment, lazily allocated) would be an invalid descriptor read
                 const bool previewable = desc.GenerateImGuiID && (desc.Usage & ImageUsage::SAMPLED) && !desc.Transient && desc.Layers == 1 && desc.Width > 0 && desc.Height > 0;
                 const bool sampleable = previewable && mRHI->IsImageSampleable(h);
                 const ImTextureID textureID = sampleable ? mRHI->GetImGuiImage(h) : ImTextureID{};
@@ -729,16 +877,16 @@ namespace Surge
                     }
                 }
                 else if(!previewable)
-                    ImGui::TextDisabled("%s", desc.Layers > 1 ? "No preview (layered image)" : "No preview (not visible to ImGui)");
+                    ImGui::TextDisabled("%s", desc.Layers > 1 ? "No preview (layered image)" : (desc.Transient ? "No preview (lazily allocated: nothing samples it)" : "No preview (not visible to ImGui)"));
                 else
                     ImGui::TextDisabled("No preview this frame (not drawn, or not in a sampled layout)");
             }
 
             ImGui::Spacing();
-            if(i + 1 < images.size())
+            if(++index < count)
                 ImGui::Separator();
             ImGui::PopID();
-        }
+        });
         ImGui::PopID();
     }
 
@@ -756,11 +904,11 @@ namespace Surge
         ImGui::PushFont(EditorUI::BoldFont(), 20.0f);
         ImGui::TextColored(Colors::Accent, "%s", pass->GetName().c_str());
         ImGui::PopFont();
-        ImGui::TextDisabled("Group: %s  |  Execution order: #%d", graph.GetCompiledGraph().Groups[groupIndex].Name.c_str(), order + 1);
+        ImGui::TextDisabled("Group: %s  |  Execution order: #%d", PassGroupToString(pass->GetGroup()), order + 1);
 
-        const bool swapchain = pass->GetGroup() == PassGroup::SWAPCHAIN;
+        const bool presents = pass->DrawsIntoSwapchain();
         bool enabled = pass->IsEnabled();
-        ImGui::BeginDisabled(swapchain);
+        ImGui::BeginDisabled(presents);
         if(ImGui::Checkbox("Enabled", &enabled))
             SetPassEnabled(pass, enabled);
         ImGui::EndDisabled();
@@ -772,8 +920,12 @@ namespace Surge
         ImGui::SliderFloat("Preview Size", &mPreviewSize, 64.0f, 1024.0f, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
         ImGui::Separator();
 
-        DrawImageList(graph, "Reads", pass->GetImageReads(), true, pass);
-        DrawImageList(graph, "Writes", pass->GetImageWrites(), false, pass);
+        DrawFrameStep(graph, pass);
+
+        const bool ran = FindStep(graph.GetFramePlan(), pass) != nullptr;
+        const GraphImageMask reads = pass->GetDeclaredReads();
+        DrawSlotList(graph, "Reads", reads, pass->IsEnabled() ? (pass->GetReads(graph.GetBlackboard()) & reads) : 0, true, pass);
+        DrawSlotList(graph, "Writes", pass->GetWrites(), ran ? pass->GetWrites() : 0, false, pass);
     }
 
 } // namespace Surge

@@ -53,7 +53,7 @@ namespace Surge
         }
         else
         {
-            const Pair<RuntimeCamera*, glm::mat4> camera = GetMainCameraEntity();
+            const Pair<RuntimeCamera*, glm::mat4> camera = GetMainCameraObj();
             if(camera.Data1)
                 audioEngine->SetListener(glm::vec3(camera.Data2[3]), -glm::normalize(glm::vec3(camera.Data2[2])), glm::normalize(glm::vec3(camera.Data2[1])));
         }

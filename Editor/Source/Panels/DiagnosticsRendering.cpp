@@ -51,7 +51,7 @@ namespace Surge
         static constexpr std::array<GroupColorEntry, 8> GROUP_COLORS = { {
             { "Shadow", ToU32(Colors::PassGroup::Shadow) },
             { "MainScene", ToU32(Colors::PassGroup::MainScene) },
-            { "Temporal", ToU32(Colors::PassGroup::Temporal) },
+            { "AntiAliasing", ToU32(Colors::PassGroup::AntiAliasing) },
             { "AmbientOcclusion", ToU32(Colors::PassGroup::AmbientOcclusion) },
             { "Bloom", ToU32(Colors::PassGroup::Bloom) },
             { "PostProcess", ToU32(Colors::PassGroup::PostProcess) },

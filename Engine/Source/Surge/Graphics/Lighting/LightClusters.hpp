@@ -33,7 +33,7 @@ namespace Surge
         struct ViewDesc
         {
             glm::mat4 View;
-            glm::mat4 Projection;  // Unjittered, Vulkan NDC (Y flipped), perspective or orthographic
+            glm::mat4 Projection;  // Vulkan NDC (Y flipped), perspective or orthographic
             glm::uvec2 TargetSize; // Main pass size in pixels (render scale applied)
             float Near;
             float Far;

@@ -7,7 +7,8 @@
 
 namespace Surge
 {
-    // Draws a RenderGraph (execution groups, passes, barriers and the images between them) with a pass inspector (reads/writes + previews)
+    // Draws a RenderGraph (its passes in execution order grouped by PassGroup, the image slots between them and what the last frame ran:
+    // render passes, barriers, store ops) with a pass inspector (slots read/written + previews)
     // Hosted by the Diagnostics panel's Rendering > Graph tab
     class RenderGraphVisualizer
     {
@@ -15,6 +16,14 @@ namespace Surge
         void Draw(RenderGraph& graph, const RenderGraphTarget& target);
 
     private:
+        struct GroupBlock // Consecutive passes of one PassGroup in the execution order
+        {
+            PassGroup Group = PassGroup::SHADOW;
+            Uint FirstPass = 0; // Into RenderGraph::GetExecutionOrder()
+            Uint PassCount = 0;
+            GraphImageMask Transitioned = 0; // Last frame: sampled slots transitioned before this block's render passes (one barrier each)
+        };
+
         struct GroupLayout
         {
             ImVec2 Min, Max;
@@ -22,17 +31,19 @@ namespace Surge
 
         struct GraphEdge
         {
-            size_t Src, Dst;               // Indices into the compiled groups
+            size_t Src, Dst;               // Indices into mGroups
             size_t FirstImage, ImageCount; // Range into mEdgeImages
             int Lane;                      // -1 = straight edge between neighbouring groups, otherwise a routing lane right of the groups
             float ExitY, EntryY;
         };
 
+        void BuildGroups(const RenderGraph& graph);
         void DrawToolbar(RenderGraph& graph, const RenderGraphTarget& target);
         void DrawGraph(RenderGraph& graph);
         void DrawInspector(RenderGraph& graph);
-        void DrawImageList(RenderGraph& graph, const char* title, const Vector<ImageHandle>& images, bool isReads, const RenderPass* self);
-        void DrawPassLinks(RenderGraph& graph, const char* label, ImageHandle image, bool producers, const RenderPass* self);
+        void DrawFrameStep(RenderGraph& graph, const RenderPass* pass);
+        void DrawSlotList(RenderGraph& graph, const char* title, GraphImageMask slots, GraphImageMask usedThisFrame, bool isReads, const RenderPass* self);
+        void DrawPassLinks(RenderGraph& graph, const char* label, GraphImage slot, bool producers, const RenderPass* self);
 
         RenderPass* FindSelectedPass(RenderGraph& graph, size_t& outGroup, int& outOrder) const;
         void SetPassEnabled(RenderPass* pass, bool enabled);
@@ -46,9 +57,10 @@ namespace Surge
         bool mLinkToggles = true; // Enabling/disabling a pass applies to every graph
 
         // Layout scratch, reused every frame
+        Vector<GroupBlock> mGroups;
         Vector<GroupLayout> mLayouts;
         Vector<GraphEdge> mEdges;
-        Vector<ImageBarrier> mEdgeImages;
+        Vector<GraphImage> mEdgeImages;
     };
 
 } // namespace Surge

@@ -66,6 +66,7 @@ namespace Surge
         {
             mOccluderPositions = std::move(spec.OccluderPositions);
             mOccluderIndices = std::move(spec.OccluderIndices);
+            mOccluderMaterials = std::move(spec.OccluderMaterials);
             mOccluderBounds.Reset();
             for(const glm::vec3& p : mOccluderPositions)
             {
@@ -125,6 +126,11 @@ namespace Surge
         if(mSkeleton.IsValid() && vertexIndex < mSkin.size())
             return SkinPosition(mRestPalette.data(), mSkin[vertexIndex], position);
         return glm::vec3(submesh.Transform * glm::vec4(position, 1.0f));
+    }
+
+    bool Mesh::CanOcclude() const
+    {
+        return !mOccluderIndices.empty() && std::all_of(mOccluderMaterials.begin(), mOccluderMaterials.end(), [this](Uint slot) { return GetMaterialPtrAtIndex(slot)->GetSurface() == SurfaceType::SOLID; });
     }
 
     int Mesh::FindClip(const String& name) const

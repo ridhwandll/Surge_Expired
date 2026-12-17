@@ -224,7 +224,9 @@ namespace Surge
             VulkanUtils::WaitForFence(device, frame.Fence, "a frame");
         }
 
-        FlushDeletionQueue(currentFrameIndex);
+        // Frame mFrameNumber - FRAMES_IN_FLIGHT - 1's queue: the fence just waited for (frame mFrameNumber - FRAMES_IN_FLIGHT) also covers
+        // that frame's floating ImGui windows, submitted after its own fence
+        FlushDeletionQueue(static_cast<Uint>(mFrameNumber % DELETION_QUEUE_COUNT));
         mUploader.Collect(*this); // Recycle staging memory of uploads the GPU has finished
         mGPUTimer.Collect(*this, currentFrameIndex);
 
@@ -342,6 +344,7 @@ namespace Surge
 
         // Advance SLOT index (completely independent of swapchain image index)
         mFrame.AdvanceFrame();
+        mFrameNumber++;
         mIsRecording = false;
     }
 
@@ -895,6 +898,36 @@ namespace Surge
         SG_ASSERT(entry, "VulkanRHI::CmdTransitionTextureLayout: invalid TextureHandle");
         VkImageLayout vkLayout = VulkanUtils::ImageUsageToVkLayout(newLayout); // Validate newLayout is compatible with our supported usages
         VulkanImage::TransitionLayout(cmd, *entry, vkLayout);
+    }
+
+    void VulkanRHI::CmdTransitionImageLayouts(const FrameContext& ctx, const ImageHandle* images, Uint count, ImageUsage newLayout)
+    {
+        // One vkCmdPipelineBarrier for all of them, images already in that layout are left out (none: nothing is recorded)
+        constexpr Uint MAX_BATCH = 16;
+        std::array<VkImageMemoryBarrier, MAX_BATCH> barriers;
+        Uint barrierCount = 0;
+        VkPipelineStageFlags srcStages = 0;
+        VkPipelineStageFlags dstStages = 0;
+
+        VkCommandBuffer cmd = mFrame.GetFrame(ctx.FrameIndex).CmdBuffer;
+        const VkImageLayout vkLayout = VulkanUtils::ImageUsageToVkLayout(newLayout);
+        for(Uint i = 0; i < count; i++)
+        {
+            ImageEntry* entry = mTexturePool.Get(images[i]);
+            SG_ASSERT(entry, "VulkanRHI::CmdTransitionImageLayouts: invalid ImageHandle");
+            if(!entry || !VulkanImage::MakeLayoutBarrier(*entry, vkLayout, barriers[barrierCount], srcStages, dstStages))
+                continue;
+
+            if(++barrierCount == MAX_BATCH)
+            {
+                vkCmdPipelineBarrier(cmd, srcStages, dstStages, 0, 0, nullptr, 0, nullptr, barrierCount, barriers.data());
+                barrierCount = 0;
+                srcStages = dstStages = 0;
+            }
+        }
+
+        if(barrierCount > 0)
+            vkCmdPipelineBarrier(cmd, srcStages, dstStages, 0, 0, nullptr, 0, nullptr, barrierCount, barriers.data());
     }
 
     void VulkanRHI::CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h)
@@ -1641,10 +1674,10 @@ namespace Surge
         return instanceLayers;
     }
 
-    void VulkanRHI::FlushDeletionQueue(Uint frameIndex)
+    void VulkanRHI::FlushDeletionQueue(Uint queueIndex)
     {
-        SURGE_PROFILE_FUNC("VulkanRHI::FlushDeletionQueue(Uint frameIndex)");
-        auto& q = mDeletionQueues[frameIndex];
+        SURGE_PROFILE_FUNC("VulkanRHI::FlushDeletionQueue(Uint queueIndex)");
+        auto& q = mDeletionQueues[queueIndex];
         for(auto& e : q.Framebuffers) VulkanFramebuffer::Destroy(*this, e); // Before images, they reference their views
         for(auto& e : q.Buffers) VulkanBuffer::Destroy(*this, e);
         for(auto& e : q.Images) VulkanImage::Destroy(*this, e);

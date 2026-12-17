@@ -84,6 +84,7 @@ namespace Surge
         DrawProbes(settings);
         DrawOcclusion(settings);
         DrawPostProcess(settings);
+        DrawColorGrading(settings);
     }
 
     void RendererSettingsInspector::DrawProfileSwitch(RendererSettingsComponent& component)
@@ -397,25 +398,20 @@ namespace Surge
             return;
         }
 
-        // (Rid) Desktop + Full PBR only: the Mobile profile shows it greyed out with why, its saved value is never read on a phone
+        // (Rid) Desktop only: the Mobile profile shows it greyed out with why, its saved value is never read on a phone
         AntiAliasingSettings& aa = settings.AntiAliasing;
         const bool desktop = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP;
-        const bool fullPBR = desktop && settings.Lighting.Shading == ShadingModel::FULL_PBR;
-        if(!fullPBR)
-            EditorUI::THint(desktop ? "Needs the Full PBR shading model (General)" : "Desktop only: phones never pay for a history buffer", EditorUI::Colors::Warning);
+        if(!desktop)
+            EditorUI::THint("Desktop only: phones never pay for the extra fullscreen passes", EditorUI::Colors::Warning);
 
-        ImGui::BeginDisabled(!fullPBR);
-        constexpr std::array<const char*, 2> modeNames = { "Off", "TAA" }; // AntiAliasingMode order
+        ImGui::BeginDisabled(!desktop);
+        constexpr std::array<const char*, 2> modeNames = { "Off", "SMAA" }; // AntiAliasingMode order
         EditorUI::TComboEnum("Mode", aa.Mode, modeNames);
-        EditorUI::THint("TAA: every frame samples another sub-pixel position and blends into the previous ones. Smooths edges, specular shimmer and thin geometry. Costs ~0.3 ms at 1080p, 2 RGBA16F history images");
+        EditorUI::THint("SMAA: finds the edges of the finished frame and blends them by the shape they make. Only edge pixels change, so textures stay sharp and nothing ghosts in motion");
 
-        ImGui::BeginDisabled(aa.Mode != AntiAliasingMode::TAA);
-        EditorUI::TSliderFloat("Sharpness", &aa.Sharpness, 0.0f, 1.0f, "%.2f");
-        EditorUI::THint("Contrast adaptive sharpening after the resolve, gives back the crispness the history blend takes");
-        EditorUI::TSliderFloat("History Feedback", &aa.HistoryFeedback, 0.8f, 0.98f, "%.2f");
-        EditorUI::THint("How much of the history a still pixel keeps. Higher: smoother, slower to react (ghosting). Moving pixels keep less on their own");
-        EditorUI::TSliderFloat("Texture LOD Bias", &aa.TextureLodBias, -1.0f, 0.0f, "%.2f");
-        EditorUI::THint("Sharper material textures while TAA runs (it resolves the extra detail). 0 = as without TAA");
+        ImGui::BeginDisabled(aa.Mode != AntiAliasingMode::SMAA);
+        EditorUI::TSliderFloat("Edge Threshold", &aa.EdgeThreshold, AntiAliasingSettings::MIN_EDGE_THRESHOLD, AntiAliasingSettings::MAX_EDGE_THRESHOLD, "%.2f");
+        EditorUI::THint("Brightness step on screen that counts as an edge. Lower smooths fainter edges and costs more, higher leaves them alone");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::PopID();
@@ -549,6 +545,46 @@ namespace Surge
         EditorUI::THint(fullPBR ? TONEMAPPER_HINTS[tonemapper] : "Full PBR only: the Mobile shading model always uses ACES");
         EditorUI::TSliderFloat("Exposure", &post.Exposure, -4.0f, 4.0f, "%+.2f EV");
         EditorUI::THint("Stops applied before tonemapping: +1 doubles the light, -1 halves it");
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    void RendererSettingsInspector::DrawColorGrading(RenderSettings& settings)
+    {
+        ImGui::PushID("ColorGrading");
+        ColorGradingSettings& grading = settings.ColorGrading;
+        if(!EditorUI::TSection("Color Grading"))
+        {
+            ImGui::PopID();
+            return;
+        }
+
+        constexpr ImGuiColorEditFlags COLOR_FLAGS = ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR;
+        const auto colorRow = [](const char* label, glm::vec3& value, ImGuiColorEditFlags flags) {
+            EditorUI::TLabel(label);
+            ImGui::PushID(label);
+            ImGui::ColorEdit3("##v", &value.x, flags);
+            ImGui::PopID();
+        };
+
+        EditorUI::TCheckbox("Enable", &grading.Enable);
+        EditorUI::THint("The look of the film, over the whole scene but not the UI. Costs a few instructions per pixel");
+        ImGui::BeginDisabled(!grading.Enable);
+        EditorUI::TSliderFloat("Temperature", &grading.Temperature, -100.0f, 100.0f, "%.0f");
+        EditorUI::THint("White balance: negative = cold and blue, positive = warm and orange");
+        EditorUI::TSliderFloat("Tint", &grading.Tint, -100.0f, 100.0f, "%.0f");
+        EditorUI::THint("White balance: negative = green, positive = magenta");
+        colorRow("Filter", grading.Filter, COLOR_FLAGS);
+        EditorUI::TSliderFloat("Saturation", &grading.Saturation, 0.0f, 2.0f, "%.2f");
+        EditorUI::TSliderFloat("Contrast", &grading.Contrast, 0.5f, 2.0f, "%.2f");
+
+        EditorUI::TSeparator("Shadows, Midtones, Highlights", !grading.Enable);
+        colorRow("Lift", grading.Lift, COLOR_FLAGS);
+        EditorUI::THint("Added to the shadows: a dark blue gives night its color");
+        colorRow("Gamma", grading.Gamma, COLOR_FLAGS);
+        EditorUI::THint("Midtones: higher = brighter");
+        colorRow("Gain", grading.Gain, COLOR_FLAGS);
+        EditorUI::THint("Highlights: scales what is bright");
         ImGui::EndDisabled();
         ImGui::PopID();
     }

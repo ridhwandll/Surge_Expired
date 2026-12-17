@@ -6,8 +6,8 @@ namespace Surge
 {
     /*
     * BloomPass:
-    * Reads : BlackBoard.MainPassColorImage
-    * Writes: BlackBoard.BloomImage (+ internal mip chain)
+    * Reads : MAIN_COLOR
+    * Writes: BLOOM (+ internal mip chain, self managed)
     *
     * Mip chain at 1/2, 1/4, 1/8 ... resolution (manages its own renderpasses/dispatches, like ShadowPass):
     *   Prefilter : SceneColor   -> Down[0]   (anti flicker + soft threshold)
@@ -24,11 +24,21 @@ namespace Surge
     class BloomPass : public RenderPass
     {
     public:
-        BloomPass() { mName = "BloomPass"; mGroup = PassGroup::BLOOM; }
+        BloomPass()
+        {
+            mName = "BloomPass";
+            mGroup = PassGroup::BLOOM;
+            mReads = ImageBit(GraphImage::MAIN_COLOR);
+            mWrites = ImageBit(GraphImage::BLOOM);
+            mManagesOwnExecution = true;
+        }
         virtual ~BloomPass() = default;
 
         void Setup(GraphicsRHI* rhi, FrameBlackboard& blackBoard) override;
+        void Prepare(const FrameContext& ctx, FrameBlackboard& blackBoard) override;
         void Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard) override;
+        bool HasWork(const FrameBlackboard& blackBoard) const override { return blackBoard.RunsBloom(); }
+        GraphImageMask GetReads(const FrameBlackboard& blackBoard) const override { return blackBoard.Settings.Bloom.Enable ? mReads : 0; }
         void Resize(Uint width, Uint height, FrameBlackboard& blackBoard) override;
         void RenderStatsViaImGui(FrameBlackboard& blackBoard) override;
         void Shutdown(FrameBlackboard& blackBoard) override;
@@ -46,7 +56,7 @@ namespace Surge
         ChainConfig ComputeConfig(const BloomSettings& settings) const;
         void BuildChain(const ChainConfig& config);
         void DestroyChain();
-        void Rebuild(const ChainConfig& config);
+        void Rebuild(const ChainConfig& config, GraphResources& resources);
         void UpdateDescriptorSets(Uint frameIndex);
         void RecordStep(const FrameContext& ctx, ImageHandle target, const glm::uvec2& targetSize, FramebufferHandle framebuffer, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize);
 
@@ -54,7 +64,7 @@ namespace Surge
         GraphicsRHI* mRHI = nullptr;
 
         ImageHandle mSceneColor;
-        ImageHandle mBloomOutput; // == mUpMips[0], stable handle (RecreateImage) so the RenderGraph barriers stay valid
+        ImageHandle mBloomOutput; // == mUpMips[0], GraphImage::BLOOM: stable handle (RecreateImage), a rebuild bumps GraphResources::Version
         SamplerHandle mLinearClampSampler;
 
         PipelineHandle mFragmentPipeline; // Created lazily on first fragment build, R11G11B10 renderpass never changes
@@ -71,7 +81,7 @@ namespace Surge
         Vector<DescriptorSetHandle> mDownSets;
         Vector<DescriptorSetHandle> mUpSets;
 
-        bool mRebuildPending = false;
+        Uint mGraphVersion = 0; // GraphResources::Version the descriptors were written for (the scene color's view)
         bool mDescriptorsDirty[RHISettings::FRAMES_IN_FLIGHT] = {};
     };
 }

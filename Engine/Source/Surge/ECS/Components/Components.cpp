@@ -1,6 +1,54 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/ECS/Components/ScriptComponent.hpp"
+#include "Surge/Graphics/RenderGraph/FrameBlackboard.hpp"
+
+namespace Surge
+{
+    Environnment EnvironmentComponent::ToEnvironment() const
+    {
+        Environnment env = {};
+        env.HasEnvironment = true;
+        env.Elevation = Elevation;
+        env.Azimuth = Azimuth;
+        env.Haze = Haze;
+        env.Exposure = Exposure;
+        env.SunIntensity = SunIntensity;
+        env.EnableSunDisk = EnableSunDisk;
+        env.SunSize = SunSize;
+        env.SunGlow = SunGlow;
+        env.SunLightFromSky = SunLightFromSky;
+        env.StarIntensity = StarIntensity;
+        env.MoonIntensity = MoonIntensity;
+        env.MoonSize = MoonSize;
+        env.MoonOppositeSun = MoonOppositeSun;
+        env.MoonElevation = MoonElevation;
+        env.MoonAzimuth = MoonAzimuth;
+        env.Clouds = Clouds;
+        env.CloudCoverage = CloudCoverage;
+        env.CloudDensity = CloudDensity;
+        env.CloudSize = CloudSize;
+        env.CloudSpeed = CloudSpeed;
+        env.CloudDirection = CloudDirection;
+        env.Time = Time;
+        env.Fog = Fog;
+        env.FogDensity = FogDensity;
+        env.FogHeight = FogHeight;
+        env.FogHeightFalloff = FogHeightFalloff;
+        env.FogStart = FogStart;
+        env.FogMaxOpacity = FogMaxOpacity;
+        env.FogColorFromSky = FogColorFromSky;
+        env.FogColor = FogColor;
+        env.FogSunGlow = FogSunGlow;
+        env.AmbientFromSky = AmbientFromSky;
+        env.SkyLightIntensity = SkyLightIntensity;
+        env.SkyAmbient = SkyAmbient;
+        env.HorizonAmbient = HorizonAmbient;
+        env.GroundAmbient = GroundAmbient;
+        return env;
+    }
+
+} // namespace Surge
 
 // SurgeReflect - Component Register
 
@@ -63,10 +111,34 @@ SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::EnvironmentComponent)
     .AddVariable<&Surge::EnvironmentComponent::Active>("Active")
     .AddVariable<&Surge::EnvironmentComponent::Elevation>("Elevation")
     .AddVariable<&Surge::EnvironmentComponent::Azimuth>("Azimuth")
-    .AddVariable<&Surge::EnvironmentComponent::Turbidity>("Turbidity")
+    .AddVariable<&Surge::EnvironmentComponent::Haze>("Haze")
     .AddVariable<&Surge::EnvironmentComponent::Exposure>("Exposure")
     .AddVariable<&Surge::EnvironmentComponent::SunIntensity>("SunIntensity")
     .AddVariable<&Surge::EnvironmentComponent::EnableSunDisk>("EnableSunDisk")
+    .AddVariable<&Surge::EnvironmentComponent::SunSize>("SunSize")
+    .AddVariable<&Surge::EnvironmentComponent::SunGlow>("SunGlow")
+    .AddVariable<&Surge::EnvironmentComponent::SunLightFromSky>("SunLightFromSky")
+    .AddVariable<&Surge::EnvironmentComponent::StarIntensity>("StarIntensity")
+    .AddVariable<&Surge::EnvironmentComponent::MoonIntensity>("MoonIntensity")
+    .AddVariable<&Surge::EnvironmentComponent::MoonSize>("MoonSize")
+    .AddVariable<&Surge::EnvironmentComponent::MoonOppositeSun>("MoonOppositeSun")
+    .AddVariable<&Surge::EnvironmentComponent::MoonElevation>("MoonElevation")
+    .AddVariable<&Surge::EnvironmentComponent::MoonAzimuth>("MoonAzimuth")
+    .AddVariable<&Surge::EnvironmentComponent::Clouds>("Clouds")
+    .AddVariable<&Surge::EnvironmentComponent::CloudCoverage>("CloudCoverage")
+    .AddVariable<&Surge::EnvironmentComponent::CloudDensity>("CloudDensity")
+    .AddVariable<&Surge::EnvironmentComponent::CloudSize>("CloudSize")
+    .AddVariable<&Surge::EnvironmentComponent::CloudSpeed>("CloudSpeed")
+    .AddVariable<&Surge::EnvironmentComponent::CloudDirection>("CloudDirection")
+    .AddVariable<&Surge::EnvironmentComponent::Fog>("Fog")
+    .AddVariable<&Surge::EnvironmentComponent::FogDensity>("FogDensity")
+    .AddVariable<&Surge::EnvironmentComponent::FogHeight>("FogHeight")
+    .AddVariable<&Surge::EnvironmentComponent::FogHeightFalloff>("FogHeightFalloff")
+    .AddVariable<&Surge::EnvironmentComponent::FogStart>("FogStart")
+    .AddVariable<&Surge::EnvironmentComponent::FogMaxOpacity>("FogMaxOpacity")
+    .AddVariable<&Surge::EnvironmentComponent::FogColorFromSky>("FogColorFromSky")
+    .AddVariable<&Surge::EnvironmentComponent::FogColor>("FogColor")
+    .AddVariable<&Surge::EnvironmentComponent::FogSunGlow>("FogSunGlow")
     .AddVariable<&Surge::EnvironmentComponent::AmbientFromSky>("AmbientFromSky")
     .AddVariable<&Surge::EnvironmentComponent::SkyLightIntensity>("SkyLightIntensity")
     .AddVariable<&Surge::EnvironmentComponent::SkyAmbient>("SkyAmbient")

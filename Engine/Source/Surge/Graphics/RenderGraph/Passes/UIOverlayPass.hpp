@@ -7,8 +7,7 @@ namespace Surge
 {
     /*
     * UIOverlayPass:
-    * Reads : Blackboard.FinalImage (Post-Processed SDR image)
-    * Writes: Blackboard.UIOverlayFramebuffer
+    * Draws into: OUTPUT, on top of PostProcess in the same render pass (FinalImage offscreen, the swapchain in the Player)
     *
     * Sprites and MSDF text go through one pipeline (UI.glsl) and are batched in Blackboard.UIDrawOrder,
     * so a panel drawn above a button also covers the button's label (hierarchy order is respected)
@@ -18,8 +17,12 @@ namespace Surge
     class UIOverlayPass : public RenderPass
     {
     public:
-        // Player (RHISettings::RENDER_TO_SWAPCHAIN): drawn inside the swapchain render pass right after PostProcess
-        UIOverlayPass() { mName = "UIOverlayPass"; mGroup = RHISettings::RENDER_TO_SWAPCHAIN ? PassGroup::SWAPCHAIN : PassGroup::UI_OVERLAY; }
+        UIOverlayPass()
+        {
+            mName = "UIOverlayPass";
+            mGroup = PassGroup::UI_OVERLAY;
+            mAttachments = ImageBit(GraphImage::OUTPUT);
+        }
         virtual ~UIOverlayPass() = default;
 
         void Setup(GraphicsRHI* rhi, FrameBlackboard& blackBoard) override;

@@ -102,6 +102,7 @@ namespace Surge
         void CmdBlitToSwapchain(const FrameContext& ctx, ImageHandle srcHandle);
         void CmdTransitionImageLayout(const FrameContext& ctx, ImageHandle h, ImageUsage newLayout);
         void CmdTransitionImageLayout(VkCommandBuffer cmd, ImageHandle h, ImageUsage newLayout);
+        void CmdTransitionImageLayouts(const FrameContext& ctx, const ImageHandle* images, Uint count, ImageUsage newLayout);
         void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h);
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor);
         void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height);
@@ -167,17 +168,18 @@ namespace Surge
         Vector<const char*> GetRequiredInstanceExtensions();
         Vector<const char*> GetRequiredInstanceLayers();
 
-        void FlushDeletionQueue(Uint frameIndex);
+        void FlushDeletionQueue(Uint queueIndex);
         void DeferImGuiTextureDestroy(ImTextureID& id);
 
-        // Which slot's deletion queue may free a resource destroyed right now
-        // While recording: the current slot, its fence also covers this frame's commands
-        // Between frames (game/Lua update, frame end callbacks): the current index already points at the NEXT slot, which is flushed at the very next
-        // BeginFrame while the frame that was just submitted may still use the resource, so the last submitted slot is used instead
+        // Which deletion queue may free a resource destroyed right now: one queue per frame, in a ring of FRAMES_IN_FLIGHT + 1, so a frame's
+        // queue is flushed after the fence of the frame that FOLLOWED it. (Rid) The frame's own fence is not enough: the Editor's floating ImGui
+        // windows submit after it (RenderPlatformWindows, same queue) and still sample the frame's images (render views); a fence signal covers
+        // every earlier submission on the queue, so the next frame's does
+        // While recording: this frame. Between frames (game/Lua update, frame end callbacks): the frame that was just submitted
         Uint GetDeletionQueueIndex() const
         {
-            const Uint current = mFrame.GetCurrentFrameIndex();
-            return mIsRecording ? current : (current + RHISettings::FRAMES_IN_FLIGHT - 1) % RHISettings::FRAMES_IN_FLIGHT;
+            const uint64_t frame = mIsRecording ? mFrameNumber : mFrameNumber + DELETION_QUEUE_COUNT - 1;
+            return static_cast<Uint>(frame % DELETION_QUEUE_COUNT);
         }
     private:
         RHIStats mStats;
@@ -224,7 +226,9 @@ namespace Surge
             Vector<DescriptorSetEntry> DescriptorSets;
             Vector<ImTextureID> ImGuiTextures; // Descriptor sets owned by the ImGui Vulkan backend
         };
-        std::array<DeferredDeletes, RHISettings::FRAMES_IN_FLIGHT> mDeletionQueues;
+        static constexpr Uint DELETION_QUEUE_COUNT = RHISettings::FRAMES_IN_FLIGHT + 1;
+        std::array<DeferredDeletes, DELETION_QUEUE_COUNT> mDeletionQueues;
+        uint64_t mFrameNumber = 0; // The frame being recorded (or the next one between frames), advanced with the slot in EndFrame
         bool mIsShuttingDown = false;
         bool mIsRecording = false;
         bool mPresentSuboptimal = false;

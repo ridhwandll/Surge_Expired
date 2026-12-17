@@ -13,11 +13,12 @@ namespace Surge
     // MaterialBinary (.rMATERIAL payload: one entry, meshes embed their glTF materials as entries)
     // HasData       bool, nothing follows for a null material
     // Name          String
+    // Surface       uint8 SurfaceType, bool DoubleSided (v2)
     // CPUBufferData Uint size + the shader's material UBO bytes
     // Textures      Uint count + (Name (name in shader, Ex: AlbedoMap), AssetID) per owned texture slot
     namespace MaterialBinary
     {
-        inline constexpr uint16_t VERSION = 1;
+        inline constexpr uint16_t VERSION = 2;
 
         void Write(Rapt0R::Writer& writer, const Material* mat);
         Ref<Material> Read(const AssetContext& context, Rapt0R::Reader& reader); // Null when the material has no data or the reader failed

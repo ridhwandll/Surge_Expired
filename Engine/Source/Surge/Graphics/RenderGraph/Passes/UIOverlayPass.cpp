@@ -14,25 +14,6 @@ namespace Surge
         SURGE_PROFILE_FUNC("UIOverlayPass::Setup");
         mRHI = rhi;
 
-        glm::uvec2 size = mContext.WindowSize;
-
-        if(!RHISettings::RENDER_TO_SWAPCHAIN)
-        {
-            FramebufferAttachment colorAttachment = {};
-            colorAttachment.Handle = blackBoard.FinalImage;
-            colorAttachment.Load = LoadOp::LOAD;
-            colorAttachment.Store = StoreOp::STORE;
-
-            FramebufferDesc fbDesc = {};
-            fbDesc.ColorAttachments[0] = colorAttachment;
-            fbDesc.ColorAttachmentCount = 1;
-            fbDesc.HasDepth = false;
-            fbDesc.Width = size.x;
-            fbDesc.Height = size.y;
-            fbDesc.DebugName = "UIOverlayFramebuffer";
-            blackBoard.UIOverlayFramebuffer = mRHI->CreateFramebuffer(fbDesc);
-        }
-
         // Setup VB and IB for UI Quads
         Vector<Uint> indices(MAX_UI_QUAD_INDICES);
         Uint offset = 0;
@@ -78,11 +59,11 @@ namespace Surge
         pd.Blend.DstAlpha = BlendFactor::ONE_MINUS_SRC_ALPHA;
         pd.Depth.TestEnable = false;
         pd.Depth.WriteEnable = false;
-        pd.TargetFramebuffer = RHISettings::RENDER_TO_SWAPCHAIN ? FramebufferHandle::Invalid() : blackBoard.UIOverlayFramebuffer;
-        pd.TargetSwapchain = RHISettings::RENDER_TO_SWAPCHAIN;
+        pd.TargetFramebuffer = blackBoard.Resources.OutputFramebuffer; // The graph's (shared with PostProcess), null with the swapchain
+        pd.TargetSwapchain = mContext.OutputIsSwapchain;
         mUIPipeline = mRHI->CreatePipeline(pd);
 
-        mWhiteImage = blackBoard.WhiteImage;
+        mWhiteImage = blackBoard.Resources.WhiteImage;
         mTexDescriptorSets.resize(MAX_UI_QUAD_BATCHES);
         for(Uint i = 0; i < MAX_UI_QUAD_BATCHES; i++)
         {
@@ -95,17 +76,11 @@ namespace Surge
                     write.Binding = 0;
                     write.Type = DescriptorType::TEXTURE;
                     write.ArrayIndex = slot;
-                    write.Texture = blackBoard.WhiteImage;
-                    write.Sampler = blackBoard.DefaultSampler;
+                    write.Texture = blackBoard.Resources.WhiteImage;
+                    write.Sampler = blackBoard.Resources.DefaultSampler;
                     mRHI->UpdateDescriptorSet(mTexDescriptorSets[i], &write, 1, frame);
                 }
             }
-        }
-
-        if(!RHISettings::RENDER_TO_SWAPCHAIN)
-        {
-            mImageReads.push_back(blackBoard.FinalImage);
-            mImageWrites.push_back(blackBoard.FinalImage);
         }
     }
 
@@ -114,7 +89,7 @@ namespace Surge
         SURGE_PROFILE_FUNC("UIOverlayPass::Execute");
         mCurrentFrameCtx = ctx;
 
-        if(blackboard.UIDrawOrder.empty())
+        if(blackboard.Submissions.UIDrawOrder.empty())
             return;
 
         mQuadBatchCount = 0;
@@ -124,16 +99,16 @@ namespace Surge
         mMaxQuadCountReached = false;
 
         // Submission order == hierarchy order, sprites and text interleave correctly and still batch together
-        for(const UIDrawItem& item : blackboard.UIDrawOrder)
+        for(const UIDrawItem& item : blackboard.Submissions.UIDrawOrder)
         {
             if(mMaxQuadCountReached)
                 break;
 
-            const glm::vec4* clip = item.ClipIndex != UI_NO_CLIP ? &blackboard.UIClipRects[item.ClipIndex - 1] : nullptr;
+            const glm::vec4* clip = item.ClipIndex != UI_NO_CLIP ? &blackboard.Submissions.UIClipRects[item.ClipIndex - 1] : nullptr;
             if(item.IsText)
-                AppendText(blackboard.UITextList[item.Index], clip);
+                AppendText(blackboard.Submissions.UITextList[item.Index], clip);
             else
-                AppendSprite(blackboard.UISpriteList[item.Index], clip);
+                AppendSprite(blackboard.Submissions.UISpriteList[item.Index], clip);
         }
 
         if(mCurrentQuadBatch.QuadCount > 0)
@@ -143,9 +118,9 @@ namespace Surge
             return;
 
         // Orthographic Matrix
-        const glm::vec2 size = blackboard.UIResolution.x > 0.0f ? blackboard.UIResolution : glm::vec2(blackboard.ScreenWidth, blackboard.ScreenHeight);
+        const glm::vec2 size = blackboard.Submissions.UIResolution.x > 0.0f ? blackboard.Submissions.UIResolution : glm::vec2(blackboard.Camera.ScreenWidth, blackboard.Camera.ScreenHeight);
         glm::mat4 viewProjection = glm::ortho(0.0f, size.x, 0.0f, size.y, -1.0f, 1.0f);
-        if(const Uint rotation = RHISettings::RENDER_TO_SWAPCHAIN ? mRHI->GetSurfaceRotation() : 0; rotation != 0)
+        if(const Uint rotation = mContext.OutputIsSwapchain ? mRHI->GetSurfaceRotation() : 0; rotation != 0)
             viewProjection = glm::rotate(glm::mat4(1.0f), glm::radians(90.0f * static_cast<float>(rotation)), glm::vec3(0.0f, 0.0f, 1.0f)) * viewProjection; // Pre-rotation
 
         mRHI->CmdBindPipeline(ctx, mUIPipeline);
@@ -503,19 +478,11 @@ namespace Surge
         mCurrentQuadBatch.Reset();
     }
 
-    void UIOverlayPass::Resize(Uint width, Uint height, FrameBlackboard& blackBoard)
-    {
-        if(RHISettings::RENDER_TO_SWAPCHAIN)
-            return;
-
-        constexpr bool resizeFinalImage = false; // We do not own the FinalImage, so we DO NOT Resize it
-        const FramebufferHandle framebuffer = blackBoard.UIOverlayFramebuffer;
-        mContext.DeferToFrameEnd([this, width, height, framebuffer]() { mRHI->ResizeFramebuffer(framebuffer, width, height, resizeFinalImage); });
-    }
+    void UIOverlayPass::Resize(Uint, Uint, FrameBlackboard&) {} // OUTPUT is the graph's
 
     void UIOverlayPass::RenderStatsViaImGui(FrameBlackboard&) {}
 
-    void UIOverlayPass::Shutdown(FrameBlackboard& blackBoard)
+    void UIOverlayPass::Shutdown(FrameBlackboard&)
     {
         mRHI->DestroyPipeline(mUIPipeline);
 
@@ -526,7 +493,5 @@ namespace Surge
             mRHI->DestroyBuffer(mQuadVB[i]);
 
         mRHI->DestroyBuffer(mQuadIB);
-        if(!blackBoard.UIOverlayFramebuffer.IsNull())
-            mRHI->DestroyFramebuffer(blackBoard.UIOverlayFramebuffer);
     }
 }

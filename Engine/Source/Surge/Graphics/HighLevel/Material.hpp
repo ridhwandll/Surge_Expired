@@ -15,6 +15,14 @@ namespace Surge
 {
     class GraphicsRHI;
     class Renderer;
+
+    enum class SurfaceType : uint8_t
+    {
+        SOLID,      // Opaque, the Albedo Map's alpha is ignored
+        CUTOUT,     // Pixels below AlphaCutoff are holes: leaves, fences, hair. Drawn, lit and shadowed like SOLID everywhere else
+        TRANSLUCENT // Blended over what is behind it, sorted back to front: glass, water, ghosts. No depth, casts no shadow
+    };
+
     class Material : public Asset
     {
     public:
@@ -25,6 +33,12 @@ namespace Surge
 
         void SetName(const String& name) { mName = name; }
         const String& GetName() const { return mName; }
+
+        // Render state: which pipeline draws the material (GeometryPass, the shadow passes). Unlike the shader properties it isn't uploaded
+        void SetSurface(SurfaceType surface) { mSurface = surface; }
+        SurfaceType GetSurface() const { return mSurface; }
+        void SetDoubleSided(bool doubleSided) { mDoubleSided = doubleSided; }
+        bool IsDoubleSided() const { return mDoubleSided; }
 
         template <typename T>
         void Set(const String& name, const T& value) const
@@ -76,6 +90,8 @@ namespace Surge
     private:
         String mName;
         String mShaderName;
+        SurfaceType mSurface = SurfaceType::SOLID;
+        bool mDoubleSided = false; // Back faces are drawn too, lit with their normal turned around
         ShaderBuffer mReflectedBuffer;
         Vector<ShaderResource> mReflectedResources;
         Uint mBufferBinding;

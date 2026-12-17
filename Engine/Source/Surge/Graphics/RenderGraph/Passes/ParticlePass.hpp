@@ -8,7 +8,7 @@ namespace Surge
     /*
     * ParticlePass:
     * Reads : Nothing (depth tested against the main pass, never written)
-    * Writes: Blackboard.MainPassColorImage
+    * Draws into: MAIN_COLOR + MAIN_DEPTH, in the main render pass
     *
     * Draws FrameBlackboard::ParticleList inside the main render pass, after the opaque passes. One premultiplied alpha pipeline
     * covers alpha blended and additive particles. Prepare sorts the emitters back to front (SortingOrder first), distance sorts the
@@ -19,13 +19,18 @@ namespace Surge
     class ParticlePass : public RenderPass
     {
     public:
-        ParticlePass() { mName = "ParticlePass"; mGroup = PassGroup::MAIN_SCENE; }
+        ParticlePass()
+        {
+            mName = "ParticlePass";
+            mGroup = PassGroup::MAIN_SCENE;
+            mAttachments = ImageBit(GraphImage::MAIN_COLOR) | ImageBit(GraphImage::MAIN_DEPTH);
+        }
         virtual ~ParticlePass() = default;
 
         void Setup(GraphicsRHI* rhi, FrameBlackboard& blackBoard) override;
         void Prepare(const FrameContext& ctx, FrameBlackboard& blackBoard) override;
         void Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard) override;
-        bool HasWork(const FrameBlackboard& blackBoard) const override { return !blackBoard.ParticleEmitterList.empty(); }
+        bool HasWork(const FrameBlackboard& blackBoard) const override { return !blackBoard.Submissions.ParticleEmitterList.empty(); }
         void Resize(Uint width, Uint height, FrameBlackboard& blackBoard) override;
         void RenderStatsViaImGui(FrameBlackboard& blackBoard) override;
         void Shutdown(FrameBlackboard& blackBoard) override;

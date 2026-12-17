@@ -1,0 +1,28 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Color grading (ColorGradingSettings), mirrors ColorGradingUBO in PostProcessPass.hpp (std140). The CPU folds temperature, tint, filter and
+// saturation into one matrix, so the whole grade is a matrix, two pows and a few multiply adds: cheaper than a LUT fetch on mobile and
+// nothing to bake when a script animates it
+layout(std140, set = 0, binding = 6) uniform ColorGradingUBO
+{
+    vec4 LinearX; // rgb: column of the matrix, w: 1 = grading is on
+    vec4 LinearY; // w: contrast
+    vec4 LinearZ;
+    vec4 Lift;    // rgb, display space
+    vec4 InverseGamma;
+    vec4 Gain;
+} uGrading;
+
+// Before the tonemapper, on scene light: white balance, color filter and saturation, then contrast around mid grey
+vec3 GradeLinear(vec3 color)
+{
+    const float MID_GREY = 0.18;
+    color = uGrading.LinearX.rgb * color.r + uGrading.LinearY.rgb * color.g + uGrading.LinearZ.rgb * color.b;
+    return pow(max(color, vec3(0.0)) / MID_GREY, vec3(uGrading.LinearY.w)) * MID_GREY; // A contrast of log values: no crushed blacks
+}
+
+// After the tonemapper and the gamma, on what the screen shows: lift moves the shadows, gamma the midtones, gain the highlights
+vec3 GradeDisplay(vec3 color)
+{
+    color = uGrading.Gain.rgb * (color + uGrading.Lift.rgb * (1.0 - color));
+    return pow(clamp(color, 0.0, 1.0), uGrading.InverseGamma.rgb);
+}

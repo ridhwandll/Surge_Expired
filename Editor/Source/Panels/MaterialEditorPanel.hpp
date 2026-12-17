@@ -49,8 +49,10 @@ namespace Surge
         {
             Vector<Byte> Properties;
             std::array<uint64_t, TEXTURE_SLOT_COUNT> Textures = {};
+            SurfaceType Surface = SurfaceType::SOLID;
+            bool DoubleSided = false;
 
-            bool operator==(const Snapshot& other) const { return Properties == other.Properties && Textures == other.Textures; }
+            bool operator==(const Snapshot&) const = default;
         };
 
         enum class PreviewShape { SPHERE = 0, CUBE, PLANE, TORUS, COUNT };

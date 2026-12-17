@@ -1,6 +1,6 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 // Fragment stage of PostProcess.glsl (Mobile shading: ACES) and PostProcessPBR.glsl (Full PBR: defines SURGE_TONEMAP_OPTIONS for the
-// exposure + tonemapper choice). AO and bloom composite, tonemapping, vignette, grain, gamma
+// exposure + tonemapper choice). AO and bloom composite, color grading, tonemapping, vignette, grain, gamma
 layout(location = 0) in vec2 inUV_A;
 layout(location = 1) in vec2 inUV_B;
 
@@ -13,6 +13,11 @@ layout(binding = 3, set = 0) uniform sampler2D aoLinearDepth; // R32F, AO resolu
 layout(binding = 4, set = 0) uniform sampler2D bloomTexture;  // Half res, top of the bloom upsample chain
 
 #include "Include/PostProcessCommon.glsli"
+
+#define FRAME_BINDING 5
+#include "Include/FrameUBO.glsli"
+#include "Include/Fog.glsli"
+#include "Include/ColorGrading.glsli"
 
 vec2 gUV; // (inUV_A + inUV_B) / 2, set first thing in main(): every read goes through it, never through a single varying
 
@@ -49,12 +54,8 @@ float LinearizeDepth(float d)
 
 // Joint bilateral upsample of the (possibly half res) AO buffer: 2 gathers, weights the 4 nearest AO texels
 // by bilinear position and by how close their depth is to this pixel's depth, so AO does not leak across silhouettes
-float SampleAmbientOcclusion()
+float UpsampleAmbientOcclusion(float rawDepth)
 {
-    float rawDepth = texture(sceneDepth, gUV).r;
-    if (rawDepth >= 1.0)
-        return 1.0; // Sky
-
     float depth = LinearizeDepth(rawDepth);
     vec4 aoQuad = textureGather(aoTexture, gUV, 0);
     vec4 depthQuad = textureGather(aoLinearDepth, gUV, 0);
@@ -79,6 +80,24 @@ float SampleAmbientOcclusion()
     }
 
     return dot(aoQuad, weights) / totalWeight;
+}
+
+float SampleAmbientOcclusion()
+{
+    float rawDepth = texture(sceneDepth, gUV).r;
+    if (rawDepth >= 1.0)
+        return 1.0; // Sky
+
+    float ao = UpsampleAmbientOcclusion(rawDepth);
+    if (uFrame.FogColor.a > 0.0)
+    {
+        // The scene color already has the fog in front of the surface, and corners don't darken fog
+        vec4 position = uFrame.InverseViewProjection * vec4(gUV * 2.0 - 1.0, rawDepth, 1.0);
+        vec3 ray = position.xyz / position.w - uFrame.CameraPos;
+        float distanceToCamera = length(ray);
+        ao = mix(ao, 1.0, GetFogAmount(ray / max(distanceToCamera, 1e-4), distanceToCamera));
+    }
+    return ao;
 }
 
 vec3 SampleBloom()
@@ -157,11 +176,16 @@ vec3 AgX(vec3 color)
 }
 #endif
 
-// HDR -> [0, 1] display linear. The Mobile post process always runs ACES, PostProcessPBR.glsl applies the exposure and the chosen curve
+// HDR -> [0, 1] display linear, graded on the way in. The Mobile post process always runs ACES, PostProcessPBR.glsl applies the exposure
+// and the chosen curve
 vec3 Tonemap(vec3 color)
 {
 #ifdef SURGE_TONEMAP_OPTIONS
     color *= pc.Exposure;
+#endif
+    if (uGrading.LinearX.w > 0.5)
+        color = GradeLinear(color);
+#ifdef SURGE_TONEMAP_OPTIONS
     if (pc.Tonemapper == 1)
         return clamp(PBRNeutral(color), 0.0, 1.0);
     if (pc.Tonemapper == 2)
@@ -170,7 +194,6 @@ vec3 Tonemap(vec3 color)
     return ACESFilmic(color);
 }
 
-// TODO: Depth-Driven Atmospheric Fog
 // TODO: Screen-Space God Rays
 // TODO: Chromatic Aberration
 
@@ -204,6 +227,8 @@ void main()
     LDRColor = clamp(LDRColor, 0.0, 1.0); // (Rid) Stops negative grain values from breaking the pow() function below
 
     LDRColor = pow(LDRColor, vec3(1.0 / 2.2)); // Gamma
+    if (uGrading.LinearX.w > 0.5)
+        LDRColor = GradeDisplay(LDRColor);
 
     outColor = vec4(LDRColor, 1.0);
 }

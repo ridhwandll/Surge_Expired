@@ -45,17 +45,17 @@ namespace Surge
 
         FORCEINLINE void SubmitQuad(const glm::mat4& transform, const glm::vec4& color, bool billboard = false, ImageHandle texture = ImageHandle::Invalid())
         {
-            mMainRenderGraph.GetBlackboard().QuadList.emplace_back(QuadSubmitCmd { .Transform = transform, .Color = color, .Texture = texture, .Billboard = billboard });
+            mMainRenderGraph.GetBlackboard().Submissions.QuadList.emplace_back(QuadSubmitCmd { .Transform = transform, .Color = color, .Texture = texture, .Billboard = billboard });
         }
         FORCEINLINE void SubmitLine(const glm::vec3& point0, const glm::vec3& point1, const glm::vec4& color)
         {
-            mMainRenderGraph.GetBlackboard().LineList.emplace_back(LineSubmitCmd { .P0 = point0, .P1 = point1, .Color = color, });
+            mMainRenderGraph.GetBlackboard().Submissions.LineList.emplace_back(LineSubmitCmd { .P0 = point0, .P1 = point1, .Color = color, });
         }
         FORCEINLINE void SubmitText(const glm::mat4& transform, const String& txt, const glm::vec4& color, float maxWidth, float letterSpacing,
                         float lineSpacing, TextAlignment alignment, TextVerticalAlignment vAlignment, bool italic, bool underline,
                         bool enableShadow, const glm::vec2& shadowOffset, const glm::vec4& shadowColor, const Font* font, bool billboard = false)
         {
-            mMainRenderGraph.GetBlackboard().TextList.emplace_back(TextSubmitCmd { .Transform = transform, .Text = txt, .Color = color, .MaxWidth = maxWidth, .LetterSpacing = letterSpacing,
+            mMainRenderGraph.GetBlackboard().Submissions.TextList.emplace_back(TextSubmitCmd { .Transform = transform, .Text = txt, .Color = color, .MaxWidth = maxWidth, .LetterSpacing = letterSpacing,
                                                          .LineSpacing = lineSpacing, .Alignment = alignment, .VerticalAlignment = vAlignment, .Italic = italic, .Underline = underline, .Billboard = billboard,
                                                           .EnableShadow = enableShadow, .ShadowOffset = shadowOffset, .ShadowColor = shadowColor, .FontAsset = font });
         }
@@ -64,25 +64,12 @@ namespace Surge
             if(mesh->IsSkinned()) // Skinned vertex layout: without an animator it shows its rest pose
                 SubmitSkinnedMesh(transform, mesh, dropShadow, mesh->GetRestPalette().data(), static_cast<Uint>(mesh->GetRestPalette().size()), mesh->GetRestBounds());
             else
-            {
-                FrameBlackboard& bb = mMainRenderGraph.GetBlackboard();
-                mLastMeshIndex = static_cast<Uint>(bb.MeshList.size());
-                bb.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow });
-            }
+                mMainRenderGraph.GetBlackboard().Submissions.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow });
         }
         // A skinned mesh drawn with a palette (one SkinMatrix per palette entry of its skeleton) and the model space bounds of that pose.
         // Returns the palette's offset in the frame's skin matrices, INVALID_SKIN_OFFSET when the frame's budget (FrameBlackboard::Animation)
         // is used up: nothing is drawn then
-        // previousPalette: last frame's pose (same size), read only while WantsMotionVectors(); null = it didn't move
-        Uint SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds, const SkinMatrix* previousPalette = nullptr);
-
-        // (Rid) Desktop TAA (ResolveTemporalAA of the applied settings, never on Android): the scene then reports what moved with
-        // SubmitMotion and the animators pass their previous palette. Nothing of this runs while it is false
-        bool WantsMotionVectors() const { return mWantsMotionVectors; }
-        // The previous transform of the mesh submitted last (no-op when that submission was dropped): it gets a velocity draw
-        void SubmitMotion(const glm::mat4& previousTransform);
-        // Camera cut: every graph starts its TAA history over next frame, a teleport would otherwise drag the old view in for a few frames
-        void ResetTemporalHistory();
+        Uint SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds);
         // id: stable across frames (the entity), keys the cached local shadow tiles. castShadows: point/spot lights that may get a local shadow
         FORCEINLINE void SubmitLight(const Light& light) { SubmitLight(light, 0, false, 1.0f); }
         FORCEINLINE void SubmitLight(const Light& light, Uint id, bool castShadows, float shadowBias)
@@ -90,10 +77,10 @@ namespace Surge
             FrameBlackboard& bb = mMainRenderGraph.GetBlackboard();
             if(light.PositionType.w == (float)LightType::DIRECTIONAL)
             {
-                bb.HasDirectionalLight = true;
-                bb.DirectionalLightDir = glm::vec3(light.PositionType);
+                bb.Submissions.HasDirectionalLight = true;
+                bb.Submissions.DirectionalLightDir = glm::vec3(light.PositionType);
             }
-            bb.LightList.emplace_back(LightSubmitCmd { light, id, castShadows, shadowBias });
+            bb.Submissions.LightList.emplace_back(LightSubmitCmd { light, id, castShadows, shadowBias });
         }
         // Reserves 'count' records for one emitter (ParticleRuntime::Submit packs into them). view: an isolated Editor view (previews),
         // INVALID_RENDER_VIEW = the frame's scene. Records = null when nothing could be reserved
@@ -106,16 +93,15 @@ namespace Surge
         FORCEINLINE void SubmitEnvironment(Environnment&& env)
         {
             env.HasEnvironment = true;
-            mMainRenderGraph.GetBlackboard().Env = std::move(env);
+            mMainRenderGraph.GetBlackboard().Submissions.Env = std::move(env);
         }
         // (Rid) The Environment's baked probes, every frame with SubmitEnvironment (null = none). The caller keeps the asset alive (a Ref
         // in the EnvironmentComponent) until the frame ends
-        FORCEINLINE void SubmitBakedLighting(const LightingData* data) { mMainRenderGraph.GetBlackboard().BakedLighting = data; }
+        FORCEINLINE void SubmitBakedLighting(const LightingData* data) { mMainRenderGraph.GetBlackboard().Submissions.BakedLighting = data; }
 
         void OnWindowResize(Uint width, Uint height);
         void OnSurfaceDestroyed() { mRHI->OnSurfaceDestroyed(); }
         void OnSurfaceCreated(Window* window) { mRHI->OnSurfaceCreated(window); }
-        void ForceResize(Uint width, Uint height);
 
         // Scene render settings (RendererSettingsComponent), submitted every frame, written to the main blackboard only when they changed
         // Views copy them from there. The profile is the platform's, the Editor previews the other one by switching it
@@ -125,8 +111,8 @@ namespace Surge
 
         // Scene resolution relative to the output (0.5 - 1.0), UI and post-processing stay at full resolution
         void SetRenderScale(float scale);
-        float GetRenderScale() const { return mMainRenderGraph.GetBlackboard().RenderScale; }
-        void ShowUI(bool show) { mMainRenderGraph.GetBlackboard().ShowUI = show; }
+        float GetRenderScale() const { return mMainRenderGraph.GetBlackboard().Settings.RenderScale; }
+        void ShowUI(bool show) { mMainRenderGraph.GetBlackboard().Submissions.ShowUI = show; }
 
         const UI::Manager& GetUIManager() const { return mUIManager; }
         UI::Manager& GetUIManager() { return mUIManager; }
@@ -134,19 +120,7 @@ namespace Surge
         const FrameBlackboard& GetRenderGraphBlackBoard() const { return mMainRenderGraph.GetBlackboard(); }
         FrameBlackboard& GetRenderGraphBlackBoard() { return mMainRenderGraph.GetBlackboard(); }
 
-        ImageHandle GetWhiteTexture() const { return mMainRenderGraph.GetBlackboard().WhiteImage; }
-        ImageHandle GetFinalImage() const { return mMainRenderGraph.GetBlackboard().FinalImage; }
-        // Output resolution framebuffer (the main pass may be smaller with a render scale < 1)
-        FramebufferHandle GetFinalFramebuffer() const
-        {
-            const FrameBlackboard& bb = mMainRenderGraph.GetBlackboard();
-            return bb.PostProcessFramebuffer.IsNull() ? bb.MainPassFramebuffer : bb.PostProcessFramebuffer;
-        }
-        uint64_t GetFinalImageImGuiID() const
-        {
-            SG_ASSERT(!RHISettings::RENDER_TO_SWAPCHAIN, "Renderer is rendering to swapchain, cannot get Renderer's final image for ImGui rendering! Set ClientOptions::RenderFinalImageToSwapchain to false");
-            return mRHI->GetImGuiImage(mMainRenderGraph.GetBlackboard().FinalImage);
-        }
+        ImageHandle GetWhiteTexture() const { return mMainRenderGraph.GetBlackboard().Resources.WhiteImage; }
 
         ShaderManager& GetShaderManager() { return mShaderManager; }
         const RendererFrameCounts& GetLastFrameCounts() const { return mLastFrameCounts; }
@@ -159,8 +133,8 @@ namespace Surge
         // Engine UI font (EngineFont::COOKED_PATH), loaded on first use. nullptr when the cooked file is missing (warned once)
         const Ref<Font>& GetEngineFont();
 
-        SamplerHandle GetDefaultSampler() const { return mMainRenderGraph.GetBlackboard().DefaultSampler; }
-        SamplerHandle GetTextSampler() const { return mMainRenderGraph.GetBlackboard().TextSampler; }
+        SamplerHandle GetDefaultSampler() const { return mMainRenderGraph.GetBlackboard().Resources.DefaultSampler; }
+        SamplerHandle GetTextSampler() const { return mMainRenderGraph.GetBlackboard().Resources.TextSampler; }
 
         const Scope<GraphicsRHI>& GetRHI() const { return mRHI; }
         Scope<GraphicsRHI>& GetRHI() { return mRHI; }
@@ -224,7 +198,7 @@ namespace Surge
         };
 
         void AddScenePasses(RenderGraph& graph, bool withUI);
-        RenderGraphContext MakeGraphContext(); // What every graph's passes get instead of reaching into Core
+        RenderGraphContext MakeGraphContext(bool outputIsSwapchain); // What every graph's passes get instead of reaching into Core
         RenderView* FindView(RenderViewID id) const;
         FrameBlackboard* FindIsolatedBlackboard(RenderViewID id) const; // nullptr unless it is a live isolated view
         void QueueViewResize(RenderViewID id, glm::uvec2 size);
@@ -236,9 +210,7 @@ namespace Surge
         void DestroySkinBuffers(FrameBlackboard& blackBoard);
         void UploadSkinMatrices(FrameBlackboard& blackBoard);
 
-        // TAA, per graph: jitter + history state before its FrameUBO upload, bookkeeping after it executed. allowed = false: off for this graph
-        void PrepareTemporal(FrameBlackboard& blackBoard, FrameUBO& frameData, bool allowed);
-        void FinishTemporal(FrameBlackboard& blackBoard);
+        void UploadFrameUBO(const FrameBlackboard& blackBoard); // Camera + fog, after the environment is set
 
     private:
         FrameContext mCurrentFrameCtx;
@@ -261,9 +233,6 @@ namespace Surge
         RendererFrameCounts mLastFrameCounts;
         double mEndFrameCPUSeconds = 0.0;
         bool mCPUTiming = false;
-        bool mWantsMotionVectors = false;
-        Uint mLastMeshIndex = UINT32_MAX; // MeshList index of the last submission, UINT32_MAX when it was dropped (SubmitMotion)
-        uint64_t mFrameNumber = 0;        // EndFrames so far, TAA histories check they ran the frame before
         Ref<Font> mEngineFont;
         bool mEngineFontLoaded = false;
 

@@ -206,7 +206,7 @@ namespace Surge::EditorUI
         {
             constexpr ImVec4 Shadow = Rgba8(146, 112, 202);
             constexpr ImVec4 MainScene = Rgba8(91, 143, 249);
-            constexpr ImVec4 Temporal = Rgba8(214, 92, 168);
+            constexpr ImVec4 AntiAliasing = Rgba8(214, 92, 168);
             constexpr ImVec4 AmbientOcclusion = Rgba8(90, 216, 166);
             constexpr ImVec4 Bloom = Rgba8(246, 189, 22);
             constexpr ImVec4 PostProcess = Rgba8(232, 104, 74);

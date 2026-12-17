@@ -50,6 +50,12 @@ namespace Surge
         constexpr Uint PACKED_SLOT = 2;
         constexpr Uint EMISSION_SLOT = 3;
 
+        constexpr std::array<const char*, 3> sSurfaceNames = { "Solid", "Cutout", "Translucent" };
+        constexpr std::array<const char*, 3> sSurfaceHints = {
+            "Opacity is ignored. The fastest to draw",
+            "Holes where the opacity is below Alpha Cutoff: leaves, hair, fences. Casts shadows with the holes",
+            "Blended over what is behind it by Opacity: glass, water, ghosts. Casts no shadow, drawn back to front"
+        };
         constexpr std::array<const char*, 4> sShapeNames = { "Sphere", "Cube", "Plane", "Torus" };
 
         const char* GetFormatName(ImageFormat format)
@@ -220,6 +226,8 @@ namespace Surge
             if(it != textures.end() && it->second.Data1)
                 snapshot.Textures[i] = it->second.Data1->GetID().Get();
         }
+        snapshot.Surface = mMaterial->GetSurface();
+        snapshot.DoubleSided = mMaterial->IsDoubleSided();
         return snapshot;
     }
 
@@ -235,6 +243,8 @@ namespace Surge
             const AssetID id = AssetID(snapshot.Textures[i]);
             mMaterial->SetTexture(sSlots[i].Name, id.IsValid() ? am->Load<Texture2D>(id) : Ref<Texture2D>());
         }
+        mMaterial->SetSurface(snapshot.Surface);
+        mMaterial->SetDoubleSided(snapshot.DoubleSided);
         mMaterial->MarkDirty();
     }
 
@@ -371,6 +381,8 @@ namespace Surge
         copy->GetCPUData().Write((void*)source.As<Byte>(), source.GetSize());
         for(const TextureSlotInfo& slot : sSlots)
             copy->SetTexture(slot.Name, mMaterial->GetTexture(slot.Name));
+        copy->SetSurface(mMaterial->GetSurface());
+        copy->SetDoubleSided(mMaterial->IsDoubleSided());
         copy->MarkDirty();
 
         AssetDatabase::Get().Save(copy->GetID());
@@ -611,6 +623,28 @@ namespace Surge
 
         if(BeginSection("Surface"))
         {
+            const int surface = static_cast<int>(mMaterial->GetSurface());
+            EditorUI::TLabel("Type", sSurfaceHints[surface]);
+            int picked = surface;
+            if(ImGui::Combo("##Type", &picked, sSurfaceNames.data(), static_cast<int>(sSurfaceNames.size())) && picked != surface)
+            {
+                mMaterial->SetSurface(static_cast<SurfaceType>(picked));
+                MarkChanged();
+            }
+
+            EditorUI::TLabel("Double Sided", "Draws the back of its triangles too: leaves, curtains, paper");
+            bool doubleSided = mMaterial->IsDoubleSided();
+            if(ImGui::Checkbox("##DoubleSided", &doubleSided))
+            {
+                mMaterial->SetDoubleSided(doubleSided);
+                MarkChanged();
+            }
+
+            if(mMaterial->GetSurface() != SurfaceType::SOLID)
+                sliderRow("Opacity", "Opacity", "Multiplied by the Albedo Map's alpha");
+            if(mMaterial->GetSurface() == SurfaceType::CUTOUT)
+                sliderRow("Alpha Cutoff", "AlphaCutoff", "Where the opacity is below this, there is a hole");
+
             colorRow("Albedo", "Albedo", "Base color, multiplied by the Albedo Map");
             DrawTextureSlot("Albedo Map", ALBEDO_SLOT);
             DrawTextureSlot("Normal Map", NORMAL_SLOT);

@@ -1,0 +1,10 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// Fragment stage of ShadowCutout.glsl and ShadowCutoutSkinned.glsl: no color, the material's holes let the light through
+#include "Include/Material.glsli"
+
+layout(location = 0) in vec2 vTexCoord;
+
+void main()
+{
+    DiscardHoles(SampleBaseColor(vTexCoord).a, vTexCoord);
+}

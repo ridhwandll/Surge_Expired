@@ -32,7 +32,6 @@ namespace Surge
 
     void Player::OnInitialize()
     {
-        // Android Release: Warn and up only (logcat). Windows keeps Info: its only output is the log file (no console), a few lines per scene load
 #if defined(SURGE_RELEASE) && defined(SURGE_PLATFORM_ANDROID)
         SetMinLogSeverity(Severity::Warn);
 #endif

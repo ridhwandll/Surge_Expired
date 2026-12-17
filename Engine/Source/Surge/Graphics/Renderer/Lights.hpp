@@ -79,7 +79,7 @@ namespace Surge
         return glm::vec4(apex + direction * (range * cosAngle), range * glm::sqrt(1.0f - cosAngle * cosAngle)); // Wide cone: the cap's circle
     }
 
-    // Unit vector toward the sun of the Preetham sky (degrees), shared by the sky, the environment map and FollowSun lights
+    // Unit vector toward the sun or the moon (degrees), shared by the sky, the environment map and FollowSun lights
     inline glm::vec3 GetSunDirection(float elevationDegrees, float azimuthDegrees)
     {
         const float elevation = glm::radians(elevationDegrees);

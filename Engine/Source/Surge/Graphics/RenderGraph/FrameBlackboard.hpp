@@ -3,6 +3,7 @@
 #include "Surge/Graphics/RHI/RHIHandle.hpp"
 #include "Surge/Graphics/RHI/RHISettings.hpp"
 #include "Surge/Graphics/RenderGraph/RenderSettings.hpp"
+#include "Surge/Graphics/RenderGraph/GraphResources.hpp"
 #include "Surge/Graphics/Renderer/Lights.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
@@ -17,13 +18,16 @@ namespace Surge
 {
     class LightingData;
 
-    struct FrameUBO
+    struct FrameUBO // Mirrored by Include/FrameUBO.glsli
     {
         glm::mat4 View;
-        glm::mat4 ViewProjection;        // 64 bytes, jittered while TAA runs (FrameBlackboard::JitteredViewProjection)
-        glm::mat4 InverseViewProjection; // 64 bytes, of the jittered one: depth reconstructs where the jittered pass drew it
+        glm::mat4 ViewProjection;        // 64 bytes
+        glm::mat4 InverseViewProjection; // 64 bytes
         glm::vec3 CameraPos;             // 12 bytes
-        float TextureLodBias = 0.0f;     // 4 bytes, material mip bias (Full PBR, AntiAliasingSettings::TextureLodBias while TAA runs). Other shaders: padding
+        float FogHeightFalloff;          // 4 bytes
+        glm::vec4 FogColor;              // Sky::FogParams
+        glm::vec4 FogGlow;
+        glm::vec4 FogSun;
     };
     static_assert(sizeof(FrameUBO) % 16 == 0, "Size of 'FrameUBO' struct must be 16 bytes aligned!");
 
@@ -77,10 +81,43 @@ namespace Surge
         // Sky
         float Elevation = 30.0f; // In degrees
         float Azimuth = 0.0f;   // In degrees
-        float Turbidity = 2.0f;
+        float Haze = 1.0f; // Aerosols (Mie) multiplier: 1 = a clear day, higher = hazier, a wider glow and a more orange low sun
         float Exposure = 0.02f;
         float SunIntensity = 5.0f;
         bool EnableSunDisk = true;
+        float SunSize = 0.9f;        // Radius of the disk in degrees
+        float SunGlow = 1.0f;
+        bool SunLightFromSky = true; // FollowSun lights take the color of the air they crossed, and shine from the moon at night
+
+        // Night: stars and moon come out as the sun sets
+        float StarIntensity = 1.0f;
+        float MoonIntensity = 1.0f;
+        float MoonSize = 1.6f;       // Radius in degrees
+        bool MoonOppositeSun = true; // Full moon rising at sunset, MoonElevation/MoonAzimuth unused
+        float MoonElevation = 35.0f;
+        float MoonAzimuth = 180.0f;
+
+        // Clouds
+        bool Clouds = false;
+        float CloudCoverage = 0.5f;  // 0 = clear, 1 = overcast
+        float CloudDensity = 1.0f;
+        float CloudSize = 1.0f;
+        float CloudSpeed = 1.0f;
+        float CloudDirection = 45.0f; // Where the wind blows to, degrees like Azimuth
+
+        float Time = 0.0f; // Seconds: the clouds drift, the stars twinkle
+
+        // Fog: 3D geometry, the sky and particles. World space sprites and text stay clear
+        bool Fog = false;
+        float FogDensity = 0.02f;        // Per meter at FogHeight: half of what is 35 meters away is gone
+        float FogHeight = 0.0f;          // World height FogDensity is measured at
+        float FogHeightFalloff = 0.15f;  // Per meter: how fast it thins out above FogHeight (and thickens below). 0 = the same everywhere, the sky is gone too
+        float FogStart = 0.0f;           // Meters around the camera without fog
+        float FogMaxOpacity = 1.0f;
+        bool FogColorFromSky = true;     // The color of the horizon, through the day and the night
+        glm::vec3 FogColor { 0.5f, 0.55f, 0.6f };
+        float FogSunGlow = 1.0f;         // Brighter toward the sun
+        bool HasFog() const { return HasEnvironment && Fog && FogDensity > 0.0f && FogMaxOpacity > 0.0f; }
 
         // GI
         bool AmbientFromSky = true; // Diffuse ambient from the environment map's sky instead of the three colors (needs reflections enabled)
@@ -90,12 +127,22 @@ namespace Surge
         glm::vec3 GroundAmbient { 0.12f, 0.11f, 0.10f };
 
         glm::vec3 GetSunDirection() const { return Surge::GetSunDirection(Elevation, Azimuth); } // Toward the sun
+        glm::vec3 GetMoonDirection() const { return MoonOppositeSun ? -GetSunDirection() : Surge::GetSunDirection(MoonElevation, MoonAzimuth); }
     };
 
     // CPU-side submit commands
     // Pushed by Renderer::Submit*(), consumed by nodes in Execute()
 
     static constexpr Uint INVALID_SKIN_OFFSET = UINT32_MAX;
+
+    // MeshSubmitCmd::Flags, set by the scene from MeshComponent
+    enum class MeshSubmitFlags : uint8_t
+    {
+        NONE = 0,
+        OCCLUDER = BIT(0),           // Rasterized into the occlusion buffer (its mesh has a cooked occluder proxy)
+        CONTRIBUTES_TO_BAKE = BIT(1) // Drawn by the LightBaker's probe captures
+    };
+    MAKE_BIT_ENUM(MeshSubmitFlags, uint8_t);
 
     struct MeshSubmitCmd  // Pushed by Renderer::SubmitMesh() / SubmitSkinnedMesh()
     {
@@ -104,21 +151,7 @@ namespace Surge
         bool DropShadow;
         Uint SkinOffset = INVALID_SKIN_OFFSET; // Skinned meshes: first palette entry in FrameBlackboard::SkinMatrices
         AABB SkinBounds = {};                  // Skinned meshes: model space bounds of this pose, culls the whole mesh
-        uint8_t Flags = 0;                     // MeshSubmitFlags
-    };
-
-    // MeshSubmitCmd::Flags, set by the scene from MeshComponent
-    namespace MeshSubmitFlags
-    {
-        inline constexpr uint8_t OCCLUDER = BIT(0);           // Rasterized into the occlusion buffer (its mesh has a cooked occluder proxy)
-        inline constexpr uint8_t CONTRIBUTES_TO_BAKE = BIT(1); // Drawn by the LightBaker's probe captures
-    }
-
-    // Previous world transform of a mesh that moved (or is skinned) this frame, only submitted while TAA runs (Renderer::WantsMotionVectors)
-    struct MotionSubmitCmd
-    {
-        glm::mat4 PreviousTransform;
-        Uint MeshIndex; // Into FrameBlackboard::MeshList
+        MeshSubmitFlags Flags = MeshSubmitFlags::NONE;
     };
 
     struct AnimationStats
@@ -197,115 +230,30 @@ namespace Surge
     };
     static constexpr uint16_t UI_NO_CLIP = 0;
 
-    struct FrameBlackboard
+    // The camera a graph renders with this frame (Renderer::BeginFrame, or the view's own)
+    struct FrameCamera
     {
-        // Written by Renderer::BeginFrame()
-        float ScreenWidth, ScreenHeight;
-        float RenderScale = RenderScaleSettings::Default(PLATFORM_RENDER_PROFILE);
-        glm::vec3 CameraPosition;
-        glm::mat4 ViewMatrix;
-        glm::mat4 ProjectionMatrix;
-        glm::mat4 ViewProjection;        // Never jittered: culling, picking, reprojection
-        glm::mat4 InverseViewProjection;
-        glm::vec2 CameraNearFarPlane;
-        glm::vec3 CameraRight;
-        glm::vec3 CameraUp;
-        Frustum CameraFrustum; // Of ViewProjection, culls the particle systems before they submit
+        float ScreenWidth = 0.0f, ScreenHeight = 0.0f; // Output size
+        glm::vec3 Position = {};
+        glm::mat4 View = glm::mat4(1.0f);
+        glm::mat4 Projection = glm::mat4(1.0f);
+        glm::mat4 ViewProjection = glm::mat4(1.0f);
+        glm::mat4 InverseViewProjection = glm::mat4(1.0f);
+        glm::vec2 NearFar = { 0.1f, 1000.0f };
+        glm::vec3 Right = { 1.0f, 0.0f, 0.0f };
+        glm::vec3 Up = { 0.0f, 1.0f, 0.0f };
+        Frustum Frustum_; // Of ViewProjection, culls the particle systems before they submit
+    };
 
-        // Temporal anti-aliasing (Renderer::BeginFrame / ExecuteViews), every graph keeps its own history
-        AntiAliasingSettings AntiAliasing = AntiAliasingSettings::Default(PLATFORM_RENDER_PROFILE);
-        bool TemporalAA = false;                    // ResolveTemporalAA this frame: the FrameUBO is jittered, VelocityPass + TAAPass run
-        glm::vec2 TemporalJitter = { 0.0f, 0.0f };  // NDC offset of this frame's projection (Halton 2, 3)
-        glm::mat4 JitteredViewProjection;           // What the FrameUBO holds
-        glm::mat4 PreviousViewProjection;           // Last frame's unjittered one, TAAPass reprojects static pixels with it
-        bool HasTemporalHistory = false;            // false: the history is reset this frame (first frame, camera cut, resize, settings)
-        Uint TemporalFrameIndex = 0;
-        ImageHandle VelocityImage;                  // RG16F, scene size, UV motion of moving objects (TAAPass, created the first frame TAA runs)
-        glm::mat4 LastViewProjection = glm::mat4(1.0f); // Unjittered, of the last frame this graph ran TAA (Renderer::FinishTemporal)
-        uint64_t TemporalLastFrame = UINT64_MAX;    // Renderer frame number of that frame: a skipped frame (hidden Editor view) drops the history
-        bool TemporalResetRequested = false;        // Renderer::ResetTemporalHistory (camera cut)
-
-        bool HasDirectionalLight = false;
-        glm::vec3 DirectionalLightDir; //Set by Renderer.cpp
-
-        Uint FrameIndex;
-        BufferHandle FrameUBOs[RHISettings::FRAMES_IN_FLIGHT];
-        BufferHandle ShadowUBOs[RHISettings::FRAMES_IN_FLIGHT];
-        ImageHandle WhiteImage;
-        ImageHandle ParticleDefaultImage; // Soft round particle, used by emitters without a texture
-
-        ImageHandle MainPassColorImage;
-        ImageHandle MainPassDepthImage;
-        ImageHandle AOImage;       // R8, AO resolution, 1.0 = unoccluded
-        ImageHandle AOLinearDepth; // R32F, AO resolution, positive view space depth
-        ImageHandle BloomImage;    // Half res, final (top) mip of the bloom upsample chain
-        ImageHandle UIOverlayImage;
-        ImageHandle FinalImage;
-        ImageHandle ShadowAtlas;     // D16, cascades side by side (ShadowPass)
-        Uint ShadowAtlasVersion = 0; // Bumped when the atlas is recreated (resolution/cascade count change), samplers rewrite their descriptors
-
-        // Spot + point light shadows (LocalShadowPass, desktop only: null on Android)
-        LocalShadowSettings LocalShadows = LocalShadowSettings::Default(PLATFORM_RENDER_PROFILE);
-        ImageHandle LocalShadowAtlas;
-        Uint LocalShadowAtlasVersion = 0;
-        BufferHandle LocalShadowUBOs[RHISettings::FRAMES_IN_FLIGHT];
-
-        OcclusionSettings Occlusion = OcclusionSettings::Default(PLATFORM_RENDER_PROFILE);
-
-        // Baked indirect light: the scene's LIGHTING_DATA (Renderer::SubmitLightingData), null without one
-        ProbeSettings Probes = ProbeSettings::Default(PLATFORM_RENDER_PROFILE);
-        const LightingData* BakedLighting = nullptr;
-
-        // Skinning palettes of the frame (SkinMatrices), uploaded by the Renderer once per graph before the passes prepare
-        BufferHandle SkinBuffers[RHISettings::FRAMES_IN_FLIGHT];
-        Uint SkinBufferCapacity[RHISettings::FRAMES_IN_FLIGHT] = {}; // In SkinMatrix entries
-        Uint SkinBufferVersion[RHISettings::FRAMES_IN_FLIGHT] = {};  // Bumped when a frame's buffer is recreated, passes rewrite their descriptors
-
-        // Last frame's palettes, same offsets as SkinMatrices (VelocityPass only: uploaded while TAA runs, desktop only)
-        BufferHandle PrevSkinBuffers[RHISettings::FRAMES_IN_FLIGHT];
-        Uint PrevSkinBufferCapacity[RHISettings::FRAMES_IN_FLIGHT] = {};
-        Uint PrevSkinBufferVersion[RHISettings::FRAMES_IN_FLIGHT] = {};
-
-        FramebufferHandle PostProcessFramebuffer;
-        FramebufferHandle UIOverlayFramebuffer;
-        FramebufferHandle MainPassFramebuffer;
-
-        SamplerHandle DefaultSampler;
-        SamplerHandle TextSampler;
-        SamplerHandle PointClampSampler;
-        SamplerHandle LinearClampSampler;
-
-        PipelineHandle MaterialPipeline; // TODO: Remove this (It is currently GeometryPassPipeline(set by GeometryPass::Setup))
-
-        //Shadow Settings
-        ShadowSettings ShadowSettings_ = ShadowSettings::Default(PLATFORM_RENDER_PROFILE);
-
-        // GI & skybox
+    // What the frame draws: pushed by Renderer::Submit*(), consumed by the passes, cleared after every frame (capacity is kept).
+    // Editor views copy the main graph's (up to the editor overlay mark)
+    struct FrameSubmissions
+    {
         Environnment Env;
+        const LightingData* BakedLighting = nullptr; // The scene's LIGHTING_DATA (Renderer::SubmitBakedLighting), null without one
+        bool HasDirectionalLight = false;
+        glm::vec3 DirectionalLightDir = { 0.0f, -1.0f, 0.0f };
 
-        // Environment lighting, set by the Renderer before the graph executes (EnvironmentMap: the main one, or an isolated view's own)
-        ReflectionSettings Reflections = ReflectionSettings::Default(PLATFORM_RENDER_PROFILE);
-        ImageHandle EnvironmentMap;           // GGX prefiltered cube, mip = roughness * EnvironmentMaxLod
-        ImageHandle IrradianceMap;            // Diffuse cube
-        SamplerHandle EnvironmentSampler;
-        float EnvironmentMaxLod = 0.0f;
-        Uint EnvironmentVersion = 0;          // Bumped when the maps swap or are recreated, samplers rewrite their descriptors
-        bool HasEnvironmentMap = false;       // Baked from this frame's environment: false = reflections off, the ambient colors light the scene
-        ImageHandle DFGLut;                   // Full PBR's split sum LUT (DFGLut.hpp), shared by every graph. Null where !FULL_PBR_AVAILABLE
-
-        LightingSettings Lighting = LightingSettings::Default(PLATFORM_RENDER_PROFILE);
-        ParticleSettings Particles = ParticleSettings::Default(PLATFORM_RENDER_PROFILE);
-        ParticleStats ParticleStatistics; // Written by the scene each frame
-        AnimationSettings Animation = AnimationSettings::Default(PLATFORM_RENDER_PROFILE);
-        AnimationStats AnimationStatistics;
-
-        // Screen Space options
-        PostProcessSettings PostProcessSettings_;
-        AmbientOcclusionSettings AOSettings = AmbientOcclusionSettings::Default(PLATFORM_RENDER_PROFILE);
-        BloomSettings Bloom = BloomSettings::Default(PLATFORM_RENDER_PROFILE);
-        bool HasSceneGeometry = false; // 3D draws survived culling this frame (GeometryPass::Prepare), reset by RenderGraph::Execute
-
-        // CMD lists
         Vector<MeshSubmitCmd> MeshList;
         Vector<LightSubmitCmd> LightList;
         Vector<QuadSubmitCmd> QuadList;
@@ -313,32 +261,15 @@ namespace Surge
         Vector<TextSubmitCmd> TextList;
         Vector<ParticleRecord> ParticleList;            // Renderer::SubmitParticles
         Vector<ParticleEmitterCmd> ParticleEmitterList; // One per submitted emitter, records are contiguous per emitter
-        Vector<SkinMatrix> SkinMatrices;                 // Palettes of the skinned meshes in MeshList (MeshSubmitCmd::SkinOffset)
-        Vector<SkinMatrix> PrevSkinMatrices;             // Parallel to SkinMatrices while TAA runs, empty otherwise
-        Vector<MotionSubmitCmd> MotionList;              // While TAA runs: meshes that moved, skinned ones always
+        Vector<SkinMatrix> SkinMatrices;                // Palettes of the skinned meshes in MeshList (MeshSubmitCmd::SkinOffset)
 
         // UI
         bool ShowUI = true;
-        glm::vec2 UIResolution = { 0.0f, 0.0f }; // Size the UI was laid out at, 0 = ScreenWidth/Height (Editor views share one layout)
+        glm::vec2 UIResolution = { 0.0f, 0.0f }; // Size the UI was laid out at, 0 = the camera's screen size (Editor views share one layout)
         Vector<UISpriteCmd> UISpriteList;
         Vector<TextSubmitCmd> UITextList;
         Vector<UIDrawItem> UIDrawOrder;
         Vector<glm::vec4> UIClipRects; // (minX, minY, maxX, maxY) pixels
-
-        // Screen space effects only run when the main pass has something for them, a UI only scene skips them (PostProcess composites what ran)
-        bool RunsAO() const { return AOSettings.Enable && HasSceneGeometry; }
-        bool RunsBloom() const { return Bloom.Enable && Bloom.Intensity > 0.0f && HasMainPassContent(); }
-        bool HasMainPassContent() const // 3D, sky, sprites/text/lines or particles
-        {
-            return HasSceneGeometry || (Env.HasEnvironment && Env.ShowSky) || !QuadList.empty() || !TextList.empty() || !LineList.empty() || !ParticleEmitterList.empty();
-        }
-
-        // Size of the scene targets (main pass, AO, bloom) for a given output size
-        glm::uvec2 GetSceneSize(Uint outputWidth, Uint outputHeight) const
-        {
-            const float scale = glm::clamp(RenderScale, RenderScaleSettings::MIN_SCALE, RenderScaleSettings::MAX_SCALE);
-            return glm::max(glm::uvec2(glm::vec2(static_cast<float>(outputWidth), static_cast<float>(outputHeight)) * scale + 0.5f), glm::uvec2(1));
-        }
 
         void ClearLists()
         {
@@ -350,13 +281,49 @@ namespace Surge
             ParticleList.clear();
             ParticleEmitterList.clear();
             SkinMatrices.clear();
-            PrevSkinMatrices.clear();
-            MotionList.clear();
 
             UISpriteList.clear();
             UITextList.clear();
             UIDrawOrder.clear();
             UIClipRects.clear();
         }
+    };
+
+    struct FrameStats // Written by the scene each frame, shown by the passes and Diagnostics
+    {
+        ParticleStats Particles;
+        AnimationStats Animation;
+    };
+
+    // Everything a graph's passes share, one owner per part: the Renderer writes Camera, Settings (assigned whole, never field by field) and Submissions; the graph and the passes own Resources
+    struct FrameBlackboard
+    {
+        FrameCamera Camera;
+        RenderSettings Settings = RenderSettings::GetDefault(PLATFORM_RENDER_PROFILE);
+        FrameSubmissions Submissions;
+        GraphResources Resources;
+        FrameStats Stats;
+
+        // Set while the passes prepare, reset by RenderGraph::Execute (a disabled pass leaves them false)
+        bool HasSceneGeometry = false;    // 3D draws survived culling this frame (GeometryPass)
+        bool HasAntiAliasedColor = false; // This frame's scene color is ANTI_ALIASED_COLOR (SMAAPass), MAIN_COLOR otherwise
+
+        // Screen space effects only run when the main pass has something for them, a UI only scene skips them (PostProcess composites what ran)
+        bool RunsAO() const { return Settings.AO.Enable && HasSceneGeometry; }
+        bool RunsBloom() const { return Settings.Bloom.Enable && Settings.Bloom.Intensity > 0.0f && HasMainPassContent(); }
+        bool HasMainPassContent() const // 3D, sky, sprites/text/lines or particles
+        {
+            return HasSceneGeometry || (Submissions.Env.HasEnvironment && Submissions.Env.ShowSky) || !Submissions.QuadList.empty() ||
+                   !Submissions.TextList.empty() || !Submissions.LineList.empty() || !Submissions.ParticleEmitterList.empty();
+        }
+
+        // Size of the scene targets (main pass, AO, bloom) for a given output size
+        glm::uvec2 GetSceneSize(Uint outputWidth, Uint outputHeight) const
+        {
+            const float scale = glm::clamp(Settings.RenderScale, RenderScaleSettings::MIN_SCALE, RenderScaleSettings::MAX_SCALE);
+            return glm::max(glm::uvec2(glm::vec2(static_cast<float>(outputWidth), static_cast<float>(outputHeight)) * scale + 0.5f), glm::uvec2(1));
+        }
+
+        void ClearLists() { Submissions.ClearLists(); }
     };
 }

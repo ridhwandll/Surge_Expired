@@ -165,7 +165,7 @@ namespace Surge
         {
             valid = valid && IsEnumInRange(buffer.ShaderUsage, ShaderBuffer::Usage::UNIFORM) && IsEnumInRange(buffer.ShaderStages, ALL_SHADER_STAGES);
             for(const ShaderBufferMember& member : buffer.Members)
-                valid = valid && IsEnumInRange(member.DataType, ShaderDataType::STRUCT);
+                valid = valid && IsEnumInRange(member.DataType, ShaderDataType::UINT4);
         }
         for(const ShaderPushConstant& pushConstant : mPushConstants)
             valid = valid && IsEnumInRange(pushConstant.ShaderStages, ALL_SHADER_STAGES);
@@ -173,7 +173,7 @@ namespace Surge
         {
             valid = valid && IsEnumInRange(stage, ALL_SHADER_STAGES);
             for(const auto& [location, input] : inputs)
-                valid = valid && IsEnumInRange(input.DataType, ShaderDataType::STRUCT);
+                valid = valid && IsEnumInRange(input.DataType, ShaderDataType::UINT4);
         }
 
         if(!valid)

@@ -100,7 +100,7 @@ namespace Surge::MeshBinary
         writer.Write(hasSkeleton);
         if(hasSkeleton)
             writer.Write(spec.Skeleton_, spec.Skin, spec.Clips);
-        writer.Write(spec.OccluderPositions, spec.OccluderIndices);
+        writer.Write(spec.OccluderPositions, spec.OccluderIndices, spec.OccluderMaterials);
     }
 
     bool Read(const AssetContext& context, Rapt0R::Reader& reader, MeshSpecification& outSpec)
@@ -134,11 +134,12 @@ namespace Surge::MeshBinary
         }
 
         // (Rid) The occlusion rasterizer trusts these: indices are checked once here, not per frame
-        if(reader.Read(outSpec.OccluderPositions, outSpec.OccluderIndices))
+        if(reader.Read(outSpec.OccluderPositions, outSpec.OccluderIndices, outSpec.OccluderMaterials))
         {
             const size_t positionCount = outSpec.OccluderPositions.size();
             const bool valid = outSpec.OccluderIndices.size() % 3 == 0 &&
-                               std::all_of(outSpec.OccluderIndices.begin(), outSpec.OccluderIndices.end(), [positionCount](uint32_t i) { return i < positionCount; });
+                               std::all_of(outSpec.OccluderIndices.begin(), outSpec.OccluderIndices.end(), [positionCount](uint32_t i) { return i < positionCount; }) &&
+                               std::all_of(outSpec.OccluderMaterials.begin(), outSpec.OccluderMaterials.end(), [materialCount](Uint slot) { return slot < materialCount; });
             if(!valid)
             {
                 Log<Severity::Error>("[MeshBinary] Corrupted occluder section!");
@@ -195,6 +196,7 @@ namespace Surge
             outSpec.OccluderIndices.reserve(outSpec.Indices.size() * 3);
             for(const Index& index : outSpec.Indices)
                 outSpec.OccluderIndices.insert(outSpec.OccluderIndices.end(), { index.V1, index.V2, index.V3 });
+            outSpec.OccluderMaterials.push_back(0);
         }
 
         outSpec.Materials.emplace_back(Material::Create(renderer, "DefaultMaterial"));

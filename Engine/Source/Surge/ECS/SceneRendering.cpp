@@ -10,20 +10,13 @@
 #include "Surge/Graphics/HighLevel/Texture2D.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
 #include "Surge/Graphics/Lighting/LightingData.hpp"
+#include "Surge/Graphics/Sky/SkyAtmosphere.hpp"
 #include <utility>
 
 namespace Surge
 {
     namespace
     {
-        // (Rid) Desktop TAA only: where a mesh was drawn last frame. Added the first frame the Renderer wants motion vectors, never saved
-        // or copied (not in SERIALIZABLE_COMPONENTS), so mobile scenes never get one
-        struct MotionHistoryComponent
-        {
-            glm::mat4 PreviousTransform;
-            Uint Frame; // Scene::mRenderFrame it was drawn at: a gap means PreviousTransform is older than last frame
-        };
-
         // First active one wins (the loaded scene's before a carried one)
         void SubmitRenderSettings(Scene& scene, Renderer& renderer)
         {
@@ -60,7 +53,7 @@ namespace Surge
         }
 
         // Only the first active environment is submitted (the loaded scene's before a carried one), FollowSun lights take its sun
-        const EnvironmentComponent* FindActiveEnvironment(Scene& scene)
+        EnvironmentComponent* FindActiveEnvironment(Scene& scene)
         {
             auto view = scene.GetRegistry().view<EnvironmentComponent>();
             const entt::entity entity = scene.FindSceneWide(view, [&view](entt::entity e) { return view.get<EnvironmentComponent>(e).Active; });
@@ -69,6 +62,8 @@ namespace Surge
 
         void SubmitLights(entt::registry& registry, Renderer& renderer, const EnvironmentComponent* activeEnv)
         {
+            // Where FollowSun lights shine from, and through how much air
+            const Sky::KeyLight keyLight = activeEnv ? Sky::GetKeyLight(activeEnv->ToEnvironment()) : Sky::KeyLight {};
             for(const auto& [entity, light, transform] : registry.view<LightComponent, TransformComponent>().each())
             {
                 if(!light.Active)
@@ -84,8 +79,15 @@ namespace Surge
                 if(light.Type == LightType::DIRECTIONAL)
                 {
                     // Travel direction (the shader lights along -xyz): away from the sun, without an environment the entity's rotation
-                    const glm::vec3 dirLightDir = light.FollowSun && activeEnv ? -activeEnv->GetSunDirection() : glm::vec3(world[2]);
-                    gpuLight.PositionType = glm::vec4(dirLightDir, 0.0f); // w = 0.0f for dir light
+                    const bool followSun = light.FollowSun && activeEnv;
+                    gpuLight.PositionType = glm::vec4(followSun ? -keyLight.Direction : glm::vec3(world[2]), 0.0f); // w = 0.0f for dir light
+                    if(followSun)
+                    {
+                        // Sun and moon both down: no light to shade, no shadow cascades to render
+                        if(glm::all(glm::lessThan(keyLight.Color, glm::vec3(0.0005f))))
+                            continue;
+                        gpuLight.Color *= keyLight.Color;
+                    }
                 }
                 else
                 {
@@ -105,28 +107,15 @@ namespace Surge
 
         void SubmitEnvironment(Renderer& renderer, const EnvironmentComponent& env)
         {
-            Environnment e {};
-            e.Elevation = env.Elevation;
-            e.Azimuth = env.Azimuth;
-            e.Turbidity = env.Turbidity;
-            e.Exposure = env.Exposure;
-            e.SunIntensity = env.SunIntensity;
-            e.EnableSunDisk = env.EnableSunDisk;
-            e.AmbientFromSky = env.AmbientFromSky;
-            e.SkyLightIntensity = env.SkyLightIntensity;
-            e.SkyAmbient = env.SkyAmbient;
-            e.HorizonAmbient = env.HorizonAmbient;
-            e.GroundAmbient = env.GroundAmbient;
-            renderer.SubmitEnvironment(std::move(e));
+            renderer.SubmitEnvironment(env.ToEnvironment());
 
             // (Rid) The probes ride along with the Environment: the component's Ref keeps them alive for the frame
             if(env.BakedLighting && env.BakedLighting->GetAssetType() == AssetType::LIGHTING_DATA)
                 renderer.SubmitBakedLighting(static_cast<const LightingData*>(env.BakedLighting.Raw()));
         }
 
-        void SubmitMeshes(entt::registry& registry, Renderer& renderer, Uint frame)
+        void SubmitMeshes(entt::registry& registry, Renderer& renderer)
         {
-            const bool motionVectors = renderer.WantsMotionVectors();
             auto meshGroup = registry.group<MeshComponent>(entt::get<TransformComponent>);
             for(const auto& [entity, meshComponent, transformComponent] : meshGroup.each())
             {
@@ -138,25 +127,10 @@ namespace Surge
                 // Skinned meshes draw the animator's pose, the rest pose without one (SubmitMesh)
                 const glm::mat4& transform = transformComponent.GetTransform();
                 AnimatorComponent* animator = mesh->IsSkinned() ? registry.try_get<AnimatorComponent>(entity) : nullptr;
-                const bool animated = animator && animator->Active && animator->Runtime.HasPose() && animator->Runtime.GetMesh() == mesh;
-                if(animated)
+                if(animator && animator->Active && animator->Runtime.HasPose() && animator->Runtime.GetMesh() == mesh)
                     animator->Runtime.Submit(renderer, transform, meshComponent.DropShadow);
                 else
                     renderer.SubmitMesh(transform, mesh, meshComponent.DropShadow);
-
-                if(motionVectors)
-                {
-                    // Only what moved gets a velocity draw (animated meshes always: their pose moves in place), the rest reprojects with the camera
-                    MotionHistoryComponent* history = registry.try_get<MotionHistoryComponent>(entity);
-                    if(!history)
-                        history = &registry.emplace<MotionHistoryComponent>(entity, transform, frame);
-                    else if(history->Frame + 1 != frame)
-                        history->PreviousTransform = transform; // Not drawn last frame (inactive, no mesh, TAA off): no velocity from back then
-                    if(animated || history->PreviousTransform != transform)
-                        renderer.SubmitMotion(history->PreviousTransform);
-                    history->PreviousTransform = transform;
-                    history->Frame = frame;
-                }
             }
         }
 
@@ -170,8 +144,8 @@ namespace Surge
         FrameBlackboard& blackBoard = renderer->GetRenderGraphBlackBoard();
 
         ParticleBudget budget;
-        budget.MaxParticles = blackBoard.Particles.MaxParticles;
-        budget.EmissionScale = glm::clamp(blackBoard.Particles.EmissionQuality, ParticleSettings::MIN_EMISSION_QUALITY, 1.0f);
+        budget.MaxParticles = blackBoard.Settings.Particles.MaxParticles;
+        budget.EmissionScale = glm::clamp(blackBoard.Settings.Particles.EmissionQuality, ParticleSettings::MIN_EMISSION_QUALITY, 1.0f);
 
         ParticleStats stats;
         auto view = mRegistry.view<ParticleSystemComponent, TransformComponent>();
@@ -194,7 +168,7 @@ namespace Surge
         }
 
         stats.AliveParticles = budget.Used;
-        blackBoard.ParticleStatistics = stats;
+        blackBoard.Stats.Particles = stats;
     }
 
     void Scene::UpdateAnimation(float deltaTime, const Frustum* frustum)
@@ -216,7 +190,7 @@ namespace Surge
         }
 
         // OverBudget is counted by the Renderer while the meshes submit, later this frame
-        mContext.Renderer_->GetRenderGraphBlackBoard().AnimationStatistics = stats;
+        mContext.Renderer_->GetRenderGraphBlackBoard().Stats.Animation = stats;
     }
 
     void Scene::UpdateRendering(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw)
@@ -225,23 +199,24 @@ namespace Surge
 
         Renderer& renderer = *mContext.Renderer_;
         renderer.BeginFrame(viewMatrix, projectionMatrix, cameraNearFar);
-        mRenderFrame++;
         SubmitRenderSettings(*this, renderer);
 
         // After BeginFrame: culled with this frame's camera (transforms are final atp)
-        const Frustum* frustum = cull ? &renderer.GetRenderGraphBlackBoard().CameraFrustum : nullptr;
+        const Frustum* frustum = cull ? &renderer.GetRenderGraphBlackBoard().Camera.Frustum_ : nullptr;
         UpdateParticles(scaledDeltaTime, frustum, true);
         UpdateAnimation(scaledDeltaTime, frustum);
 
         SubmitSprites(mRegistry, renderer);
         SubmitText(mRegistry, renderer);
 
-        const EnvironmentComponent* activeEnv = FindActiveEnvironment(*this);
+        EnvironmentComponent* activeEnv = FindActiveEnvironment(*this);
+        if(activeEnv)
+            activeEnv->Time += scaledDeltaTime;
         SubmitLights(mRegistry, renderer, activeEnv);
         if(activeEnv)
             SubmitEnvironment(renderer, *activeEnv);
 
-        SubmitMeshes(mRegistry, renderer, mRenderFrame);
+        SubmitMeshes(mRegistry, renderer);
 
         // Editor-only debug geometry (colliders)
         if(editorDraw && *editorDraw)

@@ -25,7 +25,7 @@ namespace Surge
             for(const auto& [name, tex] : textures)
                 texCount += IsSavedTexture(tex) ? 1 : 0;
 
-            writer.Write(mat->GetName());
+            writer.Write(mat->GetName(), mat->GetSurface(), mat->IsDoubleSided());
             writer.WriteSpan(std::span<const Byte>(cpuBuffer.As<Byte>(), cpuBuffer.GetSize()));
             writer.Write(texCount);
             for(const auto& [name, tex] : textures)
@@ -38,13 +38,22 @@ namespace Surge
         Ref<Material> Read(const AssetContext& context, Rapt0R::Reader& reader)
         {
             bool hasData = false;
+            bool doubleSided = false;
+            SurfaceType surface = SurfaceType::SOLID;
             String name;
             std::span<const Byte> props;
-            if(!reader.Read(hasData) || !hasData || !reader.Read(name) || !reader.ReadSpan(props))
+            if(!reader.Read(hasData) || !hasData || !reader.Read(name, surface, doubleSided) || !reader.ReadSpan(props))
                 return nullptr;
+            if(!IsEnumInRange(surface, SurfaceType::TRANSLUCENT))
+            {
+                reader.SetError(Rapt0R::ErrorCode::CORRUPT_DATA);
+                return nullptr;
+            }
 
             // Create with hardcoded pipeline/shader allocates CPU buffer via shader reflection
             Ref<Material> mat = Material::Create(*context.Renderer_, name);
+            mat->SetSurface(surface);
+            mat->SetDoubleSided(doubleSided);
             MemoryBlock& cpuBuffer = mat->GetCPUData();
             if(props.size() == cpuBuffer.GetSize())
             {

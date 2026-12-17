@@ -26,6 +26,8 @@
 
 namespace Surge
 {
+    struct Environnment;
+
     struct IDComponent
     {
         IDComponent() = default;
@@ -139,6 +141,7 @@ namespace Surge
         RuntimeCamera Camera;
         bool Primary = true;
         bool FixedAspectRatio = false;
+
         // Runtime only, not reflected, a copy starts empty. Both apply to the rendered view only (Scene::GetRenderCamera): the transform,
         // scripts, physics and the audio listener keep the camera's own pose
         CameraShake Shake; // Lua CameraC:Shake
@@ -260,10 +263,40 @@ namespace Surge
         bool Active = true;
         float Elevation = 30.0f; // In degrees
         float Azimuth = 0.0f;   // In degrees
-        float Turbidity = 2.0f;
+        float Haze = 1.0f;      // 1 = a clear day, higher = hazier: a wider glow around the sun, a more orange low sun
         float Exposure = 0.02f;
         float SunIntensity = 5.0f;
         bool EnableSunDisk = true;
+        float SunSize = 0.9f;        // Radius of the disk in degrees
+        float SunGlow = 1.0f;
+        bool SunLightFromSky = true; // FollowSun lights take the sky's sunlight color, and shine from the moon at night
+
+        // Come out as the sun sets (Elevation below 0)
+        float StarIntensity = 1.0f;
+        float MoonIntensity = 1.0f;
+        float MoonSize = 1.6f;       // Radius in degrees
+        bool MoonOppositeSun = true; // Off: placed by MoonElevation/MoonAzimuth, its phase follows
+        float MoonElevation = 35.0f;
+        float MoonAzimuth = 180.0f;
+
+        bool Clouds = false;
+        float CloudCoverage = 0.5f; // 0 = clear, 1 = overcast
+        float CloudDensity = 1.0f;
+        float CloudSize = 1.0f;
+        float CloudSpeed = 1.0f;
+        float CloudDirection = 45.0f; // Where the wind blows to, degrees like Azimuth
+
+        float Time = 0.0f; // Runtime, not saved: seconds the clouds have drifted (game time)
+
+        bool Fog = false;
+        float FogDensity = 0.02f;       // Per meter at FogHeight: half of what is 35 meters away is gone
+        float FogHeight = 0.0f;         // World height FogDensity is measured at
+        float FogHeightFalloff = 0.15f; // Per meter: how fast it thins out above FogHeight, 0 = the same everywhere
+        float FogStart = 0.0f;          // Meters around the camera without fog
+        float FogMaxOpacity = 1.0f;
+        bool FogColorFromSky = true;    // The color of the horizon, through the day and the night
+        glm::vec3 FogColor { 0.5f, 0.55f, 0.6f };
+        float FogSunGlow = 1.0f;        // Brighter toward the sun
 
         bool AmbientFromSky = true; // Diffuse ambient from the sky (environment map) instead of Sky/Horizon, Ground still lights below the horizon
         float SkyLightIntensity = 1.0f; // Scales the sky's diffuse light: the visible sky (Exposure) and the light it casts are tuned apart
@@ -274,6 +307,7 @@ namespace Surge
         Ref<Asset> BakedLighting = nullptr; // LIGHTING_DATA: the probes the Editor's LightBaker made for this scene (Full PBR, ProbeSettings)
 
         glm::vec3 GetSunDirection() const { return Surge::GetSunDirection(Elevation, Azimuth); } // Toward the sun
+        Environnment ToEnvironment() const; // What the Renderer takes (RenderGraph/FrameBlackboard.hpp)
 
         SURGE_REFLECTION_ENABLE;
     };

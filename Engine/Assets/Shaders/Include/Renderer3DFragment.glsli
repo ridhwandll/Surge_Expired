@@ -79,21 +79,16 @@ vec3 CalculateEnvironmentLighting(vec3 N, vec3 V)
     mediump vec3 prefiltered = textureLod(uEnvironmentMap, R, gPBRParams.Roughness * uLights.EnvironmentMaxLod).rgb;
 
     // A normal map can bend R below the surface, where it would reflect the inside of the mesh: fade it out (horizon occlusion)
-    mediump float horizon = min(1.0 + dot(R, normalize(vInput.Normal)), 1.0);
+    mediump float horizon = min(1.0 + dot(R, GetGeometricNormal()), 1.0);
     return diffuse + prefiltered * EnvironmentBRDF(gPBRParams.SpecColor, gPBRParams.Roughness, NdotV) * (uLights.EnvironmentIntensity * horizon * horizon);
 }
 
 void main()
 {
-    if (uMaterial.UseAlbedoMap == 1)
-    {
-        mediump vec4 tex = texture(AlbedoMap, vInput.TexCoord);
-        gPBRParams.Albedo = tex.rgb * uMaterial.Albedo;
-    }
-    else
-    {
-        gPBRParams.Albedo = uMaterial.Albedo;
-    }
+    mediump vec4 baseColor = SampleBaseColor(vInput.TexCoord);
+    if (SURFACE_TYPE == SURFACE_CUTOUT)
+        DiscardHoles(baseColor.a, vInput.TexCoord);
+    gPBRParams.Albedo = PremultiplyAlbedo(baseColor);
 
     gPBRParams.Normal = CalculateNormal();
     gPBRParams.Metallic = (uMaterial.UseMetallicMap == 1) 
@@ -114,6 +109,8 @@ void main()
     vec3 emission = uMaterial.Emission * uMaterial.EmissionIntensity;
     if (uMaterial.UseEmissionMap == 1)
         emission *= texture(EmissionMap, vInput.TexCoord).rgb;
+    if (SURFACE_TYPE == SURFACE_TRANSLUCENT)
+        emission *= baseColor.a;
     vec3 HDRColor = CalculateEnvironmentLighting(gPBRParams.Normal, gPBRParams.View) + emission;
 
     // Direct lighting. GeometryPass uploads directional lights first, so Lights[0] is the sun when there is one: it is shaded
@@ -162,5 +159,5 @@ void main()
         HDRColor += CalculateBRDF(gPBRParams.Normal, gPBRParams.View, L) * uLights.Lights[i].Color * (uLights.Lights[i].Intensity * attenuation);
     }
 
-    FinalColor = vec4(VisualizeCascades(HDRColor, gCascadeIndex), 1.0);
+    FinalColor = ComposeOutput(HDRColor, baseColor.a);
 }

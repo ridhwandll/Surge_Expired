@@ -7,8 +7,8 @@ namespace Surge::UI
 {
     struct DrawList;
 
-    // Full screen fades and cinematic letterbox bars (Lua Screen.*), owned by the UI Manager. Plain colored quads in the UI pass: no extra
-    // render pass, nothing drawn while idle. They run on real time (they keep moving while the game is paused) and reset with the session
+    // Full screen fades and cinematic letterbox bars (Lua Screen.*), owned by the UI Manager. Plain colored quads in the UI pass; 
+    // They run on real time (they keep moving while the game is paused) and reset with the session
     class ScreenEffects
     {
     public:
@@ -16,6 +16,7 @@ namespace Surge::UI
         void FadeTo(float alpha, float duration, const glm::vec3& color, CameraEasing easing);
         bool IsFading() const { return mFadeTime < mFadeDuration; }
         float GetFadeAlpha() const { return mFadeAlpha; }
+
         // false: the fade sits under the game UI (a chapter title over black), true (default): above it, the performance overlay excepted
         void SetFadeAboveUI(bool above) { mFadeAboveUI = above; }
         bool IsFadeAboveUI() const { return mFadeAboveUI; }

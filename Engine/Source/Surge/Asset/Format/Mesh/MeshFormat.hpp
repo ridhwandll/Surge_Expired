@@ -21,9 +21,10 @@ namespace Surge
     // Clips                    Uint count + per clip: Name, Duration, SampleRate, FrameCount, Tracks, Translations, Rotations, Scales
     // OccluderPositions        Uint count + raw glm::vec3 blob (v2), model space
     // OccluderIndices          Uint count + raw uint32 blob, 3 per triangle, every index < OccluderPositions count
+    // OccluderMaterials        Uint count + raw Uint material slots (v3), every slot < material count
     namespace MeshBinary
     {
-        inline constexpr uint16_t VERSION = 2; // 2: occlusion proxy
+        inline constexpr uint16_t VERSION = 3; // 2: occlusion proxy, 3: material surface types + the proxy's materials
 
         // overrides: one AssetID per material slot, INVALID = the slot keeps its glTF material
         void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides);

@@ -61,13 +61,15 @@ namespace Surge
             float Elevation;
             float Azimuth;
         };
-        constexpr std::array<SunPreset, 6> SUN_PRESETS = { {
+        constexpr std::array<SunPreset, 8> SUN_PRESETS = { {
             { "Sunrise", 4.0f, 90.0f },
             { "Morning", 25.0f, 115.0f },
             { "Noon", 70.0f, 180.0f },
             { "Afternoon", 40.0f, 235.0f },
             { "Golden Hour", 10.0f, 255.0f },
             { "Sunset", 2.0f, 270.0f },
+            { "Dusk", -4.0f, 278.0f },
+            { "Night", -32.0f, 320.0f }, // The moon stands opposite
         } };
 
         // Index into SUN_PRESETS + 1, 0 = Custom (the sun was placed by hand)
@@ -1581,10 +1583,61 @@ namespace Surge
                 EditorUI::TProperty<float>("Elevation", &component.Elevation);
 
                 EditorUI::TSeparator("Sky");
-                EditorUI::TProperty<bool>("Sun Disk", &component.EnableSunDisk);
-                EditorUI::TSlider<float>("Turbidity", &component.Turbidity, 1.5f, 10.0f, "%.2f");
+                EditorUI::TSlider<float>("Haze", &component.Haze, 0.2f, 9.0f, "%.2f");
+                EditorUI::THint("Aerosols in the air: 1 = a clear day, higher = a wider glow around the sun and a more orange low sun");
                 EditorUI::TSlider<float>("Exposure", &component.Exposure, 0.001f, 0.1f, "%.4f");
-                EditorUI::TSlider<float>("Sun Intensity", &component.SunIntensity, 0.01f, 1.0f, "%.2f");
+
+                EditorUI::TSeparator("Sun");
+                EditorUI::TProperty<bool>("Sun Disk", &component.EnableSunDisk);
+                ImGui::BeginDisabled(!component.EnableSunDisk);
+                EditorUI::TSlider<float>("Sun Intensity", &component.SunIntensity, 0.01f, 10.0f, "%.2f");
+                EditorUI::TSlider<float>("Sun Size", &component.SunSize, 0.0f, 5.0f, "%.2f deg");
+                EditorUI::TSlider<float>("Sun Glow", &component.SunGlow, 0.0f, 4.0f, "%.2f");
+                ImGui::EndDisabled();
+                EditorUI::TProperty<bool>("Lights From Sky", &component.SunLightFromSky);
+                EditorUI::THint("Follow Sun lights take the sunlight's color (orange when it is low) and shine from the moon at night");
+
+                EditorUI::TSeparator("Clouds");
+                EditorUI::TProperty<bool>("Clouds", &component.Clouds);
+                ImGui::BeginDisabled(!component.Clouds);
+                EditorUI::TSlider<float>("Coverage", &component.CloudCoverage, 0.0f, 1.0f, "%.2f");
+                EditorUI::TSlider<float>("Density", &component.CloudDensity, 0.0f, 3.0f, "%.2f");
+                EditorUI::TSlider<float>("Size", &component.CloudSize, 0.25f, 4.0f, "%.2f");
+                EditorUI::TSlider<float>("Wind Speed", &component.CloudSpeed, 0.0f, 10.0f, "%.2f");
+                EditorUI::TSlider<float>("Wind Direction", &component.CloudDirection, 0.0f, 360.0f, "%.0f deg");
+                ImGui::EndDisabled();
+
+                EditorUI::TSeparator("Fog");
+                EditorUI::TProperty<bool>("Fog", &component.Fog);
+                EditorUI::THint("Covers the distance: 3D geometry, the sky and particles");
+                ImGui::BeginDisabled(!component.Fog);
+                ImGui::PushID("Fog"); // Clouds have a Density too
+                EditorUI::TSlider<float>("Density", &component.FogDensity, 0.0f, 0.2f, "%.4f");
+                EditorUI::THint(std::format("Half of what is {:.0f} m away is gone (at Height)", std::log(2.0f) / std::max(component.FogDensity, 1e-4f)).c_str());
+                EditorUI::TProperty<float>("Height", &component.FogHeight);
+                EditorUI::TSlider<float>("Height Falloff", &component.FogHeightFalloff, 0.0f, 1.0f, "%.3f");
+                EditorUI::THint("How fast it thins out above Height: 0 = the same everywhere (the sky is gone too), 0.5 = a layer on the ground");
+                EditorUI::TSlider<float>("Start", &component.FogStart, 0.0f, 100.0f, "%.1f m");
+                EditorUI::TSlider<float>("Max Opacity", &component.FogMaxOpacity, 0.0f, 1.0f, "%.2f");
+                EditorUI::TProperty<bool>("Color From Sky", &component.FogColorFromSky);
+                EditorUI::THint("Takes the color of the horizon, so it fits every time of day");
+                ImGui::BeginDisabled(component.FogColorFromSky);
+                EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Color", &component.FogColor);
+                ImGui::EndDisabled();
+                EditorUI::TSlider<float>("Sun Glow", &component.FogSunGlow, 0.0f, 4.0f, "%.2f");
+                ImGui::PopID();
+                ImGui::EndDisabled();
+
+                EditorUI::TSeparator("Night");
+                EditorUI::TSlider<float>("Stars", &component.StarIntensity, 0.0f, 4.0f, "%.2f");
+                EditorUI::TSlider<float>("Moon", &component.MoonIntensity, 0.0f, 4.0f, "%.2f");
+                EditorUI::TSlider<float>("Moon Size", &component.MoonSize, 0.1f, 8.0f, "%.2f deg");
+                EditorUI::TProperty<bool>("Moon Opposite Sun", &component.MoonOppositeSun);
+                EditorUI::THint("A full moon that rises as the sun sets. Off: place it yourself, its phase follows from where the sun is");
+                ImGui::BeginDisabled(component.MoonOppositeSun);
+                EditorUI::TProperty<float>("Moon Azimuth", &component.MoonAzimuth);
+                EditorUI::TProperty<float>("Moon Elevation", &component.MoonElevation);
+                ImGui::EndDisabled();
 
                 EditorUI::TSeparator("Ambient");
                 EditorUI::TProperty<bool>("From Sky", &component.AmbientFromSky);

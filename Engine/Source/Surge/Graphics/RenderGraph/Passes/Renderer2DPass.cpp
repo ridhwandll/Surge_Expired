@@ -49,7 +49,7 @@ namespace Surge
             desc.Shader_ = mContext.Shaders->Get("Renderer2D.glsl");
             desc.Raster.Cull = CullMode::NONE;
             desc.DebugName = "Renderer2D";
-            desc.TargetFramebuffer = blackBoard.MainPassFramebuffer;
+            desc.TargetFramebuffer = blackBoard.Resources.MainFramebuffer;
             desc.TargetSwapchain = false;
             desc.Blend.Enable = true;
             desc.Depth.TestEnable = true;
@@ -64,7 +64,7 @@ namespace Surge
                 DescriptorWrite write = {};
                 write.Binding = 0;
                 write.Type = DescriptorType::UNIFORM_BUFFER;
-                write.Buffer = blackBoard.FrameUBOs[i];
+                write.Buffer = blackBoard.Resources.FrameUBOs[i];
                 write.BufferOffset = 0;
                 write.BufferRange = sizeof(FrameUBO);
                 mRHI->UpdateDescriptorSet(mFrameDescriptorSet, &write, 1, i);
@@ -83,8 +83,8 @@ namespace Surge
                         write.Binding = 0;
                         write.Type = DescriptorType::TEXTURE;
                         write.ArrayIndex = slot;
-                        write.Texture = blackBoard.WhiteImage;
-                        write.Sampler = blackBoard.DefaultSampler;
+                        write.Texture = blackBoard.Resources.WhiteImage;
+                        write.Sampler = blackBoard.Resources.DefaultSampler;
                         mRHI->UpdateDescriptorSet(mTexDescriptorSets[i], &write, 1, frame);
                     }
                 }
@@ -98,7 +98,7 @@ namespace Surge
             desc.Raster.Topo = Topology::LINE_LIST;
             desc.Raster.LineWidth = 2.0f;
             desc.DebugName = "Renderer2D_Line";
-            desc.TargetFramebuffer = blackBoard.MainPassFramebuffer;
+            desc.TargetFramebuffer = blackBoard.Resources.MainFramebuffer;
             desc.TargetSwapchain = false;
             desc.Blend.Enable = false;
             desc.Depth.TestEnable = true;
@@ -115,7 +115,7 @@ namespace Surge
             desc.Shader_ = mContext.Shaders->Get("Renderer2DText.glsl");
             desc.Raster.Cull = CullMode::NONE;
             desc.DebugName = "Renderer2D_Text";
-            desc.TargetFramebuffer = blackBoard.MainPassFramebuffer;
+            desc.TargetFramebuffer = blackBoard.Resources.MainFramebuffer;
             desc.TargetSwapchain = false;
             desc.Blend.Enable = true;
             desc.Depth.TestEnable = true;
@@ -123,7 +123,6 @@ namespace Surge
             desc.Depth.Op = CompareOp::LESS_OR_EQUAL;
             m2DTextPipeline = mRHI->CreatePipeline(desc);
         }
-        mImageWrites.push_back(blackBoard.MainPassColorImage);
     }
 
     void Renderer2DPass::EnsureVertexCapacity(BufferHandle& buffer, Uint& capacity, Uint requiredVertices, Uint stride, const char* debugName, Uint frameIndex)
@@ -154,13 +153,13 @@ namespace Surge
 
         // Size this frame's vertex buffers up front (quads and text share mQuadVB), the draws bind them once after all batches are written
         {
-            Uint quadVertices = static_cast<Uint>(blackboard.QuadList.size()) * 4;
-            for(const TextSubmitCmd& txt : blackboard.TextList)
+            Uint quadVertices = static_cast<Uint>(blackboard.Submissions.QuadList.size()) * 4;
+            for(const TextSubmitCmd& txt : blackboard.Submissions.TextList)
                 quadVertices += static_cast<Uint>(txt.Text.size()) * 4 * ((txt.EnableShadow && txt.ShadowColor.a > 0.001f) ? 2 : 1); // Upper bound, every char a glyph
             quadVertices = std::min(quadVertices, MAX_QUAD_VERTICES);
             EnsureVertexCapacity(mQuadVB[ctx.FrameIndex], mQuadVBCapacity[ctx.FrameIndex], quadVertices, sizeof(QuadVertex), "BatchVB", ctx.FrameIndex);
 
-            const Uint lineVertices = std::min(static_cast<Uint>(blackboard.LineList.size()) * 2, MAX_LINE_VERTICES);
+            const Uint lineVertices = std::min(static_cast<Uint>(blackboard.Submissions.LineList.size()) * 2, MAX_LINE_VERTICES);
             EnsureVertexCapacity(mLineVB[ctx.FrameIndex], mLineVBCapacity[ctx.FrameIndex], lineVertices, sizeof(LineVertex), "BatchLineVB", ctx.FrameIndex);
         }
 
@@ -173,7 +172,7 @@ namespace Surge
         mCurrentFrameVertexOffset = 0;
         mMaxQuadCountReached = false;
 
-        for(const QuadSubmitCmd& quad : blackboard.QuadList)
+        for(const QuadSubmitCmd& quad : blackboard.Submissions.QuadList)
         {
             if(mCurrentQuadBatch.QuadCount >= MAX_QUADS_PER_BATCH)
                 FlushQuadBatch();
@@ -205,10 +204,10 @@ namespace Surge
                 float halfW = scaleX * 0.5f;
                 float halfH = scaleY * 0.5f;
                 glm::vec3 positions[4] = {
-                    position + (blackboard.CameraRight * halfW) - (blackboard.CameraUp * halfH), // Bottom-Right Corner
-                    position + (blackboard.CameraRight * halfW) + (blackboard.CameraUp * halfH), // Top-Right Corner
-                    position - (blackboard.CameraRight * halfW) + (blackboard.CameraUp * halfH), // Top-Left Corner
-                    position - (blackboard.CameraRight * halfW) - (blackboard.CameraUp * halfH)  // Bottom-Left Corner
+                    position + (blackboard.Camera.Right * halfW) - (blackboard.Camera.Up * halfH), // Bottom-Right Corner
+                    position + (blackboard.Camera.Right * halfW) + (blackboard.Camera.Up * halfH), // Top-Right Corner
+                    position - (blackboard.Camera.Right * halfW) + (blackboard.Camera.Up * halfH), // Top-Left Corner
+                    position - (blackboard.Camera.Right * halfW) - (blackboard.Camera.Up * halfH)  // Bottom-Left Corner
                 };
 
                 for(Uint i = 0; i < 4; i++)
@@ -264,7 +263,7 @@ namespace Surge
         mCurrentLineVertexOffset = 0;
         mMaxLinesCountReached = false;
 
-        for(const LineSubmitCmd& line : blackboard.LineList)
+        for(const LineSubmitCmd& line : blackboard.Submissions.LineList)
         {
             if(mCurrentLineBatch.LineCount >= MAX_LINES_PER_BATCH)
                 FlushLineBatch();
@@ -312,7 +311,7 @@ namespace Surge
         std::array<TextPushConstants, MAX_QUAD_BATCHES_PER_FRAME> textBatchParams;
         TextPushConstants currentTextParams = { 8.0f, {0.0f, 0.0f} };
 
-        for(const TextSubmitCmd& txt : blackboard.TextList)
+        for(const TextSubmitCmd& txt : blackboard.Submissions.TextList)
         {
             if(!txt.FontAsset || txt.Text.empty() || mMaxQuadCountReached)
                 continue;
@@ -326,10 +325,10 @@ namespace Surge
                 float scaleY = glm::length(glm::vec3(txt.Transform[1]));
                 float scaleZ = glm::length(glm::vec3(txt.Transform[2]));
 
-                glm::vec3 forward = glm::normalize(glm::cross(blackboard.CameraRight, blackboard.CameraUp));
+                glm::vec3 forward = glm::normalize(glm::cross(blackboard.Camera.Right, blackboard.Camera.Up));
                 activeTransform = glm::mat4(
-                    glm::vec4(blackboard.CameraRight * scaleX, 0.0f),
-                    glm::vec4(blackboard.CameraUp * scaleY, 0.0f),
+                    glm::vec4(blackboard.Camera.Right * scaleX, 0.0f),
+                    glm::vec4(blackboard.Camera.Up * scaleY, 0.0f),
                     glm::vec4(forward * scaleZ, 0.0f),
                     glm::vec4(pos, 1.0f)
                 );

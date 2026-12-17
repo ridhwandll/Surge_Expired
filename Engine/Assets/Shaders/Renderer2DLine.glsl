@@ -1,17 +1,11 @@
 //SURGE:[Shader: Vertex]
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec4 inColor;
 
-layout(set = 0, binding = 0) uniform FrameUBO
-{
-    mat4 View;
-    mat4 ViewProjection;
-    vec3 CameraPos;
-    float _pad;
-
-} uFrame;
+#include "Include/FrameUBO.glsli"
 
 layout(location = 0) flat out vec4 outColor;
 

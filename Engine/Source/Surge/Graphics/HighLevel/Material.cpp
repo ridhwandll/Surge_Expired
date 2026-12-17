@@ -99,13 +99,15 @@ namespace Surge
     Ref<Material> Material::Create(Renderer& renderer, const String& name)
     {
         // TODO: NOT HARDCODE Pipelines and shader names!
-        Ref<Material> material = Ref<Material>::Create(renderer, renderer.GetRenderGraphBlackBoard().MaterialPipeline, renderer.GetShaderManager().Get("Renderer3D.glsl"), "Material");
+        Ref<Material> material = Ref<Material>::Create(renderer, renderer.GetRenderGraphBlackBoard().Resources.MaterialPipeline, renderer.GetShaderManager().Get("Renderer3D.glsl"), "Material");
         material->SetName(name);
 
         material->Set<glm::vec3>("Albedo", glm::vec3(0.8f));
         material->Set<float>("Roughness", 0.5f);
         material->Set<float>("Reflectance", 0.5f);
         material->Set<float>("EmissionIntensity", 1.0f);
+        material->Set<float>("Opacity", 1.0f);
+        material->Set<float>("AlphaCutoff", 0.5f);
         return material;
     }
 

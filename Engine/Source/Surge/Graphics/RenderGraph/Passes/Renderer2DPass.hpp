@@ -7,14 +7,19 @@ namespace Surge
     /*
     * Renderer2DPass:
     * Reads : Nothing
-    * Writes: Blackboard.MainPassColorImage
+    * Draws into: MAIN_COLOR + MAIN_DEPTH, in the main render pass
     */
 
     class GraphicsRHI;
     class Renderer2DPass : public RenderPass
     {
     public:
-        Renderer2DPass() { mGroup = PassGroup::MAIN_SCENE; mName = "Renderer2DPass"; }
+        Renderer2DPass()
+        {
+            mName = "Renderer2DPass";
+            mGroup = PassGroup::MAIN_SCENE;
+            mAttachments = ImageBit(GraphImage::MAIN_COLOR) | ImageBit(GraphImage::MAIN_DEPTH);
+        }
         virtual ~Renderer2DPass() = default;
 
         void Setup(GraphicsRHI* rhi, FrameBlackboard& blackBoard) override;

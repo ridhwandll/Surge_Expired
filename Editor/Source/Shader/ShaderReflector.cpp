@@ -23,6 +23,12 @@ namespace Surge
             return ShaderDataType::MAT4;
         if (spvType.basetype == spirv_cross::SPIRType::UInt && spvType.vecsize == 1 && spvType.columns == 1)
             return ShaderDataType::UINT;
+        if (spvType.basetype == spirv_cross::SPIRType::UInt && spvType.vecsize == 2 && spvType.columns == 1)
+            return ShaderDataType::UINT2;
+        if (spvType.basetype == spirv_cross::SPIRType::UInt && spvType.vecsize == 3 && spvType.columns == 1)
+            return ShaderDataType::UINT3;
+        if (spvType.basetype == spirv_cross::SPIRType::UInt && spvType.vecsize == 4 && spvType.columns == 1)
+            return ShaderDataType::UINT4;
         if (spvType.basetype == spirv_cross::SPIRType::Int && spvType.vecsize == 1 && spvType.columns == 1)
             return ShaderDataType::INT;
         if (spvType.basetype == spirv_cross::SPIRType::Boolean && spvType.vecsize == 1 && spvType.columns == 1)
