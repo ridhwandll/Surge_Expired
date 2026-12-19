@@ -15,16 +15,17 @@ namespace Surge
     // Submeshes                Uint count + per submesh: offsets/counts, bounds, transforms, NodeName, MeshName
     // TransientMaterials       Uint count + MaterialBinary entries (the glTF materials, see MaterialFormat.hpp)
     // MaterialOverrides        Uint count + (slot index: Uint, AssetID) per overridden slot. Their source is the model's .import file (Editor)
-    // HasSkeleton              bool, false = static mesh, nothing follows
+    // HasSkeleton              bool, false = static mesh, the three animation sections are left out
     // Skeleton                 NodeNames, Parents, RestPose, PaletteNodes, InverseBind, PaletteBounds (Uint count + entries each)
     // Skin                     Uint count + raw VertexSkin blob, parallel to Vertices
     // Clips                    Uint count + per clip: Name, Duration, SampleRate, FrameCount, Tracks, Translations, Rotations, Scales
     // OccluderPositions        Uint count + raw glm::vec3 blob (v2), model space
     // OccluderIndices          Uint count + raw uint32 blob, 3 per triangle, every index < OccluderPositions count
     // OccluderMaterials        Uint count + raw Uint material slots (v3), every slot < material count
+    // VertexColors             Uint count + raw bytes (v4), one per vertex or none
     namespace MeshBinary
     {
-        inline constexpr uint16_t VERSION = 3; // 2: occlusion proxy, 3: material surface types + the proxy's materials
+        inline constexpr uint16_t VERSION = 4; // 2: occlusion proxy, 3: material surface types + the proxy's materials, 4: vertex colors (cloth)
 
         // overrides: one AssetID per material slot, INVALID = the slot keeps its glTF material
         void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides);

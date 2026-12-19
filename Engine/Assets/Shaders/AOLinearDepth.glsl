@@ -22,7 +22,7 @@ layout(binding = 0, set = 0) uniform sampler2D uSceneDepth;
 
 layout(push_constant) uniform PushConstants
 {
-    vec4 DepthParams;   // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic
+    vec4 DepthParams;   // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic, w: first person meshes are below this depth (0 = none)
     vec2 FullOverAOSize; // Full res size / AO res size
 } pc;
 
@@ -38,5 +38,8 @@ void main()
 {
     ivec2 fullSize = textureSize(uSceneDepth, 0);
     ivec2 coord = min(ivec2(gl_FragCoord.xy * pc.FullOverAOSize), fullSize - 1);
-    outLinearDepth = LinearizeDepth(texelFetch(uSceneDepth, coord, 0).r);
+    float depth = texelFetch(uSceneDepth, coord, 0).r;
+    if (depth < pc.DepthParams.w)
+        depth = 1.0; // First person meshes have their own depth range: like the sky, they neither occlude nor get occluded
+    outLinearDepth = LinearizeDepth(depth);
 }

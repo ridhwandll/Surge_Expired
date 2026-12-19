@@ -16,6 +16,7 @@
 
 #include "Surge/Physics/RigidbodyID.hpp"
 #include "Surge/Physics/PhysicsRuntime.hpp"
+#include "Surge/Physics/ClothRuntime.hpp"
 #include "Surge/Audio/AudioRuntime.hpp"
 #include "Surge/Audio/AudioSettings.hpp"
 #include "Surge/Asset/Asset.hpp"
@@ -141,6 +142,7 @@ namespace Surge
         RuntimeCamera Camera;
         bool Primary = true;
         bool FixedAspectRatio = false;
+        float FirstPersonFOV = 55.0f; // Degrees, vertical: the field of view of MeshComponent::FirstPerson meshes (perspective cameras)
 
         // Runtime only, not reflected, a copy starts empty. Both apply to the rendered view only (Scene::GetRenderCamera): the transform,
         // scripts, physics and the audio listener keep the camera's own pose
@@ -235,6 +237,7 @@ namespace Surge
         bool Active = true;
         Ref<Asset> MeshAsset = nullptr;
         bool DropShadow = true;
+        bool FirstPerson = false; // The player's own hands/weapon: in front of the world in the game's view (FirstPersonCamera), never culled, no shadow
         SURGE_REFLECTION_ENABLE;
     };
 
@@ -304,30 +307,8 @@ namespace Surge
         glm::vec3 HorizonAmbient { 0.45f, 0.52f, 0.60f };
         glm::vec3 GroundAmbient { 0.12f, 0.11f, 0.10f };
 
-        Ref<Asset> BakedLighting = nullptr; // LIGHTING_DATA: the probes the Editor's LightBaker made for this scene (Full PBR, ProbeSettings)
-
         glm::vec3 GetSunDirection() const { return Surge::GetSunDirection(Elevation, Azimuth); } // Toward the sun
         Environnment ToEnvironment() const; // What the Renderer takes (RenderGraph/FrameBlackboard.hpp)
-
-        SURGE_REFLECTION_ENABLE;
-    };
-
-    // (Rid) A box of light probes on a regular grid, centered on the entity (its rotation turns the box, its scale is ignored). Only the
-    // Editor reads it: the LightBaker traces every probe and stores the result in the Environment's BakedLighting asset, the runtime never
-    // touches this component. Overlapping volumes: the first one baked wins, so put small detailed volumes (rooms) before big ones
-    struct LightProbeVolumeComponent
-    {
-        bool Active = true;
-        glm::vec3 Size = { 10.0f, 4.0f, 10.0f }; // Box size in meters
-        float Spacing = 2.0f;                    // Meters between probes, at most MAX_PROBES_PER_AXIS (32) per axis
-        int RaysPerProbe = 256;                  // Bake quality: more rays, less noise
-        int Bounces = 2;                         // Light bounces the bake follows (1 = direct light off surfaces only)
-
-        glm::uvec3 GetResolution() const
-        {
-            const glm::vec3 counts = glm::round(glm::max(Size, glm::vec3(0.01f)) / glm::max(Spacing, 0.1f)) + 1.0f;
-            return glm::clamp(glm::uvec3(counts), glm::uvec3(2u), glm::uvec3(32u));
-        }
 
         SURGE_REFLECTION_ENABLE;
     };
@@ -546,6 +527,40 @@ namespace Surge
             }
             return -1;
         }
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // Simulates the entity's mesh (or one material slot of it: a character's cape) as cloth while the scene runs: pinned vertices follow the mesh
+    // and its animation, the rest hangs, swings and collides. It reacts to bodies and characters, raycasts and characters pass through it
+    struct ClothComponent
+    {
+        bool Active = true;
+        int MaterialSlot = -1; // The submeshes using this slot of the mesh, -1 = all of them
+        int PinMode = static_cast<int>(ClothPinMode::TOP_EDGE); // ClothPinMode
+        float PinAmount = 0.02f;  // Edge modes: the part of the mesh that is held, from the edge (0..1)
+        float MaxDistance = 0.0f; // Meters a vertex may move away from the mesh, 0 = no limit
+        float BackStop = 0.0f;    // Meters it may move against the mesh's normals (keeps a cape out of the back), 0 = off
+
+        float Stretch = 1.0f; // Stiffness, 0..1
+        float Shear = 1.0f;
+        float Bend = 0.2f;
+        float Mass = 1.0f;    // kg, the whole cloth
+        float Damping = 0.1f;
+        float Friction = 0.2f;
+        float GravityScale = 1.0f;
+        glm::vec3 Wind = { 0.0f, 0.0f, 0.0f }; // m/s, world space
+        float Turbulence = 0.3f;               // Gusts, relative to the wind's speed
+
+        int Iterations = 5;       // Solver iterations per step: more is stiffer and costs more
+        float Thickness = 0.01f;  // Meters kept from what it touches
+        int Layer = 0;
+        bool PushesBodies = false;
+
+        ClothPinMode GetPinMode() const { return PinMode >= 0 && PinMode < static_cast<int>(ClothPinMode::COUNT) ? static_cast<ClothPinMode>(PinMode) : ClothPinMode::TOP_EDGE; }
+
+        // Runtime, not saved
+        ClothRuntime Runtime; // A copy starts empty
 
         SURGE_REFLECTION_ENABLE;
     };

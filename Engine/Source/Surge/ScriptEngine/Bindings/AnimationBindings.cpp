@@ -31,7 +31,7 @@ namespace Surge::ScriptBinding
                                             "Paused", sol::property([](AnimatorComponent& c) { return c.Runtime.IsPaused(); },
                                                                     [](AnimatorComponent& c, bool paused) { c.Runtime.SetPaused(paused); }),
                                             "CurrentClip", sol::property([](AnimatorComponent& c) { return c.Runtime.GetClipName(); }),
-                                            "Play", [](AnimatorComponent& c, const String& clip, sol::optional<float> fade) { return c.Runtime.Play(clip, fade.value_or(0.0f)); },
+                                            "Play", [](AnimatorComponent& c, const String& clip, sol::optional<float> fade, sol::optional<bool> restart) { return c.Runtime.Play(clip, fade.value_or(0.0f), restart.value_or(false)); },
                                             "Stop", [](AnimatorComponent& c) { c.Runtime.Stop(); },
                                             "IsPlaying", [](AnimatorComponent& c, sol::optional<String> clip) { return clip ? c.Runtime.IsPlaying(*clip) : c.Runtime.IsPlaying(); },
                                             "HasClip", [](AnimatorComponent& c, const String& clip) { return c.Runtime.HasClip(clip); },

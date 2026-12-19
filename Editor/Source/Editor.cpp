@@ -179,7 +179,6 @@ namespace Surge
         {
             SyncSceneContext(); // A Play deferred to the last frame end (Stop + Play in one frame) started the runtime scene there
             mScriptChecker.Update();
-            mLightBaker.Update();
             mViewports.OnUpdate();
             UpdateGameResolution();
 

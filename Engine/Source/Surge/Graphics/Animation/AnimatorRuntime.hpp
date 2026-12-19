@@ -11,6 +11,7 @@ namespace Surge
     class Asset;
     class Mesh;
     class Renderer;
+    enum class MeshSubmitFlags : uint8_t;
     struct Frustum;
     struct AnimationClip;
     struct AnimatorComponent;
@@ -35,8 +36,8 @@ namespace Surge
         // animator outside it (last pose's bounds) only advances its time unless AnimateOffscreen
         void Update(const AnimatorComponent& component, const Ref<Mesh>& mesh, const glm::mat4& transform, float deltaTime, const Frustum* frustum, bool running);
 
-        // Draws the mesh skinned with the current pose (after Update, same frame)
-        void Submit(Renderer& renderer, const glm::mat4& transform, bool dropShadow);
+        // Draws the mesh skinned with the current pose (after Update, same frame). hiddenSlot: a material slot left out (its cloth draws it), -1 = none
+        void Submit(Renderer& renderer, const glm::mat4& transform, bool dropShadow, MeshSubmitFlags flags, int hiddenSlot = -1);
 
         bool HasPose() const { return mHasPose; }
         bool IsCulled() const { return mCulled; }
@@ -44,8 +45,10 @@ namespace Surge
         const AABB& GetBounds() const { return mBounds; }                  // Model space bounds of the current pose
 
         // Playback. Play() before the first update is applied once the animator is bound
-        bool Play(const String& clipName, float fadeDuration = 0.0f); // false: no clip with that name
-        void Stop();                                                    // Back to the rest pose
+        // A clip that already plays goes on (scripts call Play every frame), restart plays it from its start again. A Play during a fade
+        // fades from the blended pose on screen. False: no clip with that name
+        bool Play(const String& clipName, float fadeDuration = 0.0f, bool restart = false);
+        void Stop(); // Back to the rest pose
         bool IsPlaying() const { return mCurrent.Clip >= 0 && !mFinished; }
         bool IsPlaying(const String& clipName) const;
         const String& GetClipName() const; // Empty when nothing plays
@@ -82,13 +85,16 @@ namespace Surge
         {
             int Clip = -1; // Into mClips
             float Time = 0.0f;
+            bool Loop = true; // The component's while it was the current clip: changing that for the next clip leaves this one alone
         };
 
         bool IsBoundTo(const AnimatorComponent& component, const Ref<Mesh>& mesh) const;
         void Bind(const AnimatorComponent& component, const Ref<Mesh>& mesh);
         void Reset();
         int FindClip(const String& name) const;
-        bool Advance(PlayState& state, float deltaTime, bool loop) const; // True when a non looping clip reached its end
+        bool Advance(PlayState& state, float deltaTime) const; // True when a non looping clip reached its end
+        bool IsFading() const { return mPrevious.Clip >= 0 || mFadeFromPose; }
+        void EndFade();
         void Evaluate();
 
     private:
@@ -99,7 +105,8 @@ namespace Surge
         Vector<Vector<int>> mRemaps; // Clip source node -> this skeleton's node, matched by name
 
         PlayState mCurrent;
-        PlayState mPrevious; // Fading out
+        PlayState mPrevious;        // Fading out
+        bool mFadeFromPose = false; // Fading out mFadePose as it is instead: the pose another fade had reached when it was interrupted
         float mFadeTime = 0.0f;
         float mFadeDuration = 0.0f;
         String mDefaultClip;  // Component::Clip when the animator started (edit mode follows changes)

@@ -7,6 +7,7 @@
 #include <array>
 #include <functional>
 #include <span>
+#include <type_traits>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <cstdarg>
@@ -186,13 +187,13 @@ namespace Surge::EditorUI
             constexpr ImVec4 Mesh = Rgba8(150, 160, 255);
             constexpr ImVec4 Light = Rgba8(255, 205, 90);
             constexpr ImVec4 Environment = Rgba8(255, 170, 100);
-            constexpr ImVec4 LightProbes = Rgba8(255, 225, 140);
             constexpr ImVec4 RendererSettings = Rgba8(120, 200, 230);
             constexpr ImVec4 Text = Rgba8(225, 225, 225);
             constexpr ImVec4 Physics = Rgba8(255, 125, 120);
             constexpr ImVec4 Collider = Rgba8(120, 215, 130);
             constexpr ImVec4 Character = Rgba8(100, 200, 255);
             constexpr ImVec4 Joint = Rgba8(255, 165, 90);
+            constexpr ImVec4 Cloth = Rgba8(235, 165, 200);
             constexpr ImVec4 Script = Rgba8(230, 220, 80);
             constexpr ImVec4 UICanvas = Rgba8(240, 130, 190);
             constexpr ImVec4 Audio = Rgba8(110, 215, 160);
@@ -229,7 +230,6 @@ namespace Surge::EditorUI
             constexpr ImVec4 UILayout = ImVec4(0.42f, 0.58f, 1.0f, 1.0f);
             constexpr ImVec4 ParticleEffect = ImVec4(0.35f, 0.86f, 0.96f, 1.0f);
             constexpr ImVec4 Prefab = ImVec4(0.66f, 0.56f, 1.0f, 1.0f); // Also prefab instances in the Hierarchy/Inspector
-            constexpr ImVec4 LightingData = ImVec4(1.0f, 0.86f, 0.52f, 1.0f); // Baked light probes
             constexpr ImVec4 Unknown = Gray(0.45f);
             constexpr ImVec4 Folder = ImVec4(0.86f, 0.7f, 0.36f, 1.0f);
         } // namespace Asset
@@ -566,6 +566,18 @@ namespace Surge::EditorUI
     // Collapsible section title spanning both columns, ImGui keeps the open state per ID
     bool TSection(const char* title);
 
+    // A section that tells what is inside while it is closed: its switch and a short summary sit in the title
+    struct SectionDesc
+    {
+        const char* Title = "";
+        const char* Help = "";         // See TRowHelp
+        const char* Summary = nullptr; // Muted text in the title ("Off" while the switch is off)
+        bool* Enabled = nullptr;       // The feature's on/off switch, nullptr for none
+        bool Available = true;         // false: the switch is greyed out (the profile can't use the feature)
+        bool DefaultOpen = false;
+    };
+    bool TSection(const SectionDesc& desc);
+
     inline void TString(const char* title, const char* fmt, ...)
     {
         ImGui::PushID(title);
@@ -692,7 +704,7 @@ namespace Surge::EditorUI
     // X/Y/Z fields behind colored axis tags (click: reset that axis), optional uniform lock (scale)
     bool TVec3Control(const char* label, glm::vec3& values, float resetValue, float speed, bool* uniformLock = nullptr);
     bool TDragFloat(const char* label, float* value, float speed, float min = 0.0f, float max = 0.0f, const char* format = "%.2f");
-    bool TSliderFloat(const char* label, float* value, float min, float max, const char* format = "%.2f");
+    bool TSliderFloat(const char* label, float* value, float min, float max, const char* format = "%.2f", ImGuiSliderFlags flags = 0);
     bool TDragInt(const char* label, int* value, float speed, int min = 0, int max = 0);
     bool TSliderInt(const char* label, int* value, int min, int max);
     bool TDragFloatN(const char* label, float* values, int components, float speed, float min = 0.0f, float max = 0.0f, const char* format = "%.2f");
@@ -706,6 +718,26 @@ namespace Surge::EditorUI
     bool TDragVec(const char* label, V& value, float speed, float min = 0.0f, float max = 0.0f, const char* format = "%.2f")
     {
         return TDragFloatN(label, glm::value_ptr(value), static_cast<int>(V::length()), speed, min, max, format);
+    }
+
+    // -------------------- Help for end users: wrapped text, shown once the mouse stayed on the widget for a second (disabled ones too)
+    // The last item, for buttons
+    void ItemHelp(const char* text);
+    // The last T* row, its name and its value. Call it right after the row. modified: adds a line about the reset arrow
+    void TRowHelp(const char* text, bool modified = false);
+    // Arrow over the end of the current row's name, true when clicked. Changes the last item
+    bool TResetButton();
+
+    // Help + a reset arrow while the value differs from its default, returns true when it was reset
+    template <typename T>
+    bool TRowHelp(const char* text, T& value, const std::type_identity_t<T>& defaultValue)
+    {
+        const bool modified = !(value == defaultValue);
+        TRowHelp(text, modified);
+        if(!modified || !TResetButton())
+            return false;
+        value = defaultValue;
+        return true;
     }
 
     // Any integer type, clamped to [min, max]

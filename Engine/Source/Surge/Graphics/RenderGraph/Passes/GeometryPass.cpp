@@ -2,7 +2,6 @@
 #include "Surge/Core/Profiler.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/GeometryPass.hpp"
-#include "Surge/Graphics/Lighting/LightingData.hpp"
 #include "SurgeMath/Frustum.hpp"
 #include <bit>
 #include <imgui.h>
@@ -48,24 +47,6 @@ namespace Surge
 
         if constexpr(FULL_PBR_AVAILABLE)
         {
-            // (Rid) Probe buffers for Full PBR's set 2, created before its pipelines write them: a header saying "no volumes" for scenes
-            // without baked lighting, and the per-frame params
-            const ProbeBufferHeader emptyHeader = {};
-            BufferDesc emptyDesc = {};
-            emptyDesc.Usage = BufferUsage::STORAGE;
-            emptyDesc.Size = sizeof(ProbeBufferHeader);
-            emptyDesc.InitialData = &emptyHeader;
-            emptyDesc.DebugName = "Renderer3D_NoProbes";
-            mEmptyProbeBuffer = mRHI->CreateBuffer(emptyDesc);
-
-            BufferDesc paramsDesc = {};
-            paramsDesc.Usage = BufferUsage::UNIFORM;
-            paramsDesc.HostVisible = true;
-            paramsDesc.Size = sizeof(ProbeParamsUBO);
-            paramsDesc.DebugName = "Renderer3D_ProbeParams";
-            for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-                mProbeParamsUBOs[i] = mRHI->CreateBuffer(paramsDesc);
-
             // (Rid) Clustered Forward+ buffers, fixed size except the index list: 64 KB of lights + 27 KB of grid + 32 KB of indices per slot
             BufferDesc clusterDesc = {};
             clusterDesc.Usage = BufferUsage::STORAGE;
@@ -111,49 +92,41 @@ namespace Surge
             EnsureSkinnedInstanceCapacity(i, INITIAL_SKINNED_INSTANCE_CAPACITY);
         }
 
-        // Create DescriptorSetSlot::ZERO
-        mFrameDescriptorSet = mRHI->CreateDescriptorSet(mobile.Variants[0], DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "3D_FrameData [Set0]");
-        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+        // Create DescriptorSetSlot::ZERO, for static and skinned meshes
+        for(Uint camera = 0; camera < CAMERA_COUNT; camera++)
         {
-            std::array<DescriptorWrite, 3> writes = {};
-            writes[0].Binding = 0;
-            writes[0].Type = DescriptorType::UNIFORM_BUFFER;
-            writes[0].Buffer = blackBoard.Resources.FrameUBOs[i];
-            writes[0].BufferRange = sizeof(FrameUBO);
-            writes[1].Binding = 1;
-            writes[1].Type = DescriptorType::UNIFORM_BUFFER;
-            writes[1].Buffer = mLightUBOs[i];
-            writes[1].BufferRange = sizeof(LightUBOData);
-            writes[2].Binding = 2;
-            writes[2].Type = DescriptorType::STORAGE_BUFFER;
-            writes[2].Buffer = mInstanceBuffers[i];
-            writes[2].BufferRange = sizeof(glm::mat4) * mInstanceCapacity[i];
-            mRHI->UpdateDescriptorSet(mFrameDescriptorSet, writes.data(), static_cast<Uint>(writes.size()), i);
-        }
+            const BufferHandle* frameUBOs = camera == 0 ? blackBoard.Resources.FrameUBOs : blackBoard.Resources.FirstPersonFrameUBOs;
+            mFrameDescriptorSets[camera] = mRHI->CreateDescriptorSet(mobile.Variants[0], DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "3D_FrameData [Set0]");
+            mSkinnedFrameDescriptorSets[camera] = mRHI->CreateDescriptorSet(mobile.Variants[VARIANT_SKINNED], DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "3D_SkinnedFrameData [Set0]");
+            for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+            {
+                std::array<DescriptorWrite, 4> writes = {};
+                writes[0].Binding = 0;
+                writes[0].Type = DescriptorType::UNIFORM_BUFFER;
+                writes[0].Buffer = frameUBOs[i];
+                writes[0].BufferRange = sizeof(FrameUBO);
+                writes[1].Binding = 1;
+                writes[1].Type = DescriptorType::UNIFORM_BUFFER;
+                writes[1].Buffer = mLightUBOs[i];
+                writes[1].BufferRange = sizeof(LightUBOData);
+                writes[2].Binding = 2;
+                writes[2].Type = DescriptorType::STORAGE_BUFFER;
+                writes[2].Buffer = mInstanceBuffers[i];
+                writes[2].BufferRange = sizeof(glm::mat4) * mInstanceCapacity[i];
+                mRHI->UpdateDescriptorSet(mFrameDescriptorSets[camera], writes.data(), 3, i);
 
-        mSkinnedFrameDescriptorSet = mRHI->CreateDescriptorSet(mobile.Variants[VARIANT_SKINNED], DescriptorSetSlot::ZERO, DescriptorUpdateFrequency::DYNAMIC, "3D_SkinnedFrameData [Set0]");
-        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-        {
-            std::array<DescriptorWrite, 4> writes = {};
-            writes[0].Binding = 0;
-            writes[0].Type = DescriptorType::UNIFORM_BUFFER;
-            writes[0].Buffer = blackBoard.Resources.FrameUBOs[i];
-            writes[0].BufferRange = sizeof(FrameUBO);
-            writes[1].Binding = 1;
-            writes[1].Type = DescriptorType::UNIFORM_BUFFER;
-            writes[1].Buffer = mLightUBOs[i];
-            writes[1].BufferRange = sizeof(LightUBOData);
-            writes[2].Binding = 2;
-            writes[2].Type = DescriptorType::STORAGE_BUFFER;
-            writes[2].Buffer = mSkinnedInstanceBuffers[i];
-            writes[2].BufferRange = sizeof(SkinnedInstance) * mSkinnedInstanceCapacity[i];
-            writes[3].Binding = 3;
-            writes[3].Type = DescriptorType::STORAGE_BUFFER;
-            writes[3].Buffer = blackBoard.Resources.SkinBuffers[i];
-            writes[3].BufferRange = sizeof(SkinMatrix) * blackBoard.Resources.SkinBufferCapacity[i];
-            mRHI->UpdateDescriptorSet(mSkinnedFrameDescriptorSet, writes.data(), static_cast<Uint>(writes.size()), i);
-            mSkinBufferVersion[i] = blackBoard.Resources.SkinBufferVersion[i];
+                // Skinned: their own instances + the skin matrices
+                writes[2].Buffer = mSkinnedInstanceBuffers[i];
+                writes[2].BufferRange = sizeof(SkinnedInstance) * mSkinnedInstanceCapacity[i];
+                writes[3].Binding = 3;
+                writes[3].Type = DescriptorType::STORAGE_BUFFER;
+                writes[3].Buffer = blackBoard.Resources.SkinBuffers[i];
+                writes[3].BufferRange = sizeof(SkinMatrix) * blackBoard.Resources.SkinBufferCapacity[i];
+                mRHI->UpdateDescriptorSet(mSkinnedFrameDescriptorSets[camera], writes.data(), static_cast<Uint>(writes.size()), i);
+            }
         }
+        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+            mSkinBufferVersion[i] = blackBoard.Resources.SkinBufferVersion[i];
 
         mVisibleTransforms.reserve(INITIAL_INSTANCE_CAPACITY);
         mDrawItems.reserve(INITIAL_INSTANCE_CAPACITY);
@@ -228,7 +201,7 @@ namespace Surge
         SG_ASSERT(!pbr || (!blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS).IsNull() && !blackBoard.Resources.LocalShadowUBOs[0].IsNull()), "[GeometryPass] Full PBR samples local shadows: LocalShadowPass sets up before this pass");
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
         {
-            std::array<DescriptorWrite, 13> writes = {};
+            std::array<DescriptorWrite, 11> writes = {};
             writes[0].Binding = 0;
             writes[0].Type = DescriptorType::TEXTURE;
             writes[0].Sampler = mShadowSampler;
@@ -259,33 +232,24 @@ namespace Surge
             writes[6].Type = DescriptorType::UNIFORM_BUFFER;
             writes[6].Buffer = blackBoard.Resources.LocalShadowUBOs[i];
             writes[6].BufferRange = sizeof(LocalShadowUBO);
-            // (Rid) Full PBR: baked light probes (no volumes until a scene submits some, UpdateProbes) + how they light
+            // (Rid) Full PBR: Clustered Forward+, the point/spot lights + each cluster's (first, count) + the light indices + the lookup params
             writes[7].Binding = 7;
             writes[7].Type = DescriptorType::STORAGE_BUFFER;
-            writes[7].Buffer = mEmptyProbeBuffer;
+            writes[7].Buffer = mClusterLightBuffers[i];
+            writes[7].BufferRange = sizeof(Light) * MAX_CLUSTERED_LIGHTS;
             writes[8].Binding = 8;
-            writes[8].Type = DescriptorType::UNIFORM_BUFFER;
-            writes[8].Buffer = mProbeParamsUBOs[i];
-            writes[8].BufferRange = sizeof(ProbeParamsUBO);
-            // (Rid) Full PBR: Clustered Forward+, the point/spot lights + each cluster's (first, count) + the light indices + the lookup params
+            writes[8].Type = DescriptorType::STORAGE_BUFFER;
+            writes[8].Buffer = mClusterGridBuffers[i];
+            writes[8].BufferRange = sizeof(glm::uvec2) * LightClusters::CLUSTER_COUNT;
             writes[9].Binding = 9;
             writes[9].Type = DescriptorType::STORAGE_BUFFER;
-            writes[9].Buffer = mClusterLightBuffers[i];
-            writes[9].BufferRange = sizeof(Light) * MAX_CLUSTERED_LIGHTS;
+            writes[9].Buffer = mClusterIndexBuffers[i];
+            writes[9].BufferRange = sizeof(uint16_t) * mClusterIndexCapacity[i];
             writes[10].Binding = 10;
-            writes[10].Type = DescriptorType::STORAGE_BUFFER;
-            writes[10].Buffer = mClusterGridBuffers[i];
-            writes[10].BufferRange = sizeof(glm::uvec2) * LightClusters::CLUSTER_COUNT;
-            writes[11].Binding = 11;
-            writes[11].Type = DescriptorType::STORAGE_BUFFER;
-            writes[11].Buffer = mClusterIndexBuffers[i];
-            writes[11].BufferRange = sizeof(uint16_t) * mClusterIndexCapacity[i];
-            writes[12].Binding = 12;
-            writes[12].Type = DescriptorType::UNIFORM_BUFFER;
-            writes[12].Buffer = mClusterUBOs[i];
-            writes[12].BufferRange = sizeof(ClusterUBO);
-            mRHI->UpdateDescriptorSet(shading.LightingSet, writes.data(), pbr ? 13u : 4u, i);
-            shading.ProbeBuffer[i] = mEmptyProbeBuffer;
+            writes[10].Type = DescriptorType::UNIFORM_BUFFER;
+            writes[10].Buffer = mClusterUBOs[i];
+            writes[10].BufferRange = sizeof(ClusterUBO);
+            mRHI->UpdateDescriptorSet(shading.LightingSet, writes.data(), pbr ? 11u : 4u, i);
             shading.ShadowAtlasVersion[i] = blackBoard.Resources.ShadowAtlasVersion;
             shading.EnvironmentVersion[i] = blackBoard.Resources.EnvironmentVersion;
             shading.LocalShadowAtlasVersion[i] = blackBoard.Resources.LocalShadowAtlasVersion;
@@ -336,7 +300,8 @@ namespace Surge
             write.Type = DescriptorType::STORAGE_BUFFER;
             write.Buffer = mInstanceBuffers[frameIndex];
             write.BufferRange = sizeof(glm::mat4) * capacity;
-            mRHI->UpdateDescriptorSet(mFrameDescriptorSet, &write, 1, frameIndex);
+            for(const DescriptorSetHandle set : mFrameDescriptorSets)
+                mRHI->UpdateDescriptorSet(set, &write, 1, frameIndex);
         }
     }
 
@@ -368,7 +333,8 @@ namespace Surge
             write.Type = DescriptorType::STORAGE_BUFFER;
             write.Buffer = mSkinnedInstanceBuffers[frameIndex];
             write.BufferRange = sizeof(SkinnedInstance) * capacity;
-            mRHI->UpdateDescriptorSet(mSkinnedFrameDescriptorSet, &write, 1, frameIndex);
+            for(const DescriptorSetHandle set : mSkinnedFrameDescriptorSets)
+                mRHI->UpdateDescriptorSet(set, &write, 1, frameIndex);
         }
     }
 
@@ -398,7 +364,7 @@ namespace Surge
         if(resized)
         {
             DescriptorWrite write = {};
-            write.Binding = 11;
+            write.Binding = 9;
             write.Type = DescriptorType::STORAGE_BUFFER;
             write.Buffer = mClusterIndexBuffers[frameIndex];
             write.BufferRange = sizeof(uint16_t) * capacity;
@@ -417,7 +383,8 @@ namespace Surge
         write.Type = DescriptorType::STORAGE_BUFFER;
         write.Buffer = blackBoard.Resources.SkinBuffers[ctx.FrameIndex];
         write.BufferRange = sizeof(SkinMatrix) * blackBoard.Resources.SkinBufferCapacity[ctx.FrameIndex];
-        mRHI->UpdateDescriptorSet(mSkinnedFrameDescriptorSet, &write, 1, ctx.FrameIndex);
+        for(const DescriptorSetHandle set : mSkinnedFrameDescriptorSets)
+            mRHI->UpdateDescriptorSet(set, &write, 1, ctx.FrameIndex);
         mSkinBufferVersion[ctx.FrameIndex] = blackBoard.Resources.SkinBufferVersion[ctx.FrameIndex];
     }
 
@@ -470,32 +437,6 @@ namespace Surge
         write.Texture = blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS);
         mRHI->UpdateDescriptorSet(shading.LightingSet, &write, 1, ctx.FrameIndex);
         shading.LocalShadowAtlasVersion[ctx.FrameIndex] = blackBoard.Resources.LocalShadowAtlasVersion;
-    }
-
-    void GeometryPass::UpdateProbes(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading)
-    {
-        mProbesActive = false;
-        if(mShadingModel != ShadingModel::FULL_PBR)
-            return;
-
-        // (Rid) Rebind only when the asset changed (scene switch, a new bake); the params are 16 bytes a frame
-        const LightingData* data = blackBoard.Settings.Probes.Enable ? blackBoard.Submissions.BakedLighting : nullptr;
-        mProbesActive = data && !data->GetVolumes().empty();
-        const BufferHandle buffer = mProbesActive ? data->GetBuffer() : mEmptyProbeBuffer;
-        if(shading.ProbeBuffer[ctx.FrameIndex] != buffer)
-        {
-            DescriptorWrite write = {};
-            write.Binding = 7;
-            write.Type = DescriptorType::STORAGE_BUFFER;
-            write.Buffer = buffer;
-            write.BufferRange = mProbesActive ? data->GetBufferSize() : sizeof(ProbeBufferHeader);
-            mRHI->UpdateDescriptorSet(shading.LightingSet, &write, 1, ctx.FrameIndex);
-            shading.ProbeBuffer[ctx.FrameIndex] = buffer;
-        }
-
-        ProbeParamsUBO params = {};
-        params.Params = { mProbesActive ? 1.0f : 0.0f, glm::max(blackBoard.Settings.Probes.Intensity, 0.0f), glm::clamp(blackBoard.Settings.Probes.SpecularOcclusion, 0.0f, 1.0f), 0.0f };
-        mRHI->UploadBuffer(mProbeParamsUBOs[ctx.FrameIndex], &params, sizeof(params), 0);
     }
 
     void GeometryPass::UploadLights(const FrameContext& ctx, const FrameBlackboard& blackBoard)
@@ -624,7 +565,7 @@ namespace Surge
         for(Uint i = 0; i < static_cast<Uint>(blackBoard.Submissions.MeshList.size()); i++)
         {
             const MeshSubmitCmd& cmd = blackBoard.Submissions.MeshList[i];
-            if(cmd.SkinOffset != INVALID_SKIN_OFFSET || !cmd.Mesh_->CanOcclude())
+            if(cmd.SkinOffset != INVALID_SKIN_OFFSET || cmd.MaterialSlot != NO_MATERIAL_SLOT || cmd.IsCloth() || cmd.IsFirstPerson() || !cmd.Mesh_->CanOcclude())
                 continue;
 
             const AABB& bounds = cmd.Mesh_->GetOccluderBounds();
@@ -688,26 +629,40 @@ namespace Surge
 
             const Mesh& mesh = *cmd.Mesh_;
             const Vector<Submesh>& submeshes = mesh.GetSubmeshes();
-            mSubmittedSubmeshes += static_cast<Uint>(submeshes.size());
+            const bool firstPerson = cmd.IsFirstPerson() && blackBoard.Camera.FirstPerson.Enabled; // Always on screen, whatever the world's camera sees
+            Uint nextClothVertex = cmd.ClothVertex;
 
             for(Uint i = 0; i < static_cast<Uint>(submeshes.size()); i++)
             {
                 const Submesh& submesh = submeshes[i];
+                if(!cmd.Draws(submesh.MaterialIndex))
+                    continue;
+                mSubmittedSubmeshes++;
+
+                Uint clothVertex = INVALID_CLOTH_VERTEX;
+                if(cmd.IsCloth())
+                {
+                    clothVertex = nextClothVertex;
+                    nextClothVertex += submesh.VertexCount;
+                }
+
                 const Material* material = mesh.GetMaterialPtrAtIndex(submesh.MaterialIndex);
                 const Variant variant = GetVariant(*material, false);
                 mNeededVariants |= 1u << variant;
 
-                const glm::mat4 transform = cmd.Transform * submesh.Transform;
-                if(!frustum.IntersectsAABB(submesh.BoundingBox, transform))
+                // Cloth vertices are in world space already
+                const glm::mat4 transform = cmd.IsCloth() ? cmd.Transform : cmd.Transform * submesh.Transform;
+                const AABB& bounds = cmd.IsCloth() ? cmd.SkinBounds : submesh.BoundingBox;
+                if(!firstPerson && !frustum.IntersectsAABB(bounds, transform))
                     continue;
-                if(mOcclusionActive && !mOcclusion.IsVisible(submesh.BoundingBox, transform))
+                if(!firstPerson && mOcclusionActive && !mOcclusion.IsVisible(bounds, transform))
                 {
                     mOccludedSubmeshes++;
                     continue;
                 }
 
                 mDrawItems.push_back({ material, &mesh, i, static_cast<Uint>(mVisibleTransforms.size()), variant,
-                                       GetSurface(variant) == SurfaceType::TRANSLUCENT ? GetDistanceSquared(blackBoard, submesh.BoundingBox, transform) : 0.0f });
+                                       GetSurface(variant) == SurfaceType::TRANSLUCENT ? GetDistanceSquared(blackBoard, bounds, transform) : 0.0f, clothVertex, firstPerson });
                 mVisibleTransforms.push_back(transform);
             }
         }
@@ -749,13 +704,17 @@ namespace Surge
 
             const Mesh& mesh = *cmd.Mesh_;
             for(const Submesh& submesh : mesh.GetSubmeshes())
-                mNeededVariants |= 1u << GetVariant(*mesh.GetMaterialPtrAtIndex(submesh.MaterialIndex), true);
+            {
+                if(cmd.Draws(submesh.MaterialIndex))
+                    mNeededVariants |= 1u << GetVariant(*mesh.GetMaterialPtrAtIndex(submesh.MaterialIndex), true);
+            }
 
             // One box for the whole pose: the submesh bounds are rest pose, the skin moves the vertices anywhere
             mSubmittedSkinned++;
-            if(!frustum.IntersectsAABB(cmd.SkinBounds, cmd.Transform))
+            const bool firstPerson = cmd.IsFirstPerson() && blackBoard.Camera.FirstPerson.Enabled;
+            if(!firstPerson && !frustum.IntersectsAABB(cmd.SkinBounds, cmd.Transform))
                 continue;
-            if(mOcclusionActive && !mOcclusion.IsVisible(cmd.SkinBounds, cmd.Transform))
+            if(!firstPerson && mOcclusionActive && !mOcclusion.IsVisible(cmd.SkinBounds, cmd.Transform))
             {
                 mOccludedSkinned++;
                 continue;
@@ -766,8 +725,11 @@ namespace Surge
             const Uint submeshCount = static_cast<Uint>(mesh.GetSubmeshes().size());
             for(Uint i = 0; i < submeshCount; i++)
             {
-                const Material* material = mesh.GetMaterialPtrAtIndex(mesh.GetSubmeshes()[i].MaterialIndex);
-                mSkinnedDrawItems.push_back({ material, &mesh, i, static_cast<Uint>(mVisibleSkinned.size()), GetVariant(*material, true), distanceSquared });
+                const Uint materialIndex = mesh.GetSubmeshes()[i].MaterialIndex;
+                if(!cmd.Draws(materialIndex))
+                    continue;
+                const Material* material = mesh.GetMaterialPtrAtIndex(materialIndex);
+                mSkinnedDrawItems.push_back({ material, &mesh, i, static_cast<Uint>(mVisibleSkinned.size()), GetVariant(*material, true), distanceSquared, INVALID_CLOTH_VERTEX, firstPerson });
                 mVisibleSkinned.push_back({ cmd.Transform, cmd.SkinOffset, {} });
             }
         }
@@ -792,6 +754,9 @@ namespace Surge
     {
         std::sort(items.begin(), items.end(), [](const DrawItem& a, const DrawItem& b)
         {
+            // First person meshes before the world: they cover a good part of it, which then isn't shaded
+            if(a.FirstPerson != b.FirstPerson)
+                return a.FirstPerson;
             // Pipeline first, then material (descriptor set binds), mesh (vertex/index buffer binds) and submesh (instancing runs)
             if(a.Variant_ != b.Variant_)
                 return a.Variant_ < b.Variant_;
@@ -799,7 +764,9 @@ namespace Surge
                 return a.Material_ < b.Material_;
             if(a.Mesh_ != b.Mesh_)
                 return a.Mesh_ < b.Mesh_;
-            return a.SubmeshIndex < b.SubmeshIndex;
+            if(a.SubmeshIndex != b.SubmeshIndex)
+                return a.SubmeshIndex < b.SubmeshIndex;
+            return a.ClothVertex < b.ClothVertex; // Keeps the plain instances of the submesh together
         });
     }
 
@@ -808,7 +775,7 @@ namespace Surge
         for(Uint i = 0; i < static_cast<Uint>(sortedItems.size()); i++)
         {
             const DrawItem& item = sortedItems[i];
-            const InstancedDraw draw = { item.Material_, item.Mesh_, item.SubmeshIndex, i, 1, item.Variant_, item.DistanceSquared };
+            const InstancedDraw draw = { item.Material_, item.Mesh_, item.SubmeshIndex, i, 1, item.Variant_, item.DistanceSquared, item.ClothVertex, item.FirstPerson };
             if(GetSurface(item.Variant_) == SurfaceType::TRANSLUCENT)
             {
                 mTranslucentDraws.push_back(draw); // Its place in the blend order is its own
@@ -818,7 +785,8 @@ namespace Surge
             if(!draws.empty())
             {
                 InstancedDraw& last = draws.back();
-                if(last.Material_ == item.Material_ && last.Mesh_ == item.Mesh_ && last.SubmeshIndex == item.SubmeshIndex)
+                if(last.Material_ == item.Material_ && last.Mesh_ == item.Mesh_ && last.SubmeshIndex == item.SubmeshIndex && last.ClothVertex == item.ClothVertex &&
+                   last.FirstPerson == item.FirstPerson)
                 {
                     last.InstanceCount++; // Same material, so the same variant
                     continue;
@@ -839,36 +807,47 @@ namespace Surge
         UpdateShadowDescriptors(ctx, blackBoard, shading);
         UpdateEnvironmentDescriptors(ctx, blackBoard, shading);
         UpdateLocalShadowDescriptors(ctx, blackBoard, shading);
-        UpdateProbes(ctx, blackBoard, shading);
         UpdateSkinDescriptors(ctx, blackBoard);
         UploadLights(ctx, blackBoard);
 
         mFrameVariant = blackBoard.Submissions.Env.HasFog() ? VARIANT_FOG : 0;
         mNeededVariants = 0;
         mTranslucentDraws.clear();
+        mClothBuffer = blackBoard.Resources.ClothBuffer;
         BuildDrawList(ctx, blackBoard);
         BuildSkinnedDrawList(ctx, blackBoard);
-        std::sort(mTranslucentDraws.begin(), mTranslucentDraws.end(), [](const InstancedDraw& a, const InstancedDraw& b) { return a.DistanceSquared > b.DistanceSquared; });
+        std::sort(mTranslucentDraws.begin(), mTranslucentDraws.end(), [](const InstancedDraw& a, const InstancedDraw& b)
+        {
+            if(a.FirstPerson != b.FirstPerson)
+                return b.FirstPerson; // In front of every other one
+            return a.DistanceSquared > b.DistanceSquared;
+        });
         for(uint32_t needed = mNeededVariants; needed != 0; needed &= needed - 1)
             RequirePipeline(mShadingModel, static_cast<Variant>(std::countr_zero(needed)), blackBoard.Resources.MainFramebuffer);
         blackBoard.HasSceneGeometry = !mDraws.empty() || !mSkinnedDraws.empty() || !mTranslucentDraws.empty();
+        // Sorted to the front. Translucent ones write no depth
+        blackBoard.HasFirstPersonDepth = (!mDraws.empty() && mDraws.front().FirstPerson) || (!mSkinnedDraws.empty() && mSkinnedDraws.front().FirstPerson);
     }
 
     void GeometryPass::Execute(const FrameContext& ctx, const FrameBlackboard&)
     {
         SURGE_PROFILE_FUNC("GeometryPass::Execute");
-        DrawRuns(ctx, mDraws);
-        DrawRuns(ctx, mSkinnedDraws);
+        DrawRuns(ctx, mDraws, "Static Meshes");
+        DrawRuns(ctx, mSkinnedDraws, "Skinned Meshes");
     }
 
     void GeometryPass::DrawTranslucent(const FrameContext& ctx)
     {
         SURGE_PROFILE_FUNC("GeometryPass::DrawTranslucent");
-        DrawRuns(ctx, mTranslucentDraws);
+        DrawRuns(ctx, mTranslucentDraws, "Translucent Meshes");
     }
 
-    void GeometryPass::DrawRuns(const FrameContext& ctx, const Vector<InstancedDraw>& draws)
+    void GeometryPass::DrawRuns(const FrameContext& ctx, const Vector<InstancedDraw>& draws, const char* label)
     {
+        if(draws.empty())
+            return;
+
+        mRHI->CmdBeginDebugLabel(ctx, label);
         const ShadingPipelines& shading = GetActiveShading();
         PushConstantData pushConstants = {};
         pushConstants.LightCount = mUploadedLightCount;
@@ -877,14 +856,23 @@ namespace Surge
         Variant boundVariant = VARIANT_COUNT; // None
         const Material* boundMaterial = nullptr;
         const Mesh* boundMesh = nullptr;
+        bool boundCloth = false;
+        bool boundFirstPerson = false;
         for(const InstancedDraw& draw : draws)
         {
+            if(draw.FirstPerson != boundFirstPerson)
+            {
+                SetDepthRange(ctx, draw.FirstPerson);
+                boundFirstPerson = draw.FirstPerson;
+                boundVariant = VARIANT_COUNT; // The other camera's set 0
+            }
+
             if(draw.Variant_ != boundVariant)
             {
                 // Static and skinned pipelines differ in set 0, which disturbs the sets above it: all of them are bound again
                 pipeline = shading.Variants[draw.Variant_];
                 mRHI->CmdBindPipeline(ctx, pipeline);
-                mRHI->CmdBindDescriptorSet(ctx, pipeline, (draw.Variant_ & VARIANT_SKINNED) != 0 ? mSkinnedFrameDescriptorSet : mFrameDescriptorSet, DescriptorSetSlot::ZERO);
+                mRHI->CmdBindDescriptorSet(ctx, pipeline, ((draw.Variant_ & VARIANT_SKINNED) != 0 ? mSkinnedFrameDescriptorSets : mFrameDescriptorSets)[draw.FirstPerson ? 1 : 0], DescriptorSetSlot::ZERO);
                 mRHI->CmdBindDescriptorSet(ctx, pipeline, shading.LightingSet, DescriptorSetSlot::TWO);
                 mRHI->CmdPushConstants(ctx, pipeline, ShaderType::VERTEX | ShaderType::FRAGMENT, 0, sizeof(PushConstantData), &pushConstants);
                 boundVariant = draw.Variant_;
@@ -897,16 +885,27 @@ namespace Surge
                 boundMaterial = draw.Material_;
             }
 
-            if(draw.Mesh_ != boundMesh)
+            const bool cloth = draw.ClothVertex != INVALID_CLOTH_VERTEX;
+            if(draw.Mesh_ != boundMesh || cloth != boundCloth)
             {
-                mRHI->CmdBindVertexBuffer(ctx, draw.Mesh_->GetVertexBuffer());
+                mRHI->CmdBindVertexBuffer(ctx, cloth ? mClothBuffer : draw.Mesh_->GetVertexBuffer());
                 mRHI->CmdBindIndexBuffer(ctx, draw.Mesh_->GetIndexBuffer());
                 boundMesh = draw.Mesh_;
+                boundCloth = cloth;
             }
 
             const Submesh& submesh = draw.Mesh_->GetSubmeshes()[draw.SubmeshIndex];
-            mRHI->CmdDrawIndexed(ctx, submesh.IndexCount, draw.InstanceCount, submesh.BaseIndex, submesh.BaseVertex, draw.FirstInstance);
+            mRHI->CmdDrawIndexed(ctx, submesh.IndexCount, draw.InstanceCount, submesh.BaseIndex, cloth ? draw.ClothVertex : submesh.BaseVertex, draw.FirstInstance);
         }
+
+        if(boundFirstPerson)
+            SetDepthRange(ctx, false); // The sky, the sprites and the particles draw next in this render pass
+        mRHI->CmdEndDebugLabel(ctx);
+    }
+
+    void GeometryPass::SetDepthRange(const FrameContext& ctx, bool firstPerson)
+    {
+        mRHI->CmdSetViewport(ctx, 0, 0, mSceneSize.x, mSceneSize.y, 0.0f, firstPerson ? FrameBlackboard::FIRST_PERSON_DEPTH : 1.0f);
     }
 
     void GeometryPass::Resize(Uint width, Uint height, FrameBlackboard& blackBoard)
@@ -975,8 +974,6 @@ namespace Surge
                 ImGui::Dummy(ImVec2(static_cast<float>(columns) * CELL, static_cast<float>(rows) * CELL));
             }
         }
-        if(mProbesActive)
-            ImGui::Text("Light probes: %u volumes, %u probes", static_cast<Uint>(blackBoard.Submissions.BakedLighting->GetVolumes().size()), static_cast<Uint>(blackBoard.Submissions.BakedLighting->GetProbes().size()));
         ImGui::Text("Depth: %s", blackBoard.Resources.IsSampleable(GraphImage::MAIN_DEPTH) ? "sampled" : "lazily allocated (nothing samples it)");
     }
 
@@ -993,18 +990,17 @@ namespace Surge
             mRHI->DestroyBuffer(mInstanceBuffers[i]);
             mRHI->DestroyBuffer(mSkinnedInstanceBuffers[i]);
             mRHI->DestroyBuffer(blackBoard.Resources.ShadowUBOs[i]);
-            if(!mProbeParamsUBOs[i].IsNull())
-                mRHI->DestroyBuffer(mProbeParamsUBOs[i]);
             for(BufferHandle buffer : { mClusterLightBuffers[i], mClusterGridBuffers[i], mClusterIndexBuffers[i], mClusterUBOs[i] })
             {
                 if(!buffer.IsNull())
                     mRHI->DestroyBuffer(buffer);
             }
         }
-        if(!mEmptyProbeBuffer.IsNull())
-            mRHI->DestroyBuffer(mEmptyProbeBuffer);
 
-        mRHI->DestroyDescriptorSet(mFrameDescriptorSet);
-        mRHI->DestroyDescriptorSet(mSkinnedFrameDescriptorSet);
+        for(Uint camera = 0; camera < CAMERA_COUNT; camera++)
+        {
+            mRHI->DestroyDescriptorSet(mFrameDescriptorSets[camera]);
+            mRHI->DestroyDescriptorSet(mSkinnedFrameDescriptorSets[camera]);
+        }
     }
 }

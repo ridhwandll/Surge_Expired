@@ -64,8 +64,7 @@ namespace Surge
         for(const RenderPass* pass : mOrder)
         {
             [[maybe_unused]] const GraphImageMask early = pass->GetDeclaredReads() & writtenAnywhere & ~writtenBefore;
-            SG_ASSERT(early == 0, "[RenderGraph] {} samples {} before the pass that writes it, register it later", pass->GetName(),
-                      GraphImageToString(static_cast<GraphImage>(std::countr_zero(early))));
+            SG_ASSERT(early == 0, "[RenderGraph] {} samples {} before the pass that writes it, register it later", pass->GetName(), GraphImageToString(static_cast<GraphImage>(std::countr_zero(early))));
             SG_ASSERT(pass->ManagesOwnExecution() || (pass->GetDeclaredReads() & pass->GetAttachments()) == 0, "[RenderGraph] {} samples its own attachment", pass->GetName());
             writtenBefore |= pass->GetWrites();
         }
@@ -82,8 +81,7 @@ namespace Surge
         if(!mResizePending && ClampScale(mBlackboard.Settings.RenderScale) != mTargetScale)
             Resize(mOutputSize.x, mOutputSize.y);
 
-        // What every active pass may sample under this frame's settings: a lazily allocated target turns into a real image (or back)
-        // before anything prepares, so the passes rewrite their descriptors in Prepare
+        // What every active pass may sample under this frame's settings: a lazily allocated target turns into a real image (or back) before anything prepares, so the passes rewrite their descriptors in Prepare
         GraphImageMask possibleReads = 0;
         for(size_t i = 0; i < mOrder.size(); i++)
         {
@@ -95,6 +93,7 @@ namespace Surge
 
         mBlackboard.HasSceneGeometry = false; // Set by GeometryPass::Prepare and SMAAPass::Prepare, they stay false when the pass is disabled
         mBlackboard.HasAntiAliasedColor = false;
+        mBlackboard.HasFirstPersonDepth = false;
         for(RenderPass* pass : mOrder)
         {
             if(IsActive(*pass))
@@ -150,8 +149,7 @@ namespace Surge
             const GraphImageMask attachments = (selfManaged || swapchain) ? 0 : pass->GetAttachments();
             SG_ASSERT(selfManaged || swapchain || attachments != 0, "[RenderGraph] {} draws inside the graph's render pass without attachments", pass->GetName());
 
-            const bool merge = open >= 0 && !selfManaged && !mPlan.Steps[open].SelfManaged && mPlan.Steps[open].Swapchain == swapchain &&
-                               mPlan.Steps[open].Attachments == attachments;
+            const bool merge = open >= 0 && !selfManaged && !mPlan.Steps[open].SelfManaged && mPlan.Steps[open].Swapchain == swapchain && mPlan.Steps[open].Attachments == attachments;
             if(!merge)
             {
                 GraphStep& step = mPlan.Steps.emplace_back();
@@ -219,9 +217,13 @@ namespace Surge
             RenderPass* pass = mPlan.Passes[step.FirstPass + i];
             if(timePasses)
                 mRHI->CmdBeginGPUScope(ctx, pass->GetName());
+            else
+                mRHI->CmdBeginDebugLabel(ctx, pass->GetName()); // Not timed, still named in RenderDoc
             pass->Execute(ctx, mBlackboard);
             if(timePasses)
                 mRHI->CmdEndGPUScope(ctx);
+            else
+                mRHI->CmdEndDebugLabel(ctx);
         }
 
         if(step.Swapchain)
@@ -311,8 +313,7 @@ namespace Surge
             {
                 [[maybe_unused]] const OwnedTarget* owned = FindOwnedTarget(slot);
                 SG_ASSERT(owned, "[RenderGraph] {} draws into {}, which no pass declared as a target", pass->GetName(), GraphImageToString(slot));
-                SG_ASSERT(!owned || owned->Desc.Size == FindOwnedTarget(static_cast<GraphImage>(std::countr_zero(attachments)))->Desc.Size,
-                          "[RenderGraph] {}'s attachments have different sizes", pass->GetName());
+                SG_ASSERT(!owned || owned->Desc.Size == FindOwnedTarget(static_cast<GraphImage>(std::countr_zero(attachments)))->Desc.Size, "[RenderGraph] {}'s attachments have different sizes", pass->GetName());
             });
 
             const FramebufferHandle framebuffer = GetFramebuffer(target, attachments);

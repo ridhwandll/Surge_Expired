@@ -81,6 +81,7 @@ namespace Surge
             { "rigidbody", [](Entity e) { return e.HasComponent<RigidbodyComponent>(); } },
             { "character", [](Entity e) { return e.HasComponent<CharacterControllerComponent>(); } },
             { "joint", [](Entity e) { return e.HasComponent<JointComponent>(); } },
+            { "cloth", [](Entity e) { return e.HasComponent<ClothComponent>(); } },
             { "collider", [](Entity e) {
                   return e.HasComponent<BoxColliderComponent>() || e.HasComponent<SphereColliderComponent>() || e.HasComponent<CapsuleColliderComponent>() ||
                          e.HasComponent<CylinderColliderComponent>() || e.HasComponent<ConvexColliderComponent>() || e.HasComponent<MeshColliderComponent>();
@@ -384,7 +385,6 @@ namespace Surge
         item("Directional Light", CreateKind::DIRECTIONAL_LIGHT);
         item("Point Light", CreateKind::POINT_LIGHT);
         item("Spot Light", CreateKind::SPOT_LIGHT);
-        item("Light Probe Volume", CreateKind::LIGHT_PROBE_VOLUME);
         item("Text", CreateKind::TEXT);
         item("UI Canvas", CreateKind::UI_CANVAS);
         item("Audio Source", CreateKind::AUDIO_SOURCE);
@@ -855,12 +855,6 @@ namespace Surge
                 entity.GetComponent<TransformComponent>().Rotation = { 90.0f, 0.0f, 0.0f }; // +Z down: a ceiling lamp
                 break;
             }
-            case CreateKind::LIGHT_PROBE_VOLUME:
-                // (Rid) Raised by half its height, so a volume created at the origin sits on the floor instead of half below it
-                mSceneContext->CreateEntity(entity, "Light Probe Volume");
-                entity.AddComponent<LightProbeVolumeComponent>();
-                entity.GetComponent<TransformComponent>().Position.y += entity.GetComponent<LightProbeVolumeComponent>().Size.y * 0.5f;
-                break;
             case CreateKind::TEXT:
                 mSceneContext->CreateEntity(entity, "Text");
                 entity.AddComponent<TextComponent>();

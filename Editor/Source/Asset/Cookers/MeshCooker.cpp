@@ -7,6 +7,8 @@
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Mesh/MeshFormat.hpp"
 #include "Asset/AssetDatabase.hpp"
+#include "Asset/ImportSettings.hpp"
+#include "Asset/Cookers/Texture2DCooker.hpp"
 
 #include <cgltf.h>
 #include <meshoptimizer.h>
@@ -116,7 +118,7 @@ namespace Surge
         cgltf_accessor* normalAccessor = nullptr;
         cgltf_accessor* tangentAccessor = nullptr;
         cgltf_accessor* texcoordAccessor = nullptr;
-        [[maybe_unused]] cgltf_accessor* colorAccessor = nullptr;
+        cgltf_accessor* colorAccessor = nullptr;
 
         for(size_t a = 0; a < prim.attributes_count; a++)
         {
@@ -126,7 +128,9 @@ namespace Surge
                 case cgltf_attribute_type_position: posAccessor = attr.data; break;
                 case cgltf_attribute_type_normal: normalAccessor = attr.data; break;
                 case cgltf_attribute_type_tangent: tangentAccessor = attr.data; break;
-                case cgltf_attribute_type_color: colorAccessor = attr.data; break;
+                case cgltf_attribute_type_color:
+                    if(attr.index == 0) colorAccessor = attr.data;
+                    break;
                 case cgltf_attribute_type_texcoord:
                     if(attr.index == 0) texcoordAccessor = attr.data;
                     break;
@@ -178,6 +182,18 @@ namespace Surge
 
             submesh.BoundingBox.Min = glm::min(v.Position, submesh.BoundingBox.Min);
             submesh.BoundingBox.Max = glm::max(v.Position, submesh.BoundingBox.Max);
+        }
+
+        // Primitives without colors read as white next to ones with them
+        if(colorAccessor || !outSpec.VertexColors.empty())
+        {
+            outSpec.VertexColors.resize(outSpec.Vertices.size(), 255);
+            for(size_t i = 0; colorAccessor && i < std::min(posAccessor->count, colorAccessor->count); i++)
+            {
+                float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                cgltf_accessor_read_float(colorAccessor, i, color, 4);
+                outSpec.VertexColors[submesh.BaseVertex + i] = static_cast<uint8_t>(glm::clamp(color[0], 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
         }
 
         const size_t firstTriangle = outSpec.Indices.size();
@@ -768,10 +784,38 @@ namespace Surge
         return imagePath;
     }
 
+    // (Rid) glTF says what an image is for, its file name may not (Sponza's are numbers): a data map (normal, metallic-roughness) whose name
+    // reads as a color texture to Texture2DCooker::IsLinearColorSpace gets LINEAR in its .import before it is cooked. Read as sRGB, a flat
+    // normal (0.5) decodes to 0.21: every normal tilts ~40 degrees the same way. The user's own choice (SRGB/LINEAR) is kept, and so is an image
+    // the file also uses as a color (base color, emission). The .import is an input of the texture's freshness: a cooked one re-cooks on load
+    static void MarkLinearDataImage(const Path& absTexturePath)
+    {
+        if(Texture2DCooker::IsLinearColorSpace(absTexturePath.string()))
+            return;
+        ImportSettings settings = ImportSettings::Load(absTexturePath);
+        if(settings.TextureColorSpace != ImportSettings::ColorSpace::AUTO)
+            return;
+        settings.TextureColorSpace = ImportSettings::ColorSpace::LINEAR;
+        if(ImportSettings::Save(absTexturePath, settings))
+            Log<Severity::Info>("[MeshCooker] '{}' is a data map (normal or metallic-roughness): imported as linear", absTexturePath.filename().string());
+    }
+
     static void ExtractMaterials(const String& absPath, cgltf_data* data, MeshSpecification& spec)
     {
         AssetManager* assetManager = Core::GetAssetManager();
         bool importedTextures = false;
+
+        // Images a material reads as color: never switched to linear even when another one uses them as data
+        Vector<const cgltf_image*> colorImages;
+        for(size_t i = 0; i < data->materials_count; i++)
+        {
+            const cgltf_material& mat = data->materials[i];
+            for(const cgltf_texture* texture : { mat.pbr_metallic_roughness.base_color_texture.texture, mat.emissive_texture.texture })
+            {
+                if(texture && texture->image)
+                    colorImages.push_back(texture->image);
+            }
+        }
 
         auto SetMaterialTexture = [&](const Path& meshPath, cgltf_texture_view& texView, Ref<Material>& material, const String& texName, const char* usage) -> bool {
             if(!texView.texture || !texView.texture->image)
@@ -791,6 +835,11 @@ namespace Surge
 
             if(absTexturePath.empty())
                 return false;
+
+            const bool dataMap = strcmp(usage, "Normal") == 0 || strcmp(usage, "MetallicRoughness") == 0;
+            if(dataMap && image->uri && !image->buffer_view && strncmp(image->uri, "data:", 5) != 0 &&
+               std::find(colorImages.begin(), colorImages.end(), image) == colorImages.end())
+                MarkLinearDataImage(absTexturePath); // Extracted images carry their usage in their name already
 
             const Path relTexturePath = absTexturePath.lexically_relative(Path(assetManager->GetAssetsDirectory()));
             if(relTexturePath.empty() || *relTexturePath.begin() == "..")
@@ -888,6 +937,13 @@ namespace Surge
     static const float* PositionOf(const Vertex& v) { return &v.Position.x; }
     static const float* PositionOf(const SkinnedVertex& v) { return &v.Base.Position.x; }
 
+    struct ColoredVertex // Every stream of a vertex, only while the mesh is optimized
+    {
+        SkinnedVertex Base;
+        Uint Color;
+    };
+    static const float* PositionOf(const ColoredVertex& v) { return PositionOf(v.Base); }
+
     template <typename V>
     static void OptimizeSubmeshes(Vector<Submesh>& submeshes, Vector<Index>& allIndices, V* allVertices)
     {
@@ -917,6 +973,26 @@ namespace Surge
 
     static void OptimizeMesh(MeshSpecification& spec)
     {
+        // Vertex colors: two vertices that only differ in how freely they move must not merge either
+        if(!spec.VertexColors.empty())
+        {
+            const bool skinned = !spec.Skin.empty();
+            Vector<ColoredVertex> vertices(spec.Vertices.size());
+            for(size_t i = 0; i < vertices.size(); i++)
+                vertices[i] = { { spec.Vertices[i], skinned ? spec.Skin[i] : VertexSkin {} }, spec.VertexColors[i] };
+
+            OptimizeSubmeshes(spec.Submeshes, spec.Indices, vertices.data());
+
+            for(size_t i = 0; i < vertices.size(); i++)
+            {
+                spec.Vertices[i] = vertices[i].Base.Base;
+                spec.VertexColors[i] = static_cast<uint8_t>(vertices[i].Color);
+                if(skinned)
+                    spec.Skin[i] = vertices[i].Base.Skin;
+            }
+            return;
+        }
+
         if(spec.Skin.empty())
         {
             OptimizeSubmeshes(spec.Submeshes, spec.Indices, spec.Vertices.data());
@@ -984,8 +1060,7 @@ namespace Surge
         const size_t target = std::min(indices.size(), MAX_OCCLUDER_TRIANGLES * 3);
         Vector<uint32_t> simplified(indices.size());
         float resultError = 0.0f;
-        simplified.resize(meshopt_simplify(simplified.data(), indices.data(), indices.size(), &positions[0].x, positions.size(), sizeof(glm::vec3),
-                                           target, MAX_ERROR, meshopt_SimplifyLockBorder, &resultError));
+        simplified.resize(meshopt_simplify(simplified.data(), indices.data(), indices.size(), &positions[0].x, positions.size(), sizeof(glm::vec3), target, MAX_ERROR, meshopt_SimplifyLockBorder, &resultError));
         if(simplified.empty() || simplified.size() > MAX_OCCLUDER_TRIANGLES * 3)
             return;
 

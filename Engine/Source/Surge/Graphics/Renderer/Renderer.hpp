@@ -40,7 +40,7 @@ namespace Surge
         void Shutdown();
         void OnEvent(Event& e);
 
-        void BeginFrame(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar);
+        void BeginFrame(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, const FirstPersonCamera& firstPerson = {});
         void EndFrame();
 
         FORCEINLINE void SubmitQuad(const glm::mat4& transform, const glm::vec4& color, bool billboard = false, ImageHandle texture = ImageHandle::Invalid())
@@ -59,17 +59,23 @@ namespace Surge
                                                          .LineSpacing = lineSpacing, .Alignment = alignment, .VerticalAlignment = vAlignment, .Italic = italic, .Underline = underline, .Billboard = billboard,
                                                           .EnableShadow = enableShadow, .ShadowOffset = shadowOffset, .ShadowColor = shadowColor, .FontAsset = font });
         }
-        FORCEINLINE void SubmitMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow)
+        FORCEINLINE void SubmitMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow) { SubmitMeshWithoutSlot(transform, mesh, dropShadow, NO_MATERIAL_SLOT); }
+        // The mesh without the submeshes of one material slot (SubmitCloth draws those), NO_MATERIAL_SLOT = all of it
+        FORCEINLINE void SubmitMeshWithoutSlot(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, int hiddenSlot, MeshSubmitFlags flags = MeshSubmitFlags::NONE)
         {
             if(mesh->IsSkinned()) // Skinned vertex layout: without an animator it shows its rest pose
-                SubmitSkinnedMesh(transform, mesh, dropShadow, mesh->GetRestPalette().data(), static_cast<Uint>(mesh->GetRestPalette().size()), mesh->GetRestBounds());
+                SubmitSkinnedMesh(transform, mesh, dropShadow, mesh->GetRestPalette().data(), static_cast<Uint>(mesh->GetRestPalette().size()), mesh->GetRestBounds(), hiddenSlot, flags);
             else
-                mMainRenderGraph.GetBlackboard().Submissions.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow });
+                mMainRenderGraph.GetBlackboard().Submissions.MeshList.emplace_back(MeshSubmitCmd { .Transform = transform, .Mesh_ = mesh, .DropShadow = dropShadow, .Flags = flags, .MaterialSlot = hiddenSlot });
         }
         // A skinned mesh drawn with a palette (one SkinMatrix per palette entry of its skeleton) and the model space bounds of that pose.
         // Returns the palette's offset in the frame's skin matrices, INVALID_SKIN_OFFSET when the frame's budget (FrameBlackboard::Animation)
         // is used up: nothing is drawn then
-        Uint SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds);
+        Uint SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds, int hiddenSlot = NO_MATERIAL_SLOT,
+                               MeshSubmitFlags flags = MeshSubmitFlags::NONE);
+        // The submeshes of 'materialSlot' (NO_MATERIAL_SLOT: all) with other vertices: world space, the vertices of each submesh one after the
+        // other. They are read at EndFrame. version: changes when they do (cached shadows)
+        void SubmitCloth(const Mesh* mesh, int materialSlot, const Vector<Vertex>& vertices, const AABB& worldBounds, Uint version, bool dropShadow, MeshSubmitFlags flags = MeshSubmitFlags::NONE);
         // id: stable across frames (the entity), keys the cached local shadow tiles. castShadows: point/spot lights that may get a local shadow
         FORCEINLINE void SubmitLight(const Light& light) { SubmitLight(light, 0, false, 1.0f); }
         FORCEINLINE void SubmitLight(const Light& light, Uint id, bool castShadows, float shadowBias)
@@ -95,10 +101,6 @@ namespace Surge
             env.HasEnvironment = true;
             mMainRenderGraph.GetBlackboard().Submissions.Env = std::move(env);
         }
-        // (Rid) The Environment's baked probes, every frame with SubmitEnvironment (null = none). The caller keeps the asset alive (a Ref
-        // in the EnvironmentComponent) until the frame ends
-        FORCEINLINE void SubmitBakedLighting(const LightingData* data) { mMainRenderGraph.GetBlackboard().Submissions.BakedLighting = data; }
-
         void OnWindowResize(Uint width, Uint height);
         void OnSurfaceDestroyed() { mRHI->OnSurfaceDestroyed(); }
         void OnSurfaceCreated(Window* window) { mRHI->OnSurfaceCreated(window); }
@@ -147,7 +149,7 @@ namespace Surge
         RenderViewID CreateView(const RenderViewDesc& desc);
         void DestroyView(RenderViewID id);
         void ResizeView(RenderViewID id, Uint width, Uint height); // Applied at frame end, the view is not drawn before its first size
-        void SetViewCamera(RenderViewID id, const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar);
+        void SetViewCamera(RenderViewID id, const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, const FirstPersonCamera& firstPerson = {});
         void RequestViewRender(RenderViewID id);                   // Every frame the view is on screen, draws it in the next EndFrame (ImGui runs after the views)
         uint64_t GetViewImGuiID(RenderViewID id) const;
         bool HasViewOutput(RenderViewID id) const; // The current targets were drawn at least once: the image can be shown (sampled)
@@ -184,6 +186,7 @@ namespace Surge
             glm::mat4 ViewMatrix = glm::mat4(1.0f);
             glm::mat4 ProjectionMatrix = glm::mat4(1.0f);
             glm::vec2 NearFar = { 0.1f, 1000.0f };
+            FirstPersonCamera FirstPerson;
             bool HasCamera = false;
             bool HasOutput = false; // Cleared when the targets are (re)created, they hold garbage in an undefined layout until drawn
             bool RenderRequested = false;
@@ -209,8 +212,12 @@ namespace Surge
         void CreateSkinBuffers(FrameBlackboard& blackBoard, const String& debugName);
         void DestroySkinBuffers(FrameBlackboard& blackBoard);
         void UploadSkinMatrices(FrameBlackboard& blackBoard);
+        void UploadClothVertices(); // Once per frame, every graph draws from the same buffer
 
-        void UploadFrameUBO(const FrameBlackboard& blackBoard); // Camera + fog, after the environment is set
+        // Camera + fog, one for the frame's camera and one for its first person meshes
+        void CreateFrameUBOs(FrameBlackboard& blackBoard, const String& debugName);
+        void DestroyFrameUBOs(FrameBlackboard& blackBoard);
+        void UploadFrameUBOs(const FrameBlackboard& blackBoard); // After the environment is set
 
     private:
         FrameContext mCurrentFrameCtx;
@@ -222,6 +229,8 @@ namespace Surge
 
         glm::uvec2 mScreenSize = { 0, 0 };
         RenderGraph mMainRenderGraph;
+        BufferHandle mClothBuffers[RHISettings::FRAMES_IN_FLIGHT]; // Created by the first cloth, grown by doubling
+        Uint mClothBufferCapacity[RHISettings::FRAMES_IN_FLIGHT] = {}; // In vertices
         EnvironmentMap mEnvironmentMap; // The scene's: the main graph and every non isolated view sample it
 
         RenderProfile mRenderProfile = PLATFORM_RENDER_PROFILE;

@@ -12,7 +12,7 @@ namespace Surge
     {
         // Exported games: Internal/Project.rPROJ in the assets directory, written by the Editor's export. The Editor's source is <Name>.surgeproj (JSON)
         static constexpr const char* COOKED_FILE_NAME = "Internal/Project.rPROJ";
-        static constexpr uint16_t COOKED_VERSION = 3; // 2: PhysicsSettings::MaxBodies, 3: AudioSettings
+        static constexpr uint16_t COOKED_VERSION = 4; // 2: PhysicsSettings::MaxBodies, 3: AudioSettings, 4: cloth budgets
 
         String Name;
         String Version;

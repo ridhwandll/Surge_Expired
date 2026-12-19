@@ -39,6 +39,7 @@ namespace Surge::ScriptBinding
         stats.raw_set("PhysicsMs", timings.PhysicsMs, "PhysicsMaxMs", timings.PhysicsMaxMs, "PhysicsSteps", timings.PhysicsStepsPerFrame,
                       "PhysicsBodies", counters.PhysicsBodies, "PhysicsActiveBodies", counters.PhysicsActiveBodies,
                       "PhysicsQueries", timings.PhysicsQueriesPerFrame, "PhysicsCharacters", counters.PhysicsCharacters, "PhysicsJoints", counters.PhysicsJoints,
+                      "PhysicsCloths", counters.PhysicsCloths, "PhysicsClothVertices", counters.PhysicsClothVertices,
                       "RenderMs", timings.RenderMs, "RenderMaxMs", timings.RenderMaxMs, "AudioSounds", counters.AudioSounds,
                       "AudioMemoryMB", counters.AudioDecodedMB, "ProcessMemoryMB", counters.ProcessMemoryMB, "LoadedAssets", counters.LoadedAssetCount,
                       "ScriptInstances", counters.ScriptInstances);

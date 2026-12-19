@@ -105,6 +105,7 @@ namespace Surge
         //TODO: Remove
         mVertices = std::move(spec.Vertices);
         mIndices = std::move(spec.Indices);
+        mVertexColors = std::move(spec.VertexColors);
         if(mSkeleton.IsValid())
             mSkin = std::move(spec.Skin);
     }

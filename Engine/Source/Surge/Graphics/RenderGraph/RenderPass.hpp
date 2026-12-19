@@ -8,12 +8,14 @@
 
 namespace Surge
 {
-    // A pass's label: GPU timing scopes and the Diagnostics colors go by it. The execution order is this enum's, then AddPass order
+    // (Rid) The execution order is this enum's value, then AddPass order inside one pass group, example:
+    // Between groups: the order of the values in the enum. SHADOW is listed before MAIN_SCENE, so shadow passes always run first, even if you added them last.
+    // Inside the same group : the order you called AddPass.
     enum class PassGroup : uint8_t
     {
         SHADOW,
         MAIN_SCENE,
-        ANTI_ALIASING,     // Desktop SMAA, over the finished main pass color
+        ANTI_ALIASING,
         AMBIENT_OCCLUSION,
         BLOOM,
         POST_PROCESS,
@@ -101,9 +103,9 @@ namespace Surge
         PassGroup mGroup = PassGroup::MAIN_SCENE;
 
         // (Rid) Declarations, constant for the pass's life: the graph derives barriers and store ops from them every frame
-        GraphImageMask mReads = 0;       // Sampled (the most it may sample, GetReads narrows it per frame)
-        GraphImageMask mWrites = 0;      // Written by a self managed pass, left in any layout: the graph transitions them for later readers
-        GraphImageMask mAttachments = 0; // Drawn into inside the graph's render pass: consecutive passes with the same attachments share one
+        GraphImageMask mReads = 0;         // Sampled (the most it may sample, GetReads narrows it per frame)
+        GraphImageMask mWrites = 0;        // Written by a self managed pass, left in any layout: the graph transitions them for later readers
+        GraphImageMask mAttachments = 0;   // Drawn into inside the graph's render pass: consecutive passes with the same attachments share one
         bool mManagesOwnExecution = false; // Begins its own render passes / dispatches in Execute (internal chains), never inside the graph's
         bool mDrawsIntoSwapchain = false;  // Draws into the swapchain render pass (SwapchainPass: ImGui)
         Vector<GraphTargetDesc> mTargets;  // Created, resized and destroyed by the graph

@@ -19,6 +19,18 @@ namespace Surge
         glm::mat4 ToMatrix() const;
     };
 
+    // How the game's camera draws first person meshes (MeshComponent::FirstPerson): through their own field of view and near plane, and
+    // from the camera without its shake, so the player's hands keep still on a shaking screen. Not Enabled (the Editor's Scene views,
+    // orthographic cameras): they draw like any other mesh
+    struct FirstPersonCamera
+    {
+        static constexpr float NEAR_CLIP = 0.01f; // The world's near plane would cut arms that reach past the eye
+
+        bool Enabled = false;
+        glm::mat4 View { 1.0f };
+        glm::mat4 Projection { 1.0f };
+    };
+
     // Easing curves of camera blends, dolly moves and dialogue cuts, the shapes of Lua's Math.Easing. Saved as an int: append only
     enum class CameraEasing : int
     {

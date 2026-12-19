@@ -269,6 +269,7 @@ namespace Surge
             HashBytes(hash, &caster.SubmeshIndex, sizeof(caster.SubmeshIndex));
             HashBytes(hash, &caster.Transform, sizeof(caster.Transform));
             HashBytes(hash, &caster.Variant, sizeof(caster.Variant));
+            HashBytes(hash, &caster.ClothVersion, sizeof(caster.ClothVersion)); // Stays the same while a cloth rests
             if(caster.Cutout) // Its holes: a script fading Opacity or AlphaCutoff reshapes the shadow
                 HashBytes(hash, caster.Cutout->GetCPUData().As<Byte>(), caster.Cutout->GetCPUData().GetSize());
             if(caster.IsSkinned())
@@ -333,7 +334,7 @@ namespace Surge
                     mSkinnedInstanceData.push_back({ caster.Transform, caster.SkinOffset, {} });
                 else
                     mInstanceData.push_back(caster.Transform);
-                mDraws.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, instance, 1, caster.Variant });
+                mDraws.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, instance, 1, caster.Variant, caster.ClothVertex });
             }
             tile.DrawCount = static_cast<Uint>(mDraws.size()) - tile.FirstDraw;
             mTileDraws.push_back(tile);
@@ -432,7 +433,7 @@ namespace Surge
         mRHI->CmdTransitionImageLayout(ctx, blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS), ImageUsage::DEPTH_ATTACHMENT); // LOAD expects the attachment layout
         mRHI->CmdBeginRenderPass(ctx, mFramebuffer);
 
-        ShadowDrawRecorder recorder(mRHI, ctx, mPipelines, mInstanceSet, mSkinnedInstanceSet, { .Constant = settings.DepthBiasConstant, .Slope = settings.DepthBiasSlope });
+        ShadowDrawRecorder recorder(mRHI, ctx, mPipelines, mInstanceSet, mSkinnedInstanceSet, blackBoard.Resources.ClothBuffer, { .Constant = settings.DepthBiasConstant, .Slope = settings.DepthBiasSlope });
         for(const TileDraw& tile : mTileDraws)
         {
             const Uint x = (tile.Tile % LOCAL_SHADOW_TILES_PER_ROW) * mTileSize;

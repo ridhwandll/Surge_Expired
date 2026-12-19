@@ -130,14 +130,16 @@ namespace Surge
         UpdateDescriptors(ctx, blackBoard.Resources);
     }
 
-    void SMAAPass::RecordStep(const FrameContext& ctx, const Step& step, const PushConstants& constants)
+    void SMAAPass::RecordStep(const FrameContext& ctx, const char* label, const Step& step, const PushConstants& constants)
     {
+        mRHI->CmdBeginDebugLabel(ctx, label);
         mRHI->CmdBeginRenderPass(ctx, step.Framebuffer);
         mRHI->CmdBindPipeline(ctx, step.Pipeline);
         mRHI->CmdBindDescriptorSet(ctx, step.Pipeline, step.Set, DescriptorSetSlot::ZERO);
         mRHI->CmdPushConstants(ctx, step.Pipeline, ShaderType::VERTEX | ShaderType::FRAGMENT, 0, sizeof(PushConstants), &constants);
         mRHI->CmdDraw(ctx, 3, 1, 0, 0);
         mRHI->CmdEndRenderPass(ctx, step.Framebuffer);
+        mRHI->CmdEndDebugLabel(ctx);
     }
 
     void SMAAPass::Execute(const FrameContext& ctx, const FrameBlackboard& blackBoard)
@@ -152,11 +154,11 @@ namespace Surge
         constants.EdgeThreshold = glm::clamp(blackBoard.Settings.AntiAliasing.EdgeThreshold, AntiAliasingSettings::MIN_EDGE_THRESHOLD, AntiAliasingSettings::MAX_EDGE_THRESHOLD);
         constants.Exposure = fullPBR ? std::exp2(blackBoard.Settings.PostProcess.Exposure) : 1.0f;
 
-        RecordStep(ctx, mEdges, constants);
+        RecordStep(ctx, "Edges", mEdges, constants);
         mRHI->CmdTransitionImageLayout(ctx, mEdges.Target, ImageUsage::SAMPLED);
-        RecordStep(ctx, mWeights, constants);
+        RecordStep(ctx, "Weights", mWeights, constants);
         mRHI->CmdTransitionImageLayout(ctx, mWeights.Target, ImageUsage::SAMPLED);
-        RecordStep(ctx, mBlend, constants); // Left as an attachment: the graph transitions it for PostProcess
+        RecordStep(ctx, "Blend", mBlend, constants); // Left as an attachment: the graph transitions it for PostProcess
     }
 
     void SMAAPass::Resize(Uint width, Uint height, FrameBlackboard& blackBoard)

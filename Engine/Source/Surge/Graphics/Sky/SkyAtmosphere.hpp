@@ -76,7 +76,7 @@ namespace Surge
         // 0.5%. A slow day cycle then re-bakes the sky (and rebuilds the environment map) every few frames instead of every frame
         bool IsSameBake(const ViewParams& baked, const ViewParams& wanted);
         // The sky's color in a direction at or above the horizon, without Exposure, disks, stars or clouds: SkyView.glsl on the CPU, with a guess
-        // for the multiple scattering instead of a LUT. 20 march steps, for a few directions now and then (the light baker, the fog)
+        // for the multiple scattering instead of a LUT. 20 march steps, for a few directions now and then (the fog)
         glm::vec3 GetRadiance(const ViewParams& params, const glm::vec3& direction);
         Horizon GetHorizon(const ViewParams& params);
         FogParams GetFog(const Environnment& env, const Horizon& horizon, const glm::vec3& cameraPosition);

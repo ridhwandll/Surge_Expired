@@ -78,14 +78,20 @@ namespace Surge
             viewWorld = out.Pose.ToMatrix();
         }
 
-        // The shake sits on the camera's own axes: applied before the world placement (see CameraShake)
-        if(camera.Shake.IsShaking())
-            viewWorld = viewWorld * camera.Shake.GetMatrix();
-
+        const glm::mat4 steadyView = glm::inverse(viewWorld);
         out.CameraEntity = entity.Raw();
-        out.View = glm::inverse(viewWorld);
+        // The shake sits on the camera's own axes: applied before the world placement (see CameraShake)
+        out.View = camera.Shake.IsShaking() ? glm::inverse(viewWorld * camera.Shake.GetMatrix()) : steadyView;
         out.Projection = lens.GetProjectionMatrix();
         out.NearFar = NearFarOf(lens);
+
+        out.FirstPerson.Enabled = lens.GetProjectionType() == RuntimeCamera::ProjectionType::Perspective;
+        if(out.FirstPerson.Enabled)
+        {
+            lens.SetPerspective(glm::radians(glm::clamp(camera.FirstPersonFOV, 1.0f, 170.0f)), glm::min(out.NearFar.x, FirstPersonCamera::NEAR_CLIP), out.NearFar.y);
+            out.FirstPerson.View = steadyView;
+            out.FirstPerson.Projection = lens.GetProjectionMatrix();
+        }
         return true;
     }
 

@@ -7,29 +7,32 @@ namespace Surge
     struct RendererSettingsComponent;
     struct RenderSettings;
 
-    // Inspector rows of RendererSettingsComponent: a Desktop | Mobile profile switch (also what every viewport previews), then every
-    // setting with a small hint under it. Drawn inside the Inspector's two column component table
+    // Inspector rows of RendererSettingsComponent: a Desktop | Mobile profile switch (also what every viewport previews), then a section per
+    // feature with its on/off switch in the title. Every row explains itself in plain words when the mouse rests on it and shows an arrow back
+    // to its default once it was changed. Drawn inside the Inspector's two column component table
     class RendererSettingsInspector
     {
     public:
         void Draw(Entity entity, RendererSettingsComponent& component);
 
     private:
-        void DrawProfileSwitch(RendererSettingsComponent& component);
-        void DrawGeneral(RenderSettings& settings);
-        void DrawShadows(RenderSettings& settings);
-        void DrawAmbientOcclusion(RenderSettings& settings);
-        void DrawBloom(RenderSettings& settings);
-        void DrawReflections(RenderSettings& settings);
-        void DrawPostProcess(RenderSettings& settings);
-        void DrawColorGrading(RenderSettings& settings);
-        void DrawAntiAliasing(RenderSettings& settings);
-        void DrawLocalShadows(RenderSettings& settings);
-        void DrawOcclusion(RenderSettings& settings);
-        void DrawProbes(RenderSettings& settings);
+        void DrawProfile(RendererSettingsComponent& component);
+        // One section each. defaults: the profile's own (RenderSettings::GetDefault)
+        void DrawGeneral(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawShadows(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawLocalShadows(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawAmbientOcclusion(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawReflections(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawBloom(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawPostProcess(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawColorGrading(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawAntiAliasing(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawParticlesAnimation(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawOcclusion(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawDebugViews(RenderSettings& settings, const RenderSettings& defaults);
 
     private:
-        bool mShowAdvanced = false;    // Knobs the quality presets set, saved like the rest
+        bool mShowAdvanced = false; // Fine tuning rows, most of them driven by the quality presets. Saved like the rest
 
         // Applied on drag release: every change rebuilds the scene targets of all graphs
         float mRenderScale = 1.0f;

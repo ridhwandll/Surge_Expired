@@ -138,8 +138,12 @@ namespace Surge
 
         const float scaledDeltaTime = UpdateSimulation();
         UpdateTransforms();
+        SceneRenderCamera view;
+        view.View = camera.GetViewMatrix();
+        view.Projection = camera.GetProjectionMatrix();
+        view.NearFar = camera.GetNearAndFarPlane();
         // No particle culling: the Editor draws the scene through several views with their own cameras
-        UpdateRendering(camera.GetViewMatrix(), camera.GetProjectionMatrix(), camera.GetNearAndFarPlane(), scaledDeltaTime, false, &editorDraw);
+        UpdateRendering(view, scaledDeltaTime, false, &editorDraw);
         ProcessPendingEntityDestructions();
     }
 
@@ -179,7 +183,7 @@ namespace Surge
 
         SceneRenderCamera camera;
         if(GetRenderCamera(camera))
-            UpdateRendering(camera.View, camera.Projection, camera.NearFar, scaledDeltaTime, true);
+            UpdateRendering(camera, scaledDeltaTime, true);
         else
         {
             UpdateParticles(scaledDeltaTime, nullptr, false); // Nothing is drawn, one-shot effects still finish (AutoDestroy)

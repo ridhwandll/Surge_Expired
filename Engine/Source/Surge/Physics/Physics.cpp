@@ -1,5 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Physics.hpp"
+#include "Cloth.hpp"
+#include "PhysicsInternal.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Core/Profiler.hpp"
 #include "Surge/ECS/Components/Components.hpp"
@@ -35,6 +37,7 @@
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/GroupFilter.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/SoftBody/SoftBodyContactListener.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
@@ -68,17 +71,6 @@ namespace Surge
         Log<Severity::Error>("[Jolt] Assert Failed: {}:{} ({}) {}", inFile, inLine, inExpression, (inMessage ? inMessage : ""));
         return true;
     }
-#endif
-
-    static JPH::Vec3 ToJolt(const glm::vec3& v) { return JPH::Vec3(v.x, v.y, v.z); }
-    static JPH::Quat ToJolt(const glm::quat& q) { return JPH::Quat(q.x, q.y, q.z, q.w); }
-    static glm::vec3 ToGlm(JPH::Vec3Arg v) { return glm::vec3(v.GetX(), v.GetY(), v.GetZ()); }
-    static glm::quat ToGlm(JPH::QuatArg q) { return glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()); }
-#ifdef JPH_DOUBLE_PRECISION
-    static JPH::RVec3 ToJoltR(const glm::vec3& v) { return JPH::RVec3(v.x, v.y, v.z); }
-    static glm::vec3 ToGlm(JPH::RVec3Arg v) { return glm::vec3(static_cast<float>(v.GetX()), static_cast<float>(v.GetY()), static_cast<float>(v.GetZ())); }
-#else
-    static JPH::RVec3 ToJoltR(const glm::vec3& v) { return JPH::RVec3(v.x, v.y, v.z); }
 #endif
 
     // Debug renderer
@@ -153,35 +145,6 @@ namespace Surge
         }
     };
 
-    /*
-        (Rid) Jolt object layers
-        Let, userlayer = 2
-
-        Make(userlayer, isStatic) =  userlayer * 2 + isStatic
-        isStatic = true
-        userlayer * 2 + isStatic = 2 * 2 + 1 = 5; binary: 0101
-        isStatic = false
-        userlayer * 2 + isStatic = 2 * 2 + 0 = 4; binary: 0100
-        The 1st bit (LSB) is used to determine if the object is static or dynamic, while the remaining bits represent the user-defined layer.
-        This allows for a maximum of 16 user layers (0-15) and distinguishes between static and dynamic objects within those layers.
-
-        IsStatic(objectLayer) = (objectLayer & 1) == 0
-        if objectLayer is 5 (0101), IsStatic(5) = (5 & 1) == 0 => (0101 & 0001) == 0 => 0001 == 0 => false (dynamic)
-        if objectLayer is 4 (0100), IsStatic(4) = (4 & 1) == 0 => (0100 & 0001) == 0 => 0000 == 0 => true (static)
-
-        GetLayer(objectLayer) = objectLayer >> 1
-        if objectLayer is 4 (0100), GetLayer(4) = 4 >> 1 => 0100 >> 1 => 0010 => 2 (userlayer)
-        if objectLayer is 5 (0101), GetLayer(5) = 5 >> 1 => 0101 >> 1 => 0010 => 2 (userlayer)
-    */
-    namespace PhysicsLayers
-    {
-        [[maybe_unused]] static constexpr JPH::ObjectLayer NUM_LAYERS = PhysicsSettings::MAX_LAYERS * 2;
-
-        static constexpr JPH::ObjectLayer Make(int userLayer, bool isStatic) { return static_cast<JPH::ObjectLayer>(userLayer * 2 + (isStatic ? 0 : 1)); }
-        static constexpr bool IsStatic(JPH::ObjectLayer objectLayer) { return (objectLayer & 1) == 0; }
-        static constexpr int GetLayer(JPH::ObjectLayer objectLayer) { return objectLayer >> 1; }
-    }
-
     namespace BroadPhaseLayers
     {
         static constexpr JPH::BroadPhaseLayer STATIC(0);
@@ -236,16 +199,43 @@ namespace Surge
         Uint mMask;
     };
 
-    // Query body filter: skips one body (the caller's own) and, unless asked for, sensors
+    // Query body filter: skips cloth, one body (the caller's own) and, unless asked for, sensors
     class QueryBodyFilter final : public JPH::BodyFilter
     {
     public:
         explicit QueryBodyFilter(const QueryFilter& filter) : mIgnore(filter.Ignore), mIncludeSensors(filter.IncludeSensors) {}
         virtual bool ShouldCollide(const JPH::BodyID& inBodyID) const override { return inBodyID.GetIndexAndSequenceNumber() != mIgnore; }
-        virtual bool ShouldCollideLocked(const JPH::Body& inBody) const override { return mIncludeSensors || !inBody.IsSensor(); }
+        virtual bool ShouldCollideLocked(const JPH::Body& inBody) const override { return !inBody.IsSoftBody() && (mIncludeSensors || !inBody.IsSensor()); }
     private:
         RigidBodyID mIgnore;
         bool mIncludeSensors;
+    };
+
+    // Characters walk through cloth: it reacts to their inner body instead of blocking them
+    class CharacterBodyFilter final : public JPH::BodyFilter
+    {
+    public:
+        virtual bool ShouldCollideLocked(const JPH::Body& inBody) const override { return !inBody.IsSoftBody(); }
+    };
+
+    // What a cloth collides with. Jolt's workers run it: it only reads what the main thread set before the step
+    class ClothContactListener final : public JPH::SoftBodyContactListener
+    {
+    public:
+        virtual JPH::SoftBodyValidateResult OnSoftBodyContactValidate(const JPH::Body& inSoftBody, const JPH::Body& inOtherBody, JPH::SoftBodyContactSettings& ioSettings) override
+        {
+            const ClothInstance& cloth = *reinterpret_cast<const ClothInstance*>(inSoftBody.GetUserData());
+            const uint64_t other = inOtherBody.GetUserData();
+            if(inOtherBody.IsSensor() || other == cloth.Owner || other == cloth.Character)
+                return JPH::SoftBodyValidateResult::RejectContact;
+
+            if(!cloth.PushesBodies)
+            {
+                ioSettings.mInvMassScale2 = 0.0f;
+                ioSettings.mInvInertiaScale2 = 0.0f;
+            }
+            return JPH::SoftBodyValidateResult::AcceptContact;
+        }
     };
 
     // Joint pairs that must not collide (CollideConnected = false). Only set on joint bodies: their group ID is their body ID.
@@ -342,6 +332,9 @@ namespace Surge
     static constexpr int MAX_WORKERS = 64;
 #endif
 
+    Physics::Physics() = default;
+    Physics::~Physics() = default;
+
     void Physics::Initialize()
     {
         JPH::RegisterDefaultAllocator();
@@ -365,6 +358,7 @@ namespace Surge
 
         mCharacterVsCharacter = new JPH::CharacterVsCharacterCollisionSimple();
         mCharacterListener = new CharacterHitListener(mCharacterHits);
+        mClothListener = new ClothContactListener();
         mJointGroupFilter = new JointGroupFilter();
         mJointGroupFilter->AddRef();
 
@@ -402,6 +396,7 @@ namespace Surge
             *static_cast<ObjectLayerPairFilterImpl*>(mObjVsObjLayerFilter)
         );
         mPhysicsSystem->SetContactListener(&mContactListener);
+        mPhysicsSystem->SetSoftBodyContactListener(mClothListener);
         mPhysicsSystem->SetGravity(ToJolt(mSettings.Gravity));
     }
 
@@ -411,6 +406,8 @@ namespace Surge
         mSettings.FixedRate = std::clamp(mSettings.FixedRate, PhysicsSettings::MIN_FIXED_RATE, PhysicsSettings::MAX_FIXED_RATE);
         mSettings.CollisionSubsteps = std::clamp(mSettings.CollisionSubsteps, 1, PhysicsSettings::MAX_SUBSTEPS);
         mSettings.MaxBodies = std::clamp(mSettings.MaxBodies, PhysicsSettings::MIN_BODIES, PhysicsSettings::MAX_BODIES);
+        mSettings.MobileClothVertices = std::clamp(mSettings.MobileClothVertices, 0, PhysicsSettings::MAX_CLOTH_VERTICES);
+        mSettings.DesktopClothVertices = std::clamp(mSettings.DesktopClothVertices, 0, PhysicsSettings::MAX_CLOTH_VERTICES);
         mFixedTimestep = mSettings.GetFixedTimestep();
 
         // Jolt allocates its body slots up front: only an empty world can be resized (project open, export start, Editor out of Play)
@@ -428,6 +425,7 @@ namespace Surge
         {
             if(mStepRequested)
             {
+                mRemainingSteps = 1;
                 Simulate();
                 mStepRequested = false;
                 mAccumulatedTime = 0.0f;
@@ -443,15 +441,15 @@ namespace Surge
         mAccumulatedTime += std::min(realDeltaTime, MAX_CATCH_UP_SECONDS) * timeScale;
         const Uint maxSteps = std::max(1u, static_cast<Uint>(MAX_CATCH_UP_SECONDS / mFixedTimestep + 0.5f)); // 6 at 60 Hz, 24 at 240 Hz
 
-        Uint steps = 0;
-        while(mAccumulatedTime >= mFixedTimestep && steps < maxSteps)
+        // Known up front: cloth spreads the way its pins go this frame over the steps
+        for(mRemainingSteps = std::min(maxSteps, static_cast<Uint>(mAccumulatedTime / mFixedTimestep)); mRemainingSteps > 0; mRemainingSteps--)
         {
             Simulate();
             mAccumulatedTime -= mFixedTimestep;
-            steps++;
         }
         if(mAccumulatedTime >= mFixedTimestep)
             mAccumulatedTime = std::fmod(mAccumulatedTime, mFixedTimestep); // Whole steps over the cap are dropped, the phase is kept
+        mAccumulatedTime = std::max(mAccumulatedTime, 0.0f);                // The division may round up to a step that was a hair short
 
         mInterpolationAlpha = mAccumulatedTime / mFixedTimestep;
     }
@@ -467,6 +465,8 @@ namespace Surge
 
         if(mStepCallbacks.PreStep)
             mStepCallbacks.PreStep(mFixedTimestep); // Kinematic targets, characters, interpolation snapshot
+        for(ClothInstance* cloth : mCloths)
+            StepCloth(*cloth, mFixedTimestep);
 
         const JPH::EPhysicsUpdateError errors = mPhysicsSystem->Update(mFixedTimestep, mSettings.CollisionSubsteps, mTempAllocator, mJobSystem);
         const uint32_t newErrors = static_cast<uint32_t>(errors) & ~mReportedUpdateErrors;
@@ -482,6 +482,8 @@ namespace Surge
                 Log<Severity::Error>("[Physics] Jolt's {} is full, contacts were dropped this step: too many bodies touching at once", kind);
         }
 
+        for(ClothInstance* cloth : mCloths)
+            FinishClothStep(*cloth);
         if(mStepCallbacks.PostStep)
             mStepCallbacks.PostStep(mFixedTimestep); // Joint break checks
 
@@ -492,11 +494,12 @@ namespace Surge
 
     void Physics::Shutdown()
     {
-        SG_ASSERT(mCharacterCount == 0 && mJointCount == 0, "[Physics] Characters or joints are still alive at shutdown: their scene was not destroyed first");
-        mMeshShapes.clear(); // Shapes are Jolt objects: released before Jolt goes away
+        SG_ASSERT(mCharacterCount == 0 && mJointCount == 0 && mCloths.empty(), "[Physics] Characters, joints or cloth are still alive at shutdown: their scene was not destroyed first");
+        ClearShapeCache(); // Shapes are Jolt objects: released before Jolt goes away
         delete mPhysicsSystem;
         mPhysicsSystem = nullptr;
         mJointGroupFilter->Release();
+        delete mClothListener;
         delete mCharacterListener;
         delete mCharacterVsCharacter;
         delete mDebugRenderer;
@@ -544,6 +547,12 @@ namespace Surge
         mContactListener.Reset();
         mCharacterHits.clear();
         mFlushedCharacterHits.clear();
+    }
+
+    void Physics::ClearShapeCache()
+    {
+        mMeshShapes.clear();
+        mClothShapes.clear();
     }
 
     void Physics::GetDebugStats(int& outActiveBodies, int& outTotalBodies)
@@ -1305,7 +1314,7 @@ namespace Surge
         update.mStickToFloorStepDown = JPH::Vec3(0.0f, -std::max(cc.StickToGround, 0.0f), 0.0f);
         update.mWalkStairsStepUp = JPH::Vec3(0.0f, std::max(cc.StepHeight, 0.0f), 0.0f);
         const JPH::ObjectLayer layer = PhysicsLayers::Make(PhysicsSettings::ClampLayer(cc.Layer), false);
-        character->ExtendedUpdate(deltaTime, gravity, update, mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(layer), mPhysicsSystem->GetDefaultLayerFilter(layer), {}, {}, *mTempAllocator);
+        character->ExtendedUpdate(deltaTime, gravity, update, mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(layer), mPhysicsSystem->GetDefaultLayerFilter(layer), CharacterBodyFilter(), {}, *mTempAllocator);
 
         switch(character->GetGroundState())
         {
@@ -1327,7 +1336,7 @@ namespace Surge
         const JPH::ShapeRefC shape = CreateCharacterShape(cc);
         const JPH::ObjectLayer layer = PhysicsLayers::Make(PhysicsSettings::ClampLayer(cc.Layer), false);
         const float maxPenetration = allowOverlap ? FLT_MAX : 1.5f * std::max(cc.SkinWidth, 0.001f);
-        if(!character->SetShape(shape, maxPenetration, mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(layer), mPhysicsSystem->GetDefaultLayerFilter(layer), {}, {}, *mTempAllocator))
+        if(!character->SetShape(shape, maxPenetration, mPhysicsSystem->GetDefaultBroadPhaseLayerFilter(layer), mPhysicsSystem->GetDefaultLayerFilter(layer), CharacterBodyFilter(), {}, *mTempAllocator))
             return false;
 
         if(!character->GetInnerBodyID().IsInvalid())

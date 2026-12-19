@@ -13,6 +13,7 @@ namespace Surge
     class AnimatorRuntime;
     struct ParticleSystemComponent;
     struct JointComponent;
+    struct ClothComponent;
 
     struct GizmoSettings
     {
@@ -68,12 +69,14 @@ namespace Surge
         void DrawSkeleton(const AnimatorRuntime& runtime, ImU32 color, float thickness);
         void DrawCapsule(const glm::vec3& center, float radius, float height, ImU32 color, float thickness); // Standing along Y
         void DrawJoints(Scene& scene, entt::entity entity, const JointComponent& joints, float alpha, float thickness);
+        void DrawCloth(Scene& scene, entt::entity entity, const ClothComponent& cloth);
         void DrawIcons(Scene& scene, entt::entity selectedHandle, bool allowHover);
         void DrawCameraTools(Scene& scene, entt::entity selectedHandle, bool wireForAll);
 
     private:
         GizmoSettings mSettings;
         Vector<IconCmd> mIcons;
+        Vector<glm::vec3> mClothPositions; // Scratch
         CameraSpline mPathSpline; // Reused for every drawn camera path: no allocation once it holds the longest one
         Entity mHoveredEntity;
 

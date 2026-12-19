@@ -31,8 +31,7 @@ namespace Surge
         AUDIO,
         UI_LAYOUT,
         PARTICLE_EFFECT,
-        PREFAB,
-        LIGHTING_DATA // Baked light probes (Editor LightBaker)
+        PREFAB
     };
 
     inline constexpr auto sAssetTypeArray = std::array {
@@ -46,8 +45,7 @@ namespace Surge
         AssetType::AUDIO,
         AssetType::UI_LAYOUT,
         AssetType::PARTICLE_EFFECT,
-        AssetType::PREFAB,
-        AssetType::LIGHTING_DATA
+        AssetType::PREFAB
     };
 
     inline AssetType AssetTypeFromString(const char* str)
@@ -63,7 +61,6 @@ namespace Surge
         if(strcmp(str, "UI_LAYOUT") == 0) return AssetType::UI_LAYOUT;
         if(strcmp(str, "PARTICLE_EFFECT") == 0) return AssetType::PARTICLE_EFFECT;
         if(strcmp(str, "PREFAB") == 0) return AssetType::PREFAB;
-        if(strcmp(str, "LIGHTING_DATA") == 0) return AssetType::LIGHTING_DATA;
         return AssetType::NONE;
     }
 

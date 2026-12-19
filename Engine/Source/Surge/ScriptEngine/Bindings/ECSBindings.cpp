@@ -185,6 +185,7 @@ namespace Surge::ScriptBinding
         BindComponentToEntity<AnimatorComponent>(entityType, "AnimatorC");
         BindComponentToEntity<CharacterControllerComponent>(entityType, "CharacterControllerC");
         BindComponentToEntity<JointComponent>(entityType, "JointC");
+        BindComponentToEntity<ClothComponent>(entityType, "ClothC");
         BindComponentToEntity<CameraFollowComponent>(entityType, "CameraFollowC");
         BindComponentToEntity<CameraPathComponent>(entityType, "CameraPathC");
         BindComponentToEntity<CameraDollyComponent>(entityType, "CameraDollyC");
@@ -334,6 +335,10 @@ namespace Surge::ScriptBinding
                                               [](CameraComponent& c) { return c.Camera.GetPerspectiveVerticalFOV(); },
                                               [](CameraComponent& c, float degrees) { c.Camera.SetPerspectiveVerticalFOV(glm::clamp(degrees, 1.0f, 170.0f)); }
                                           ),
+                                          "FirstPersonFieldOfView", sol::property(
+                                              [](CameraComponent& c) { return c.FirstPersonFOV; },
+                                              [](CameraComponent& c, float degrees) { c.FirstPersonFOV = glm::clamp(degrees, 1.0f, 170.0f); }
+                                          ),
                                           // Render-only shake on top of the transform (CameraShake), advanced with scaled time in running scenes
                                           "Shake", &ShakeCamera,
                                           "StopShake", [](CameraComponent& c, sol::optional<float> fadeOut) { c.Shake.Stop(fadeOut.value_or(0.0f)); },
@@ -361,6 +366,7 @@ namespace Surge::ScriptBinding
         lua.new_usertype<MeshComponent>("MeshComponent", sol::no_constructor,
                                         "Active", BIND_PROP(MeshComponent, Active),
                                         "DropShadow", BIND_PROP(MeshComponent, DropShadow),
+                                        "FirstPerson", BIND_PROP(MeshComponent, FirstPerson),
                                         "SetMesh", [](MeshComponent& mc, const String& meshAssetPath)
                                         {
                                             AssetManager* am = Core::GetAssetManager();
@@ -598,12 +604,6 @@ namespace Surge::ScriptBinding
                                             "ShowBuffer", BIND_PROP(OcclusionSettings, ShowBuffer),
                                             STRICT_READ(OcclusionSettings));
 
-        lua.new_usertype<ProbeSettings>("ProbeSettings", sol::no_constructor,
-                                        "Enable", BIND_PROP(ProbeSettings, Enable),
-                                        "Intensity", BIND_PROP(ProbeSettings, Intensity),
-                                        "SpecularOcclusion", BIND_PROP(ProbeSettings, SpecularOcclusion),
-                                        STRICT_READ(ProbeSettings));
-
         lua.new_usertype<RenderSettings>("RenderSettings", sol::no_constructor,
                                          "RenderScale", BIND_PROP(RenderSettings, RenderScale),
                                          "MaxLights", sol::property([](RenderSettings& s) { return s.Lighting.MaxLights; }, [](RenderSettings& s, Uint v) { s.Lighting.MaxLights = v; }),
@@ -622,7 +622,6 @@ namespace Surge::ScriptBinding
                                          "AntiAliasing", sol::readonly_property([](RenderSettings& s) -> AntiAliasingSettings* { return &s.AntiAliasing; }),
                                          "LocalShadows", sol::readonly_property([](RenderSettings& s) -> LocalShadowSettings* { return &s.LocalShadows; }),
                                          "Occlusion", sol::readonly_property([](RenderSettings& s) -> OcclusionSettings* { return &s.Occlusion; }),
-                                         "Probes", sol::readonly_property([](RenderSettings& s) -> ProbeSettings* { return &s.Probes; }),
                                          STRICT_READ(RenderSettings));
 
         lua.new_usertype<RendererSettingsComponent>("RendererSettingsComponent", sol::no_constructor,

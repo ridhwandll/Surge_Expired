@@ -377,6 +377,11 @@ namespace Surge
         mCounters.PhysicsShapeCache = physics->GetShapeCacheSize();
         mCounters.PhysicsCharacters = physics->GetCharacterCount();
         mCounters.PhysicsJoints = physics->GetJointCount();
+        const ClothStats cloth = physics->GetClothStats();
+        mCounters.PhysicsCloths = cloth.Count;
+        mCounters.PhysicsClothVertices = cloth.Vertices;
+        mCounters.PhysicsClothsActive = cloth.Active;
+        mCounters.PhysicsClothsFrozen = cloth.Frozen;
         mCounters.PhysicsMaxBodies = physics->GetMaxBodies();
 
         const AudioStats audio = Core::GetAudioEngine()->GetStats();

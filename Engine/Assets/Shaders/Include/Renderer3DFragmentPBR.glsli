@@ -24,48 +24,22 @@ layout(std140, set = 2, binding = 6) uniform LocalShadowUBO
     vec4 Atlas; // x: 1 / tiles per row, y: 1 / atlas size, z: tile border in tile UV, w: filter size (1, 3 or 5)
 } uLocalShadows;
 
-// (Rid) Baked light probes (LightingData, the Editor's LightBaker): up to 8 boxes of probes on a grid, each probe an L1 SH of irradiance / pi
-// (rgb = a + dot(b, n) per channel). Mirrors ProbeBufferHeader + ProbeSH in LightingData.hpp. Without baked lighting binding 7 is a header
-// with 0 volumes and uProbeParams.Params.x is 0, so the branch below is never taken
-const int MAX_PROBE_VOLUMES = 8;
-struct ProbeVolume
-{
-    mat4 WorldToVolume;     // World -> [0, 1]^3 inside the box
-    uvec4 ResolutionOffset; // xyz: probes per axis, w: first probe
-};
-struct ProbeSH
-{
-    vec4 R; // x: a, yzw: b
-    vec4 G;
-    vec4 B;
-};
-layout(std430, set = 2, binding = 7) readonly buffer ProbeBuffer
-{
-    uvec4 Counts; // x: volumes
-    ProbeVolume Volumes[MAX_PROBE_VOLUMES];
-    ProbeSH Probes[];
-} uProbes;
-layout(std140, set = 2, binding = 8) uniform ProbeParamsUBO
-{
-    vec4 Params; // x: 1 = sample the probes, y: intensity, z: specular occlusion
-} uProbeParams;
-
 // (Rid) Clustered Forward+ (LightClusters.cpp): the view is cut into Grid.x * Grid.y screen tiles x Grid.z exponential depth slices, the CPU
 // bins every point/spot light into the clusters its bounding sphere touches. A pixel loops only its cluster's run of light indices. The
 // set 0 Lights UBO holds the directional lights only under Full PBR (uMesh.LightCount of them)
-layout(std430, set = 2, binding = 9) readonly buffer ClusterLightBuffer
+layout(std430, set = 2, binding = 7) readonly buffer ClusterLightBuffer
 {
     Light Lights[]; // Nearest first, same 64 byte struct as the UBO
 } uClusterLights;
-layout(std430, set = 2, binding = 10) readonly buffer ClusterGridBuffer
+layout(std430, set = 2, binding = 8) readonly buffer ClusterGridBuffer
 {
     uvec2 Cells[]; // x: first index, y: count
 } uClusterGrid;
-layout(std430, set = 2, binding = 11) readonly buffer ClusterIndexBuffer
+layout(std430, set = 2, binding = 9) readonly buffer ClusterIndexBuffer
 {
     uint Indices[]; // Two 16 bit light indices per uint, low half first
 } uClusterIndices;
-layout(std140, set = 2, binding = 12) uniform ClusterUBO
+layout(std140, set = 2, binding = 10) uniform ClusterUBO
 {
     vec2 InvTileSize; // 1 / tile size in render target pixels
     float SliceScale; // slice = log2(viewDepth) * SliceScale + SliceBias
@@ -165,48 +139,6 @@ float SpecularOcclusion()
     return clamp(pow(gPixel.NdotV + gPixel.Occlusion, exp2(-16.0 * alpha - 1.0)) - 1.0 + gPixel.Occlusion, 0.0, 1.0);
 }
 
-// (Rid) Irradiance / pi from the baked probes around the pixel along N: the first volume holding it, the 8 probes of its grid cell blended
-// trilinearly (LightingData::Sample is the CPU twin). Returns the weight: 0 outside every volume, fading to 1 past the outer 10% of the box
-const float PROBE_EDGE_FADE = 0.1;
-const float PROBE_NORMAL_OFFSET = 0.25; // Meters along the geometric normal: the probes behind a wall the pixel sits on weigh less
-
-float SampleProbes(vec3 N, out vec3 irradiance)
-{
-    irradiance = vec3(0.0);
-    vec3 position = vInput.WorldPos + gPixel.GeometricNormal * PROBE_NORMAL_OFFSET;
-    uint volumeCount = min(uProbes.Counts.x, uint(MAX_PROBE_VOLUMES));
-    for (uint v = 0u; v < volumeCount; v++)
-    {
-        vec3 uvw = (uProbes.Volumes[v].WorldToVolume * vec4(position, 1.0)).xyz;
-        if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0))))
-            continue;
-
-        uvec3 resolution = uProbes.Volumes[v].ResolutionOffset.xyz;
-        uint first = uProbes.Volumes[v].ResolutionOffset.w;
-        vec3 grid = uvw * vec3(resolution - 1u);
-        uvec3 base = min(uvec3(grid), resolution - 2u);
-        vec3 f = grid - vec3(base);
-
-        vec4 r = vec4(0.0), g = vec4(0.0), b = vec4(0.0);
-        for (uint corner = 0u; corner < 8u; corner++)
-        {
-            uvec3 offset = uvec3(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
-            uvec3 p = base + offset;
-            vec3 w3 = mix(vec3(1.0) - f, f, vec3(offset));
-            float w = w3.x * w3.y * w3.z;
-            uint index = first + p.x + resolution.x * (p.y + resolution.y * p.z);
-            r += uProbes.Probes[index].R * w;
-            g += uProbes.Probes[index].G * w;
-            b += uProbes.Probes[index].B * w;
-        }
-
-        irradiance = max(vec3(r.x + dot(r.yzw, N), g.x + dot(g.yzw, N), b.x + dot(b.yzw, N)), vec3(0.0));
-        vec3 edge = min(uvw, vec3(1.0) - uvw);
-        return clamp(min(min(edge.x, edge.y), edge.z) / PROBE_EDGE_FADE, 0.0, 1.0);
-    }
-    return 0.0;
-}
-
 // Ambient light: diffuse from the irradiance map (or the ambient colors), reflections from the prefiltered environment map
 vec3 EvaluateIBL()
 {
@@ -218,24 +150,6 @@ vec3 EvaluateIBL()
         irradiance = textureLod(uIrradianceMap, N, 0.0).rgb * uLights.DiffuseFromEnvironment;
     else
         irradiance = HemisphereAmbient(N);
-
-    // (Rid) Inside a probe volume the baked light replaces the sky's (it already holds the sky, minus what walls block, plus the bounces).
-    // Where it is darker than the sky, the room is enclosed: the sky's reflections dim by the same ratio (specular occlusion), or every
-    // interior would mirror a bright sky
-    float reflectionScale = 1.0;
-    if (uProbeParams.Params.x > 0.5)
-    {
-        vec3 baked;
-        float weight = SampleProbes(N, baked);
-        if (weight > 0.0)
-        {
-            baked *= uProbeParams.Params.y;
-            const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
-            float ratio = clamp(dot(baked, LUMA) / max(dot(irradiance, LUMA), 0.0001), 0.0, 1.0);
-            reflectionScale = mix(1.0, ratio, weight * uProbeParams.Params.z);
-            irradiance = mix(irradiance, baked, weight);
-        }
-    }
 
     // What the specular lobe reflects does not enter the surface (1 - E), metals have no diffuse at all
     vec3 diffuse = irradiance * gPixel.DiffuseColor * (1.0 - gPixel.SpecularColor) * gPixel.Occlusion;
@@ -258,7 +172,7 @@ vec3 EvaluateIBL()
         float horizon = min(1.0 + dot(R, gPixel.GeometricNormal), 1.0);
         reflected *= horizon * horizon;
     }
-    vec3 specular = reflected * gPixel.SpecularColor * gPixel.EnergyCompensation * (SpecularOcclusion() * reflectionScale);
+    vec3 specular = reflected * gPixel.SpecularColor * gPixel.EnergyCompensation * SpecularOcclusion();
     return diffuse + specular;
 }
 

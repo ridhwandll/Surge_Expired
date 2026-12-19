@@ -13,8 +13,7 @@ namespace Surge
 
     /*
     * SkyLut: the sky's color in every direction as one small texture (Hillaire 2020, Unreal's Sky Atmosphere). What draws the sky (SkyPass,
-    * EnvironmentMap's capture) pays a texture fetch per pixel, the atmosphere itself only runs when the sun, the moon or the haze moved
-    * past Sky::IsSameBake's tolerance
+    * EnvironmentMap's capture) pays a texture fetch per pixel, the atmosphere itself only runs when the sun, the moon or the haze moved past Sky::IsSameBake's tolerance
     *   Transmittance   : 256x64, light left after crossing the air from a height toward an angle ) again only when the haze changes
     *   Multi scattering: 32x32, light that bounced more than once                                )
     *   Sky view        : 256x96, again when anything about the sky changes (30 march steps per texel)
@@ -60,7 +59,7 @@ namespace Surge
         void CreateTarget(Target& target, const ShaderManager& shaders, const char* shader, Uint width, Uint height, ImageFormat format, Uint mips, const String& name);
         void DestroyTarget(Target& target);
         void Bake(const FrameContext& ctx, const Sky::ViewParams& params, bool bakeView, bool bakeNoise);
-        void Draw(const FrameContext& ctx, const Target& target, const void* pushConstants, Uint pushConstantSize);
+        void Draw(const FrameContext& ctx, const char* label, const Target& target, const void* pushConstants, Uint pushConstantSize);
 
     private:
         GraphicsRHI* mRHI = nullptr;

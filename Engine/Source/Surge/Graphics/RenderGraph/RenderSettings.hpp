@@ -397,22 +397,6 @@ namespace Surge
         }
     };
 
-    // (Rid) Baked indirect light: LightProbeVolumeComponents baked by the Editor's LightBaker into a LIGHTING_DATA asset, referenced by the
-    // Environment (EnvironmentComponent::BakedLighting). Full PBR samples the probes per pixel in place of the sky's diffuse light; the Mobile
-    // shading model ignores them for now (a per object sample is planned), so phones pay nothing
-    struct ProbeSettings
-    {
-        bool Enable = true;
-        float Intensity = 1.0f;         // Scales the baked diffuse light
-        float SpecularOcclusion = 1.0f; // 0 - 1: where the probes are darker than the sky (indoors), the sky's reflections dim as much
-
-        bool operator==(const ProbeSettings&) const = default;
-        static ProbeSettings Default(RenderProfile profile)
-        {
-            return { profile != RenderProfile::MOBILE, 1.0f, 1.0f };
-        }
-    };
-
     // Everything a scene saves about rendering: RendererSettingsComponent holds one per RenderProfile, Renderer::SubmitRenderSettings applies it
     struct RenderSettings
     {
@@ -429,7 +413,6 @@ namespace Surge
         AntiAliasingSettings AntiAliasing;
         LocalShadowSettings LocalShadows;
         OcclusionSettings Occlusion;
-        ProbeSettings Probes;
 
         bool operator==(const RenderSettings&) const = default;
 
@@ -447,7 +430,6 @@ namespace Surge
             settings.AntiAliasing = AntiAliasingSettings::Default(profile);
             settings.LocalShadows = LocalShadowSettings::Default(profile);
             settings.Occlusion = OcclusionSettings::Default(profile);
-            settings.Probes = ProbeSettings::Default(profile);
             return settings;
         }
 
@@ -556,10 +538,6 @@ namespace Surge
             fn("Occlusion", "Enable", settings.Occlusion.Enable);
             fn("Occlusion", "BufferWidth", settings.Occlusion.BufferWidth);
             fn("Occlusion", "MaxOccluders", settings.Occlusion.MaxOccluders);
-
-            fn("Probes", "Enable", settings.Probes.Enable);
-            fn("Probes", "Intensity", settings.Probes.Intensity);
-            fn("Probes", "SpecularOcclusion", settings.Probes.SpecularOcclusion);
         }
     };
 

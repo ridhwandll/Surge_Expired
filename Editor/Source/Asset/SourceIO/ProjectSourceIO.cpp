@@ -14,6 +14,8 @@ namespace Surge
         out["FixedRate"] = settings.FixedRate;
         out["CollisionSubsteps"] = settings.CollisionSubsteps;
         out["MaxBodies"] = settings.MaxBodies;
+        out["MobileClothVertices"] = settings.MobileClothVertices;
+        out["DesktopClothVertices"] = settings.DesktopClothVertices;
         out["Layers"] = settings.LayerNames;
         out["CollisionMatrix"] = settings.CollisionMatrix;
         return out;
@@ -29,6 +31,8 @@ namespace Surge
         settings.FixedRate = std::clamp(in.value("FixedRate", settings.FixedRate), PhysicsSettings::MIN_FIXED_RATE, PhysicsSettings::MAX_FIXED_RATE);
         settings.CollisionSubsteps = std::clamp(in.value("CollisionSubsteps", settings.CollisionSubsteps), 1, PhysicsSettings::MAX_SUBSTEPS);
         settings.MaxBodies = std::clamp(in.value("MaxBodies", settings.MaxBodies), PhysicsSettings::MIN_BODIES, PhysicsSettings::MAX_BODIES);
+        settings.MobileClothVertices = std::clamp(in.value("MobileClothVertices", settings.MobileClothVertices), 0, PhysicsSettings::MAX_CLOTH_VERTICES);
+        settings.DesktopClothVertices = std::clamp(in.value("DesktopClothVertices", settings.DesktopClothVertices), 0, PhysicsSettings::MAX_CLOTH_VERTICES);
 
         const auto layers = in.find("Layers");
         if(layers != in.end() && layers->is_array())

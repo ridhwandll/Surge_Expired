@@ -8,6 +8,7 @@
 #include "Surge/Core/Core.hpp"
 #include "Surge/Asset/Asset.hpp"
 #include "Surge/Graphics/RHI/RHI.hpp"
+#include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Network/Network.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "SurgeReflect/Enum.hpp"
@@ -171,6 +172,13 @@ namespace Surge
             EditorUI::ItemTooltip("Timestamp queries around every render graph group and pass, results arrive 2 frames late");
         else
             EditorUI::ItemTooltip(RHISettings::GPU_TIMING ? "This GPU's queue has no timestamp support" : "GPU timing is compiled out (RHISettings::GPU_TIMING)");
+
+        if(gpuTiming && Core::GetRenderer()->GetRHI()->IsValidationLayerEnabled())
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(EditorUI::Colors::Warning, "Validation layer on: GPU times read high numbers!");
+            EditorUI::ItemTooltip("The Vulkan validation layer adds CPU and GPU overhead to every command, so these timings are not representative. Profile a Release build with Validation Layer OFF for real numbers!");
+        }
 
         // Target budget + FREEZE, right aligned
         const float comboWidth = ImGui::CalcTextSize("120 Hz").x + ImGui::GetFrameHeight() + style.FramePadding.x * 2.0f;
@@ -381,9 +389,11 @@ namespace Surge
         }
 
         EditorUI::SeparatorTitle("WORLD", 4.0f);
-        const std::array<EditorUI::StatRow, 3> worldRows = { {
+        const std::array<EditorUI::StatRow, 5> worldRows = { {
             { "Characters", std::format("{}", counters.PhysicsCharacters) },
             { "Joints", std::format("{}", counters.PhysicsJoints) },
+            { "Cloth", std::format("{}  ({} active, {} off-screen)", counters.PhysicsCloths, counters.PhysicsClothsActive, counters.PhysicsClothsFrozen) },
+            { "Cloth vertices", std::format("{} / {}", counters.PhysicsClothVertices, settings.GetMaxClothVertices()) },
             { "Queries / frame", std::format("{:.1f}", timings.PhysicsQueriesPerFrame) },
         } };
         EditorUI::StatGrid("##PhysicsWorld", worldRows);

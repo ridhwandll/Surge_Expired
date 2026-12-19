@@ -22,6 +22,11 @@ namespace Surge
         int CollisionSubsteps = 2;
         int MaxBodies = 4096; // Jolt's body slots (character inner bodies included), allocated up front: about 200 bytes each. Applies when no body exists
 
+        // Simulated cloth vertices at once, per platform. A cloth over the budget is drawn as its plain mesh
+        static constexpr int MAX_CLOTH_VERTICES = 65536;
+        int MobileClothVertices = 600;
+        int DesktopClothVertices = 8000;
+
         // Layer 0 is "Default", a layer without a name is unused. Bit b of CollisionMatrix[a]: layers a and b collide (kept symmetric)
         std::array<String, MAX_LAYERS> LayerNames;
         std::array<uint16_t, MAX_LAYERS> CollisionMatrix;
@@ -61,6 +66,14 @@ namespace Surge
         }
 
         float GetFixedTimestep() const { return 1.0f / static_cast<float>(FixedRate); }
+        int GetMaxClothVertices() const
+        {
+#ifdef SURGE_PLATFORM_ANDROID
+            return MobileClothVertices;
+#else
+            return DesktopClothVertices;
+#endif
+        }
 
         // Index of the named layer, -1 when no layer has that name
         int FindLayer(const String& name) const

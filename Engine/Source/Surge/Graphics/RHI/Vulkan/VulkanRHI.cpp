@@ -943,8 +943,9 @@ namespace Surge
         vkCmdSetDepthBias(mFrame.GetFrame(ctx.FrameIndex).CmdBuffer, constantFactor, clamp, slopeFactor);
     }
 
-    void VulkanRHI::CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height)
+    void VulkanRHI::CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float minDepth, float maxDepth)
     {
+        SG_ASSERT(minDepth >= 0.0f && minDepth <= 1.0f && maxDepth >= 0.0f && maxDepth <= 1.0f, "CmdSetViewport: the depth range must be within 0..1");
         VkCommandBuffer cmd = mFrame.GetFrame(ctx.FrameIndex).CmdBuffer;
 
         VkViewport vp = {};
@@ -952,8 +953,8 @@ namespace Surge
         vp.y = static_cast<float>(y);
         vp.width = static_cast<float>(width);
         vp.height = static_cast<float>(height);
-        vp.minDepth = 0.0f;
-        vp.maxDepth = 1.0f;
+        vp.minDepth = minDepth;
+        vp.maxDepth = maxDepth;
         vkCmdSetViewport(cmd, 0, 1, &vp);
 
         VkRect2D scissor = {};
@@ -1028,11 +1029,15 @@ namespace Surge
         if (mImGuiContext.IsInitialized())
         {
             const bool timeImGui = SupportsGPUTimingInRenderPass();
+            if constexpr (RHISettings::DEBUG_LABELS)
+                mDebugger.BeginLabel(cmd, "ImGui");
             if(timeImGui)
                 mGPUTimer.BeginScope(cmd, "ImGui");
             mImGuiContext.EndFrame(cmd);
             if(timeImGui)
                 mGPUTimer.EndScope(cmd);
+            if constexpr (RHISettings::DEBUG_LABELS)
+                mDebugger.EndLabel(cmd);
         }
 
         vkCmdEndRenderPass(cmd);

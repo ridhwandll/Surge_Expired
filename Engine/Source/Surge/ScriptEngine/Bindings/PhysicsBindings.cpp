@@ -451,6 +451,47 @@ namespace Surge::ScriptBinding
             STRICT_READ(CharacterControllerComponent));
     }
 
+    static void BindCloth(sol::state_view& lua)
+    {
+        // Plain fields: the scene compares them with the running cloth every frame
+        lua.new_usertype<ClothComponent>("ClothComponent", sol::no_constructor,
+            "Active", BIND_PROP(ClothComponent, Active),
+            "MaterialSlot", BIND_PROP(ClothComponent, MaterialSlot),
+            "PinMode", sol::property([](const ClothComponent& c) { return c.GetPinMode(); }, [](ClothComponent& c, ClothPinMode mode) { c.PinMode = static_cast<int>(mode); }),
+            "PinAmount", BIND_PROP(ClothComponent, PinAmount),
+            "MaxDistance", BIND_PROP(ClothComponent, MaxDistance),
+            "BackStop", BIND_PROP(ClothComponent, BackStop),
+            "Stretch", BIND_PROP(ClothComponent, Stretch),
+            "Shear", BIND_PROP(ClothComponent, Shear),
+            "Bend", BIND_PROP(ClothComponent, Bend),
+            "Mass", BIND_PROP(ClothComponent, Mass),
+            "Damping", BIND_PROP(ClothComponent, Damping),
+            "Friction", BIND_PROP(ClothComponent, Friction),
+            "GravityScale", BIND_PROP(ClothComponent, GravityScale),
+            "Wind", BIND_PROP(ClothComponent, Wind),
+            "Turbulence", BIND_PROP(ClothComponent, Turbulence),
+            "Iterations", BIND_PROP(ClothComponent, Iterations),
+            "Thickness", BIND_PROP(ClothComponent, Thickness),
+            "Layer", sol::property([](const ClothComponent& c) { return c.Layer; }, [](ClothComponent& c, int layer) { c.Layer = PhysicsSettings::ClampLayer(layer); }),
+            "PushesBodies", BIND_PROP(ClothComponent, PushesBodies),
+
+            "IsValid", [](const ClothComponent& c) { return c.Runtime.IsValid(); },
+            "IsSleeping", [](const ClothComponent& c) { return c.Runtime.IsValid() && Core::GetPhysics()->IsClothSleeping(*c.Runtime.Instance); },
+            "AddImpulse", [](ClothComponent& c, const glm::vec3& point, float radius, const glm::vec3& impulse) {
+                if(c.Runtime.IsValid())
+                    Core::GetPhysics()->AddClothImpulse(*c.Runtime.Instance, point, radius, impulse);
+            },
+            "Detach", [](ClothComponent& c) {
+                if(c.Runtime.IsValid())
+                    Core::GetPhysics()->DetachCloth(*c.Runtime.Instance);
+            },
+            "Reset", [](ClothComponent& c) {
+                if(c.Runtime.IsValid())
+                    Core::GetPhysics()->ResetCloth(*c.Runtime.Instance);
+            },
+            STRICT_READ(ClothComponent));
+    }
+
     static void BindJoints(sol::state_view& lua)
     {
         lua.new_usertype<JointComponent>("JointComponent", sol::no_constructor,
@@ -660,6 +701,13 @@ namespace Surge::ScriptBinding
                      "OFF", JointMotorMode::OFF,
                      "VELOCITY", JointMotorMode::VELOCITY,
                      "POSITION", JointMotorMode::POSITION);
+        lua.new_enum("ClothPinMode",
+                     "TOP_EDGE", ClothPinMode::TOP_EDGE,
+                     "BOTTOM_EDGE", ClothPinMode::BOTTOM_EDGE,
+                     "LEFT_EDGE", ClothPinMode::LEFT_EDGE,
+                     "RIGHT_EDGE", ClothPinMode::RIGHT_EDGE,
+                     "VERTEX_COLOR", ClothPinMode::VERTEX_COLOR,
+                     "NONE", ClothPinMode::NONE);
         lua.new_enum("CharacterGroundState",
                      "GROUNDED", CharacterGroundState::GROUNDED,
                      "STEEP", CharacterGroundState::STEEP,
@@ -668,6 +716,7 @@ namespace Surge::ScriptBinding
         BindRigidbody(lua);
         BindColliders(lua);
         BindCharacterController(lua);
+        BindCloth(lua);
         BindJoints(lua);
         BindQueries(lua);
     }

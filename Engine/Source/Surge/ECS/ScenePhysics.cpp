@@ -157,6 +157,7 @@ namespace Surge
         mRegistry.on_construct<CharacterControllerComponent>().connect<&Scene::OnCharacterAdded>(this);
         mRegistry.on_destroy<CharacterControllerComponent>().connect<&Scene::OnCharacterDestroyed>(this);
         mRegistry.on_destroy<JointComponent>().connect<&Scene::OnJointComponentDestroyed>(this);
+        mRegistry.on_destroy<ClothComponent>().connect<&Scene::OnClothDestroyed>(this); // Created by the first UpdateCloth that sees it
         mRegistry.on_construct<ScriptComponent>().connect<&Scene::OnScriptAddedToBody>(this);
 
         physics->OptimizeBroadPhase();
@@ -196,6 +197,8 @@ namespace Surge
         mRegistry.on_construct<CharacterControllerComponent>().disconnect<&Scene::OnCharacterAdded>(this);
         mRegistry.on_destroy<CharacterControllerComponent>().disconnect<&Scene::OnCharacterDestroyed>(this);
         mRegistry.on_destroy<JointComponent>().disconnect<&Scene::OnJointComponentDestroyed>(this);
+        mRegistry.on_destroy<ClothComponent>().disconnect<&Scene::OnClothDestroyed>(this);
+        ReleaseCloth();
         mRegistry.on_construct<ScriptComponent>().disconnect<&Scene::OnScriptAddedToBody>(this);
 
         // Joints before the bodies they hold

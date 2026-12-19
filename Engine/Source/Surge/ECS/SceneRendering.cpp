@@ -9,8 +9,9 @@
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/HighLevel/Texture2D.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
-#include "Surge/Graphics/Lighting/LightingData.hpp"
 #include "Surge/Graphics/Sky/SkyAtmosphere.hpp"
+#include "Surge/Physics/Cloth.hpp"
+#include "Surge/Physics/Physics.hpp"
 #include <utility>
 
 namespace Surge
@@ -108,13 +109,9 @@ namespace Surge
         void SubmitEnvironment(Renderer& renderer, const EnvironmentComponent& env)
         {
             renderer.SubmitEnvironment(env.ToEnvironment());
-
-            // (Rid) The probes ride along with the Environment: the component's Ref keeps them alive for the frame
-            if(env.BakedLighting && env.BakedLighting->GetAssetType() == AssetType::LIGHTING_DATA)
-                renderer.SubmitBakedLighting(static_cast<const LightingData*>(env.BakedLighting.Raw()));
         }
 
-        void SubmitMeshes(entt::registry& registry, Renderer& renderer)
+        void SubmitMeshes(entt::registry& registry, Renderer& renderer, bool hasCloth)
         {
             auto meshGroup = registry.group<MeshComponent>(entt::get<TransformComponent>);
             for(const auto& [entity, meshComponent, transformComponent] : meshGroup.each())
@@ -123,14 +120,29 @@ namespace Surge
                     continue;
 
                 const Mesh* mesh = static_cast<const Mesh*>(meshComponent.MeshAsset.Raw());
+                const bool dropShadow = meshComponent.DropShadow && !meshComponent.FirstPerson; // Hands without a body would throw it
+                const MeshSubmitFlags flags = meshComponent.FirstPerson ? MeshSubmitFlags::FIRST_PERSON : MeshSubmitFlags::NONE;
+
+                // The simulated part is drawn from its own vertices, the mesh draws what is left
+                int clothSlot = NO_MATERIAL_SLOT;
+                const ClothComponent* cloth = hasCloth ? registry.try_get<ClothComponent>(entity) : nullptr;
+                if(cloth && cloth->Runtime.IsValid())
+                {
+                    const ClothInstance& instance = *cloth->Runtime.Instance;
+                    clothSlot = instance.Shape->Desc.MaterialSlot;
+                    if(instance.Drawn)
+                        renderer.SubmitCloth(mesh, clothSlot, instance.Vertices, instance.Bounds, instance.Version, dropShadow, flags);
+                    if(clothSlot == NO_MATERIAL_SLOT)
+                        continue; // All of it
+                }
 
                 // Skinned meshes draw the animator's pose, the rest pose without one (SubmitMesh)
                 const glm::mat4& transform = transformComponent.GetTransform();
                 AnimatorComponent* animator = mesh->IsSkinned() ? registry.try_get<AnimatorComponent>(entity) : nullptr;
                 if(animator && animator->Active && animator->Runtime.HasPose() && animator->Runtime.GetMesh() == mesh)
-                    animator->Runtime.Submit(renderer, transform, meshComponent.DropShadow);
+                    animator->Runtime.Submit(renderer, transform, dropShadow, flags, clothSlot);
                 else
-                    renderer.SubmitMesh(transform, mesh, meshComponent.DropShadow);
+                    renderer.SubmitMeshWithoutSlot(transform, mesh, dropShadow, clothSlot, flags);
             }
         }
 
@@ -182,7 +194,8 @@ namespace Surge
             if(!animator.Active || !meshComponent.Active || !meshComponent.MeshAsset)
                 continue;
 
-            animator.Runtime.Update(animator, meshComponent.MeshAsset.As<Mesh>(), transform.GetTransform(), deltaTime, frustum, mIsRunning);
+            // First person meshes are drawn through another field of view, the camera's frustum says nothing about them
+            animator.Runtime.Update(animator, meshComponent.MeshAsset.As<Mesh>(), transform.GetTransform(), deltaTime, meshComponent.FirstPerson ? nullptr : frustum, mIsRunning);
             stats.Animators++;
 
             if(animator.Runtime.IsCulled())
@@ -193,18 +206,19 @@ namespace Surge
         mContext.Renderer_->GetRenderGraphBlackBoard().Stats.Animation = stats;
     }
 
-    void Scene::UpdateRendering(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw)
+    void Scene::UpdateRendering(const SceneRenderCamera& camera, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw)
     {
         SURGE_PROFILE_FUNC("Scene::UpdateRendering");
 
         Renderer& renderer = *mContext.Renderer_;
-        renderer.BeginFrame(viewMatrix, projectionMatrix, cameraNearFar);
+        renderer.BeginFrame(camera.View, camera.Projection, camera.NearFar, camera.FirstPerson);
         SubmitRenderSettings(*this, renderer);
 
         // After BeginFrame: culled with this frame's camera (transforms are final atp)
         const Frustum* frustum = cull ? &renderer.GetRenderGraphBlackBoard().Camera.Frustum_ : nullptr;
         UpdateParticles(scaledDeltaTime, frustum, true);
         UpdateAnimation(scaledDeltaTime, frustum);
+        UpdateCloth(scaledDeltaTime, frustum); // Needs this frame's poses
 
         SubmitSprites(mRegistry, renderer);
         SubmitText(mRegistry, renderer);
@@ -216,7 +230,7 @@ namespace Surge
         if(activeEnv)
             SubmitEnvironment(renderer, *activeEnv);
 
-        SubmitMeshes(mRegistry, renderer);
+        SubmitMeshes(mRegistry, renderer, mPhysicsRunning && mContext.Physics_->GetClothCount() > 0);
 
         // Editor-only debug geometry (colliders)
         if(editorDraw && *editorDraw)

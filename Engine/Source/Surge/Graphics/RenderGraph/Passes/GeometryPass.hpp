@@ -25,12 +25,15 @@ namespace Surge
     * after the sky: one draw each, the farthest first. Every combination of surface type, double sided, fog and skinning has its own
     * pipeline (a variant: one shader, specialization constants), compiled the first time a submitted mesh needs it
     *
+    * First person meshes (MeshSubmitFlags::FIRST_PERSON, where FrameCamera::FirstPerson is Enabled) are never culled, draw first with the
+    * same pipelines, the first person camera's set 0 and a viewport that keeps them in the nearest slice of the depth range
+    *
     * Shading models (FrameBlackboard::Lighting.Shading): Mobile (Renderer3D*.glsl) everywhere, Full PBR (Renderer3D*PBR.glsl) only where
     * FULL_PBR_AVAILABLE. Each model has its pipelines and its set 2, picked once per frame in Prepare. Sets 0 and 1 are identical between
     * the models, so the frame sets and every material's set bind with either
     *
     * Lights: Mobile loops every uploaded light per pixel (set 0 UBO, MAX_LIGHTS). Full PBR is Clustered Forward+: the set 0 UBO only holds
-    * the directional lights, point/spot lights are binned by LightClusters into set 2 bindings 9-12 and a pixel loops its cluster's list
+    * the directional lights, point/spot lights are binned by LightClusters into set 2 bindings 7-10 and a pixel loops its cluster's list
     */
     class GraphicsRHI;
     class GeometryPass : public RenderPass
@@ -85,6 +88,8 @@ namespace Surge
             Uint TransformIndex; // Into mVisibleTransforms
             Variant Variant_;
             float DistanceSquared; // Camera to the middle of its bounds, translucent draws sort by it
+            Uint ClothVertex = INVALID_CLOTH_VERTEX; // Its vertices in the cloth buffer instead of the mesh's
+            bool FirstPerson = false;
         };
 
         struct InstancedDraw
@@ -96,6 +101,8 @@ namespace Surge
             Uint InstanceCount;
             Variant Variant_;
             float DistanceSquared;
+            Uint ClothVertex = INVALID_CLOTH_VERTEX;
+            bool FirstPerson = false;
         };
 
         struct SkinnedInstance // Mirrored in Renderer3DSkinned.glsl
@@ -118,15 +125,8 @@ namespace Surge
             Uint ShadowAtlasVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::ShadowAtlasVersion each frame's set was written with
             Uint EnvironmentVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::EnvironmentVersion each frame's set was written with
             Uint LocalShadowAtlasVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // Full PBR only: FrameBlackboard::LocalShadowAtlasVersion
-            BufferHandle ProbeBuffer[RHISettings::FRAMES_IN_FLIGHT];          // Full PBR only: the probe buffer bound at binding 7
         };
 
-        // (Rid) Full PBR set 2 binding 8: how the probes at binding 7 light this frame. Mirrored in Renderer3DFragmentPBR.glsli
-        struct ProbeParamsUBO
-        {
-            glm::vec4 Params; // x: 1 = sample the probes, y: intensity, z: specular occlusion
-        };
-        static_assert(sizeof(ProbeParamsUBO) % 16 == 0, "ProbeParamsUBO is mirrored by Renderer3DFragmentPBR.glsli (std140)");
         static constexpr Uint SHADING_MODEL_COUNT = 2; // Indexed by ShadingModel
 
         void CreateShadingPipelines(ShadingModel model, const FrameBlackboard& blackBoard);
@@ -136,7 +136,8 @@ namespace Surge
 
         static void SortItems(Vector<DrawItem>& items);
         void MergeRuns(const Vector<DrawItem>& sortedItems, Vector<InstancedDraw>& draws);
-        void DrawRuns(const FrameContext& ctx, const Vector<InstancedDraw>& draws);
+        void DrawRuns(const FrameContext& ctx, const Vector<InstancedDraw>& draws, const char* label);
+        void SetDepthRange(const FrameContext& ctx, bool firstPerson);
         void UploadLights(const FrameContext& ctx, const FrameBlackboard& blackBoard);
         void UploadClusters(const FrameContext& ctx, const FrameBlackboard& blackBoard);
         void EnsureClusterIndexCapacity(Uint frameIndex, Uint indexCount);
@@ -144,12 +145,13 @@ namespace Surge
         void UpdateShadowDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         void UpdateEnvironmentDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         void UpdateLocalShadowDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
-        void UpdateProbes(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         bool PrepareOcclusion(const FrameBlackboard& blackBoard, const Frustum& frustum); // True when mOcclusion holds this frame's occluders
 
     private:
         GraphicsRHI* mRHI;
-        DescriptorSetHandle mFrameDescriptorSet;
+        // Set 0, one per camera ([1]: first person meshes), they only differ in the frame UBO
+        static constexpr Uint CAMERA_COUNT = 2;
+        std::array<DescriptorSetHandle, CAMERA_COUNT> mFrameDescriptorSets;
         SamplerHandle mShadowSampler;
         BufferHandle mLightUBOs[RHISettings::FRAMES_IN_FLIGHT];
 
@@ -166,7 +168,7 @@ namespace Surge
         Vector<InstancedDraw> mDraws;
 
         // Skinned meshes
-        DescriptorSetHandle mSkinnedFrameDescriptorSet; // Frame UBO + lights + skinned instances + skin matrices
+        std::array<DescriptorSetHandle, CAMERA_COUNT> mSkinnedFrameDescriptorSets; // Frame UBO + lights + skinned instances + skin matrices
         BufferHandle mSkinnedInstanceBuffers[RHISettings::FRAMES_IN_FLIGHT];
         Uint mSkinnedInstanceCapacity[RHISettings::FRAMES_IN_FLIGHT] = {};
         Uint mSkinBufferVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::SkinBufferVersion each frame's set was written with
@@ -175,6 +177,7 @@ namespace Surge
         Vector<DrawItem> mSkinnedDrawItems;
         Vector<InstancedDraw> mSkinnedDraws;
 
+        BufferHandle mClothBuffer; // This frame's GraphResources::ClothBuffer
         Vector<InstancedDraw> mTranslucentDraws; // Static and skinned, the farthest first
         Variant mFrameVariant = 0;               // VARIANT_FOG while the frame has fog: every draw's variant starts from it
         uint32_t mNeededVariants = 0;            // Bit per variant a submitted mesh uses, visible or not: turning the camera never compiles one
@@ -185,8 +188,8 @@ namespace Surge
         Vector<Pair<float, Uint>> mPointLightOrder;
         Uint mUploadedLightCount = 0; // In the set 0 UBO (the push constant): every light on Mobile, the directional ones on Full PBR
 
-        // (Rid) Clustered Forward+ (Full PBR only, null on Android): point/spot lights, the per-cluster runs and the lookup params, one
-        // copy per frame slot. Only the index list grows (doubles) when a frame bins more pairs than it holds
+        // (Rid) Clustered Forward+ (Full PBR only, null on Android): point/spot lights, the per-cluster runs and the lookup params, one copy per frame slot. Only
+        // the index list grows (doubles) when a frame bins more pairs than it holds
         LightClusters mClusters;
         Vector<Light> mClusteredLights; // This frame's point/spot lights, nearest first: the cluster indices point into it
         BufferHandle mClusterLightBuffers[RHISettings::FRAMES_IN_FLIGHT];
@@ -195,12 +198,7 @@ namespace Surge
         Uint mClusterIndexCapacity[RHISettings::FRAMES_IN_FLIGHT] = {}; // In 16 bit indices
         BufferHandle mClusterUBOs[RHISettings::FRAMES_IN_FLIGHT];
         bool mClusterGridEmpty[RHISettings::FRAMES_IN_FLIGHT] = {};     // The slot's grid already holds zeros: an unlit frame skips the upload
-        glm::uvec2 mSceneSize = { 0, 0 };                               // Main pass size, the clusters' tiles are in its pixels
-
-        // Baked probes (Full PBR only, null on Android): an empty probe buffer stands in when the scene has none, binding 7 is never unset
-        BufferHandle mEmptyProbeBuffer;
-        BufferHandle mProbeParamsUBOs[RHISettings::FRAMES_IN_FLIGHT];
-        bool mProbesActive = false; // Stats
+        glm::uvec2 mSceneSize = { 0, 0 };                               // Main pass size, for the clusters' tiles (in its pixels) and SetDepthRange
 
         // CPU occlusion culling (OcclusionSettings): rasterized at the start of BuildDrawList, tested by both draw lists
         OcclusionBuffer mOcclusion;

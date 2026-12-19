@@ -81,10 +81,18 @@ namespace Surge
                 continue;
 
             const bool skinned = cmd.SkinOffset != INVALID_SKIN_OFFSET;
+            const bool cloth = cmd.IsCloth();
+            Uint nextClothVertex = cmd.ClothVertex;
             const Vector<Submesh>& submeshes = cmd.Mesh_->GetSubmeshes();
             for(Uint i = 0; i < static_cast<Uint>(submeshes.size()); i++)
             {
                 const Submesh& submesh = submeshes[i];
+                if(!cmd.Draws(submesh.MaterialIndex))
+                    continue;
+                const Uint clothVertex = nextClothVertex;
+                if(cloth)
+                    nextClothVertex += submesh.VertexCount;
+
                 const Material& material = *cmd.Mesh_->GetMaterialPtrAtIndex(submesh.MaterialIndex);
                 if(material.GetSurface() == SurfaceType::TRANSLUCENT)
                     continue;
@@ -92,9 +100,9 @@ namespace Surge
                 const ShadowVariant variant = GetShadowVariant(material, skinned);
                 pipelines.Require(variant);
 
-                // Skinned: the skin already brings the vertices to model space, one box (the pose's) for every submesh
-                const glm::mat4 transform = skinned ? cmd.Transform : cmd.Transform * submesh.Transform;
-                const AABB& bounds = skinned ? cmd.SkinBounds : submesh.BoundingBox;
+                // Skinned: the skin already brings the vertices to model space, one box (the pose's) for every submesh. Cloth: world space, one box
+                const glm::mat4 transform = skinned || cloth ? cmd.Transform : cmd.Transform * submesh.Transform;
+                const AABB& bounds = skinned || cloth ? cmd.SkinBounds : submesh.BoundingBox;
 
                 // Arvo's method, like Frustum::IntersectsAABB
                 const glm::vec3 localCenter = (bounds.Min + bounds.Max) * 0.5f;
@@ -103,7 +111,7 @@ namespace Surge
                 const glm::vec3 center = glm::vec3(transform * glm::vec4(localCenter, 1.0f));
                 const glm::vec3 extents = glm::abs(basis[0]) * localExtents.x + glm::abs(basis[1]) * localExtents.y + glm::abs(basis[2]) * localExtents.z;
 
-                casters.push_back({ transform, center, extents, cmd.Mesh_, (variant & SHADOW_CUTOUT) != 0 ? &material : nullptr, i, cmd.SkinOffset, variant });
+                casters.push_back({ transform, center, extents, cmd.Mesh_, (variant & SHADOW_CUTOUT) != 0 ? &material : nullptr, i, cmd.SkinOffset, variant, clothVertex, cmd.ClothVersion });
             }
         }
     }
@@ -146,15 +154,17 @@ namespace Surge
                 mBoundCutout = draw.Cutout;
             }
 
-            if(draw.Mesh_ != mBoundMesh)
+            const bool cloth = draw.ClothVertex != INVALID_CLOTH_VERTEX;
+            if(draw.Mesh_ != mBoundMesh || cloth != mBoundCloth)
             {
-                mRHI->CmdBindVertexBuffer(mCtx, draw.Mesh_->GetVertexBuffer());
+                mRHI->CmdBindVertexBuffer(mCtx, cloth ? mClothBuffer : draw.Mesh_->GetVertexBuffer());
                 mRHI->CmdBindIndexBuffer(mCtx, draw.Mesh_->GetIndexBuffer());
                 mBoundMesh = draw.Mesh_;
+                mBoundCloth = cloth;
             }
 
             const Submesh& submesh = draw.Mesh_->GetSubmeshes()[draw.SubmeshIndex];
-            mRHI->CmdDrawIndexed(mCtx, submesh.IndexCount, draw.InstanceCount, submesh.BaseIndex, submesh.BaseVertex, draw.FirstInstance);
+            mRHI->CmdDrawIndexed(mCtx, submesh.IndexCount, draw.InstanceCount, submesh.BaseIndex, cloth ? draw.ClothVertex : submesh.BaseVertex, draw.FirstInstance);
         }
     }
 

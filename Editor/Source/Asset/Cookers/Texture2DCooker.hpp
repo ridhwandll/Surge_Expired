@@ -22,8 +22,10 @@ namespace Surge
 
         static void FreeLoadedSource(TextureSpecification sourceData);
 
+        // ImportSettings::ColorSpace::AUTO: linear when the file name looks like a data map (normal, roughness, metallic, AO...)
+        static bool IsLinearColorSpace(const String& sourceAbsPath);
+
     private:
         static String FindBasisuExe();
-        static bool IsLinearColorSpace(const String& sourceAbsPath);
     };
 }

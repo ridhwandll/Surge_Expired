@@ -32,7 +32,9 @@ namespace Surge
 
         void BeginFrame(FrameContext& outCtx);
         void EndFrame(const FrameContext& ctx);
+
         void Resize();
+        bool IsValidationLayerEnabled() const { return mDebugger.IsEnabled(); }
 
         // Android destroys the native window when the app is backgrounded, the surface + swapchain must follow it
         void OnSurfaceDestroyed();
@@ -56,6 +58,8 @@ namespace Surge
         void CmdBeginGPUScope(const FrameContext& ctx, std::string_view name) { mGPUTimer.BeginScope(mFrame.GetFrame(ctx.FrameIndex).CmdBuffer, name); }
         void CmdEndGPUScope(const FrameContext& ctx) { mGPUTimer.EndScope(mFrame.GetFrame(ctx.FrameIndex).CmdBuffer); }
         void CmdWaitForSwapchainImage(const FrameContext& ctx);
+        void CmdBeginDebugLabel(const FrameContext& ctx, std::string_view name) { mDebugger.BeginLabel(mFrame.GetFrame(ctx.FrameIndex).CmdBuffer, name); }
+        void CmdEndDebugLabel(const FrameContext& ctx) { mDebugger.EndLabel(mFrame.GetFrame(ctx.FrameIndex).CmdBuffer); }
 
         BufferHandle CreateBuffer(const BufferDesc& desc);
         void UploadBuffer(BufferHandle h, const void* data, Uint size, Uint offset);
@@ -105,7 +109,7 @@ namespace Surge
         void CmdTransitionImageLayouts(const FrameContext& ctx, const ImageHandle* images, Uint count, ImageUsage newLayout);
         void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h);
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor);
-        void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height);
+        void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float minDepth, float maxDepth);
         void CmdClearDepthRegion(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float depth);
         void CmdBeginSwapchainRenderpass(const FrameContext& ctx);
         void CmdEndSwapchainRenderpass(const FrameContext& ctx);

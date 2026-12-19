@@ -10,45 +10,70 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
 #include <array>
+#include <format>
 
 namespace Surge
 {
     namespace
     {
         constexpr std::array<const char*, 4> QUALITY_NAMES = { "Low", "Medium", "High", "Ultra" };
-        constexpr std::array<const char*, 4> SHADOW_QUALITY_HINTS = {
-            "2 cascades of 2048, 3x3 tent PCF (4 taps), dithered cascade blend. Mobile default",
-            "3 cascades of 2048, 5x5 tent PCF (9 taps)",
-            "3 cascades of 2048, 7x7 tent PCF (16 taps)",
-            "3 cascades of 4096, 7x7 tent PCF (16 taps), 96 MB atlas. Desktop default" };
-        constexpr std::array<const char*, 4> AO_QUALITY_HINTS = {
-            "Half res, 1 slice x 3 steps, derivative normals. Mobile default",
-            "Half res, 2 slices x 3 steps",
-            "Half res, 3 slices x 4 steps. Desktop default",
-            "Full res, 4 slices x 8 steps, wide blur: ~10x the cost of High" };
-        constexpr std::array<const char*, 2> SHADING_NAMES = { "Mobile", "Full PBR" }; // ShadingModel order
-        constexpr std::array<const char*, 2> SHADING_HINTS = {
-            "Energy conserving Blinn-Phong + analytic environment BRDF, the Android model. Cheapest",
-            "GGX + correlated Smith + Fresnel, DFG LUT with multiple scattering, specular anti-aliasing, material AO (packed map red). Desktop only" };
+        constexpr std::array<const char*, 5> OVERALL_QUALITY_NAMES = { "Custom", "Low", "Medium", "High", "Ultra" };
+        constexpr std::array<const char*, 2> SHADING_NAMES = { "Mobile", "Full PBR" };            // ShadingModel order
         constexpr std::array<const char*, 3> TONEMAPPER_NAMES = { "ACES", "PBR Neutral", "AgX" }; // Tonemapper order
-        constexpr std::array<const char*, 3> TONEMAPPER_HINTS = {
-            "Filmic and punchy, shifts saturated colors. What the Mobile shading model uses",
-            "Khronos PBR Neutral: base colors stay as authored, only highlights compress. Best for judging materials",
-            "Soft rolloff toward white, bright saturated lights keep their hue" };
-        constexpr std::array<const char*, 4> BLOOM_QUALITY_HINTS = {
-            "Fragment path, 3 mips, dual filter, bilinear composite. Mobile default",
-            "Fragment path, 5 mips, 13 tap down + 9 tap tent up, anti flicker",
-            "Compute path, 6 mips, 13 tap down + 9 tap tent up, anti flicker",
-            "Compute path, 8 mips, 13 tap down + 9 tap tent up, anti flicker. Desktop default" };
 
-        // Quality preset combo, the hint describes what the selected preset costs
-        template <typename Q, typename Settings>
-        void QualityRow(Settings& settings, const std::array<const char*, 4>& descriptions)
+        bool IsDesktopProfile() { return Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP; }
+        // The Mobile profile always renders the Mobile model (Renderer::SubmitRenderSettings), its saved value is never used
+        bool UsesFullPBR(const RenderSettings& settings) { return IsDesktopProfile() && settings.Lighting.Shading == ShadingModel::FULL_PBR; }
+
+        template <typename Quality>
+        const char* GetQualityName(Quality quality)
         {
+            return QUALITY_NAMES[std::clamp(static_cast<int>(quality), 0, static_cast<int>(QUALITY_NAMES.size()) - 1)];
+        }
+
+        template <typename Settings>
+        void QualityRow(Settings& settings, const Settings& defaults, const char* help)
+        {
+            using Quality = decltype(Settings::Quality);
             int quality = static_cast<int>(settings.Quality);
             if(EditorUI::TCombo("Quality", &quality, QUALITY_NAMES.data(), static_cast<int>(QUALITY_NAMES.size())))
-                settings.ApplyQualityPreset(static_cast<Q>(quality));
-            EditorUI::THint(descriptions[std::clamp(static_cast<int>(settings.Quality), 0, 3)]);
+                settings.ApplyQualityPreset(static_cast<Quality>(quality));
+            if(EditorUI::TRowHelp(help, settings.Quality, defaults.Quality))
+                settings.ApplyQualityPreset(settings.Quality);
+        }
+
+        // What the rows a quality preset drives are compared with and reset to: the chosen preset, not the profile's default one
+        template <typename Settings>
+        Settings GetPresetDefaults(const Settings& settings, const Settings& defaults)
+        {
+            Settings preset = defaults;
+            preset.ApplyQualityPreset(settings.Quality);
+            return preset;
+        }
+
+        // Overall Quality: AO stops at High like the Desktop defaults do, its Ultra costs ~10x for a small difference
+        constexpr AOQuality GetOverallAOQuality(int level) { return static_cast<AOQuality>(std::min(level, static_cast<int>(AOQuality::HIGH))); }
+
+        // Index into OVERALL_QUALITY_NAMES, 0 = the sections' presets don't match
+        int FindOverallQuality(const RenderSettings& settings)
+        {
+            const int level = std::clamp(static_cast<int>(settings.Shadows.Quality), 0, static_cast<int>(QUALITY_NAMES.size()) - 1);
+            return static_cast<int>(settings.Bloom.Quality) == level && settings.AO.Quality == GetOverallAOQuality(level) ? level + 1 : 0;
+        }
+
+        void ApplyOverallQuality(RenderSettings& settings, int level)
+        {
+            SG_ASSERT(level >= 0 && level < static_cast<int>(QUALITY_NAMES.size()), "[RendererSettingsInspector] Unknown quality level");
+            settings.Shadows.ApplyQualityPreset(static_cast<ShadowQuality>(level));
+            settings.AO.ApplyQualityPreset(GetOverallAOQuality(level));
+            settings.Bloom.ApplyQualityPreset(static_cast<BloomQuality>(level));
+        }
+
+        void SliderUint(const char* label, Uint& value, Uint min, Uint max)
+        {
+            int edited = static_cast<int>(value);
+            if(EditorUI::TSliderInt(label, &edited, static_cast<int>(min), static_cast<int>(max)))
+                value = static_cast<Uint>(edited);
         }
     } // namespace
 
@@ -66,28 +91,36 @@ namespace Surge
         }
 
         if(!component.Active)
-            EditorUI::THint(winner == entt::null ? "Inactive: the scene renders with the platform defaults" : "Inactive: another Renderer Settings component is used", EditorUI::Colors::Warning);
+            EditorUI::THint(winner == entt::null ? "Switched off: the scene renders with the default settings" : "Switched off: the scene uses another Renderer Settings component", EditorUI::Colors::Warning);
         else if(winner != static_cast<entt::entity>(entity))
-            EditorUI::THint("Ignored: another active Renderer Settings component comes first in the scene", EditorUI::Colors::Warning);
+            EditorUI::THint("Not used: another active Renderer Settings component comes first in the scene", EditorUI::Colors::Warning);
 
         EditorUI::ScopedBoldValues boldValues; // Like the Inspector's other rows
-        DrawProfileSwitch(component);
+        DrawProfile(component);
 
-        RenderSettings& settings = component.GetProfileSettings(Core::GetRenderer()->GetRenderProfile());
-        DrawGeneral(settings);
-        DrawAntiAliasing(settings);
-        DrawShadows(settings);
-        DrawLocalShadows(settings);
-        DrawAmbientOcclusion(settings);
-        DrawBloom(settings);
-        DrawReflections(settings);
-        DrawProbes(settings);
-        DrawOcclusion(settings);
-        DrawPostProcess(settings);
-        DrawColorGrading(settings);
+        const RenderProfile profile = Core::GetRenderer()->GetRenderProfile();
+        RenderSettings& settings = component.GetProfileSettings(profile);
+        const RenderSettings& defaults = RenderSettings::GetDefault(profile);
+        const auto section = [&](const char* id, auto draw) { // Labels repeat between sections (Quality, Intensity...), they make the widget IDs
+            ImGui::PushID(id);
+            (this->*draw)(settings, defaults);
+            ImGui::PopID();
+        };
+        section("General", &RendererSettingsInspector::DrawGeneral);
+        section("Shadows", &RendererSettingsInspector::DrawShadows);
+        section("LocalShadows", &RendererSettingsInspector::DrawLocalShadows);
+        section("AmbientOcclusion", &RendererSettingsInspector::DrawAmbientOcclusion);
+        section("Reflections", &RendererSettingsInspector::DrawReflections);
+        section("Bloom", &RendererSettingsInspector::DrawBloom);
+        section("PostProcess", &RendererSettingsInspector::DrawPostProcess);
+        section("ColorGrading", &RendererSettingsInspector::DrawColorGrading);
+        section("AntiAliasing", &RendererSettingsInspector::DrawAntiAliasing);
+        section("ParticlesAnimation", &RendererSettingsInspector::DrawParticlesAnimation);
+        section("Occlusion", &RendererSettingsInspector::DrawOcclusion);
+        section("DebugViews", &RendererSettingsInspector::DrawDebugViews);
     }
 
-    void RendererSettingsInspector::DrawProfileSwitch(RendererSettingsComponent& component)
+    void RendererSettingsInspector::DrawProfile(RendererSettingsComponent& component)
     {
         Renderer* renderer = Core::GetRenderer();
         const RenderProfile current = renderer->GetRenderProfile();
@@ -95,7 +128,7 @@ namespace Surge
 
         EditorUI::TLabel("Profile");
         const float buttonWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-        constexpr std::array<std::pair<RenderProfile, const char*>, 2> profiles = { { { RenderProfile::DESKTOP, "Desktop" }, { RenderProfile::MOBILE, "Mobile" } } };
+        constexpr std::array<std::pair<RenderProfile, const char*>, 2> profiles = { { { RenderProfile::DESKTOP, "DESKTOP" }, { RenderProfile::MOBILE, "MOBILE" } } };
         for(const auto& [profile, name] : profiles)
         {
             const bool selected = profile == current;
@@ -108,29 +141,34 @@ namespace Surge
             if(profile == RenderProfile::DESKTOP)
                 ImGui::SameLine();
         }
-        EditorUI::THint("Windows loads Desktop, Android loads Mobile. The profile you edit is the one every viewport previews");
+        EditorUI::TRowHelp("Every scene has two sets of settings: Windows builds use Desktop, Android builds use Mobile.\n\n"
+                           "You edit the selected one, and every viewport shows it: pick Mobile to see what a phone will draw.");
 
         EditorUI::TLabel("Tools");
-        if(ImGui::Button("Reset Profile"))
+        if(ImGui::Button("RESET"))
             component.GetProfileSettings(current) = RenderSettings::Default(current);
-        EditorUI::ItemTooltip("Back to the engine defaults of this platform");
+        EditorUI::ItemHelp("Every setting of this profile back to its default. The other profile stays as it is.\n\nTo reset a single setting, use the arrow next to its name.");
         ImGui::SameLine();
-        if(ImGui::Button(current == RenderProfile::MOBILE ? "Copy from Desktop" : "Copy from Mobile"))
+        if(ImGui::Button(current == RenderProfile::MOBILE ? "COPY FROM DESKTOP" : "COPY FROM MOBILE", ImVec2(-FLT_MIN, 0.0f)))
             component.GetProfileSettings(current) = component.GetProfileSettings(other);
-        EditorUI::ItemTooltip("Overwrites this profile with the other one");
+        EditorUI::ItemHelp("Replaces every setting of this profile with the other profile's.");
 
         EditorUI::TCheckbox("Show Advanced", &mShowAdvanced);
-        EditorUI::THint("Shows the knobs the quality presets set, they are saved with the scene too");
+        EditorUI::TRowHelp("Shows the fine tuning rows of each section. You rarely need them: the Quality presets set most of them for you.\n\n"
+                           "Hiding them keeps their values.");
     }
 
-    void RendererSettingsInspector::DrawGeneral(RenderSettings& settings)
+    void RendererSettingsInspector::DrawGeneral(RenderSettings& settings, const RenderSettings& defaults)
     {
-        ImGui::PushID("General"); // Labels repeat between sections (Enabled, Quality, Intensity...), they make the widget IDs
-        if(!EditorUI::TSection("General"))
-        {
-            ImGui::PopID();
+        if(!EditorUI::TSection({ .Title = "General", .Help = "The settings with the biggest effect on looks and speed. Start here when the game runs too slowly.", .DefaultOpen = true }))
             return;
-        }
+
+        int overall = FindOverallQuality(settings);
+        if(EditorUI::TCombo("Overall Quality", &overall, OVERALL_QUALITY_NAMES.data(), static_cast<int>(OVERALL_QUALITY_NAMES.size())) && overall > 0)
+            ApplyOverallQuality(settings, overall - 1);
+        EditorUI::TRowHelp("Sets the Quality of Shadows, Ambient Occlusion and Bloom in one go. It doesn't switch them on or off.\n\n"
+                           "Low is made for phones, Ultra for gaming PCs. Custom = the three don't match.\n\n"
+                           "Ultra keeps Ambient Occlusion at High: its own Ultra costs about 10 times more.");
 
         // Applied on release: each change rebuilds the scene targets of every graph
         if(!mEditingRenderScale)
@@ -139,454 +177,437 @@ namespace Surge
         mEditingRenderScale = ImGui::IsItemActive();
         if(ImGui::IsItemDeactivatedAfterEdit())
             settings.RenderScale = mRenderScale;
-        EditorUI::THint("Resolution of the 3D scene (main pass, AO, bloom). UI and post-processing stay at full resolution");
+        EditorUI::TRowHelp("Resolution of the 3D scene. 1.00 = full, 0.50 = half the width and height: a quarter of the pixels.\n\n"
+                           "The strongest way to make a slow device faster. Lower looks softer, the game's UI always stays sharp.\n\n"
+                           "Applied when you let go of the slider.", settings.RenderScale, defaults.RenderScale);
 
-        // (Rid) Full PBR clusters its point/spot lights (a pixel pays for the ones reaching it), Mobile loops every light per pixel
-        const bool desktop = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP;
-        const bool clustered = desktop && settings.Lighting.Shading == ShadingModel::FULL_PBR;
-        EditorUI::TDragInteger("Max Lights", &settings.Lighting.MaxLights, 0.25f, 1, static_cast<int>(clustered ? GeometryPass::MAX_CLUSTERED_LIGHTS : GeometryPass::MAX_LIGHTS));
-        EditorUI::THint(clustered ? "Most relevant lights kept after culling (directional first, then the nearest). Clustered: each pixel only shades the point/spot lights whose range reaches its cluster"
-                                  : "Most relevant lights kept after culling, every lit pixel loops over all of them (at most 64)");
-
-        // The Mobile profile always renders the mobile model (Renderer::SubmitRenderSettings), its saved value is never used
+        const bool desktop = IsDesktopProfile();
         if(desktop)
         {
-            int shading = settings.Lighting.Shading == ShadingModel::FULL_PBR ? 1 : 0;
-            if(EditorUI::TCombo("Shading", &shading, SHADING_NAMES.data(), static_cast<int>(SHADING_NAMES.size())))
-                settings.Lighting.Shading = static_cast<ShadingModel>(shading);
-            EditorUI::THint(SHADING_HINTS[shading]);
-
-            ImGui::BeginDisabled(!clustered);
-            EditorUI::TDragFloat("Cluster Distance", &settings.Lighting.ClusterDistance, 1.0f, LightingSettings::MIN_CLUSTER_DISTANCE, LightingSettings::MAX_CLUSTER_DISTANCE, "%.0f m");
-            EditorUI::THint(clustered ? "Full PBR: the 24 depth slices of the light clusters cover this far, farther pixels share the last slice. Around the distance your lights reach"
-                                      : "Needs the Full PBR shading model: Mobile has no light clusters");
-            ImGui::EndDisabled();
+            EditorUI::TComboEnum("Shading", settings.Lighting.Shading, SHADING_NAMES);
+            EditorUI::TRowHelp("How materials react to light.\n\n"
+                               "Full PBR: the most realistic. Needed for Local Shadows, Exposure and the Tonemapper.\n"
+                               "Mobile: simpler and faster, the same one Android uses.", settings.Lighting.Shading, defaults.Lighting.Shading);
         }
         else
         {
             EditorUI::TLabel("Shading");
+            ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(SHADING_NAMES[0]);
-            EditorUI::THint("Android always renders the Mobile shading model, Full PBR is desktop only");
+            EditorUI::TRowHelp("Phones always use the Mobile shading. Full PBR exists in the Desktop profile only.");
         }
 
-        ImGui::PopID();
+        // Full PBR clusters its point/spot lights (a pixel pays for the ones reaching it), Mobile loops every light per pixel
+        const bool fullPBR = UsesFullPBR(settings);
+        EditorUI::TDragInteger("Max Lights", &settings.Lighting.MaxLights, 0.25f, 1, static_cast<int>(fullPBR ? GeometryPass::MAX_CLUSTERED_LIGHTS : GeometryPass::MAX_LIGHTS));
+        EditorUI::TRowHelp(fullPBR ? "Most lights used at once. With more in view the nearest ones win, the sun always stays.\n\n"
+                                     "Hundreds are fine: a pixel only pays for the lights that reach it. Keep the Radius of your lights small to keep it fast."
+                                   : "Most lights used at once. With more in view the nearest ones win, the sun always stays.\n\n"
+                                     "Every lit pixel pays for every one of them, so keep it low: 8 is a good limit for phones.", settings.Lighting.MaxLights, defaults.Lighting.MaxLights);
 
-        ImGui::PushID("ParticlesAnimation");
-        if(!EditorUI::TSection("Particles & Animation"))
+        if(mShowAdvanced && desktop)
         {
-            ImGui::PopID();
-            return;
+            ImGui::BeginDisabled(!fullPBR);
+            EditorUI::TDragFloat("Cluster Distance", &settings.Lighting.ClusterDistance, 1.0f, LightingSettings::MIN_CLUSTER_DISTANCE, LightingSettings::MAX_CLUSTER_DISTANCE, "%.0f m");
+            EditorUI::TRowHelp("How far from the camera lights are sorted into fine groups. Set it to about how far away your lamps are visible. It changes the speed, never the picture.\n\n"
+                               "Needs Full PBR.", settings.Lighting.ClusterDistance, defaults.Lighting.ClusterDistance);
+            ImGui::EndDisabled();
         }
-        EditorUI::TDragInteger("Max Particles", &settings.Particles.MaxParticles, 64.0f, 0, 1 << 20);
-        EditorUI::THint("Live particles of every particle system together, emission stops at this budget");
-        EditorUI::TSliderFloat("Emission Quality", &settings.Particles.EmissionQuality, ParticleSettings::MIN_EMISSION_QUALITY, 1.0f, "%.2f");
-        EditorUI::THint("Scales every emission rate and burst, a quality knob for weaker devices");
-        EditorUI::TDragInteger("Max Skin Matrices", &settings.Animation.MaxSkinMatrices, 16.0f, 0, 1 << 18);
-        EditorUI::THint("Joints of every skinned mesh drawn in a frame together (48 bytes each), animators past it are not drawn");
-
-        EditorUI::TSeparator("Debug", true);
-        EditorUI::TCheckbox("Show Cascades", &settings.Shadows.ShowCascades);
-        EditorUI::THint("Tints each shadow cascade. Not saved");
-        if(Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP && settings.Lighting.Shading == ShadingModel::FULL_PBR)
-        {
-            EditorUI::TCheckbox("Show Light Clusters", &settings.Lighting.ShowClusters);
-            EditorUI::THint("Tints each pixel by the point/spot lights binned into its cluster: blue 1, green, yellow, red 16+. Not saved");
-        }
-        ImGui::BeginDisabled(!settings.AO.Enable);
-        EditorUI::TCheckbox("Show AO Only", &settings.PostProcess.ShowAOOnly);
-        EditorUI::THint("Outputs the upsampled AO buffer. Not saved");
-        ImGui::EndDisabled();
-
-        ImGui::PopID();
     }
 
-    void RendererSettingsInspector::DrawShadows(RenderSettings& settings)
+    void RendererSettingsInspector::DrawShadows(RenderSettings& settings, const RenderSettings& defaults)
     {
-        ImGui::PushID("Shadows");
         ShadowSettings& shadows = settings.Shadows;
-        if(!EditorUI::TSection("Shadows"))
-        {
-            ImGui::PopID();
+        if(!EditorUI::TSection({ .Title = "Shadows",
+                                 .Help = "Shadows of the sun (the Directional Light). Lamps have their own: Local Shadows.\n\nCost: objects that cast a shadow are drawn again, up to 3 times.",
+                                 .Summary = GetQualityName(shadows.Quality),
+                                 .Enabled = &shadows.Enable }))
             return;
-        }
-        EditorUI::TCheckbox("Enabled", &shadows.Enable);
-        EditorUI::THint("Cascaded shadow maps of the directional light, one extra render pass");
 
         ImGui::BeginDisabled(!shadows.Enable);
-        QualityRow<ShadowQuality>(shadows, SHADOW_QUALITY_HINTS);
-        EditorUI::TDragFloat("Distance", &shadows.Distance, 0.5f, 1.0f, 2000.0f, "%.1f");
-        EditorUI::THint("View distance the cascades cover, shorter = sharper shadows");
-        EditorUI::TSliderFloat("Fade Range", &shadows.FadeRange, 0.0f, 0.5f, "%.2f");
-        EditorUI::THint("Fraction of Distance over which shadows fade out");
-        EditorUI::TSliderFloat("Split Lambda", &shadows.CascadeSplitLambda, 0.0f, 1.0f, "%.2f");
-        EditorUI::THint("0 = uniform cascade splits, 1 = logarithmic (more resolution near the camera)");
-        EditorUI::TSliderFloat("Cascade Blend", &shadows.CascadeBlend, 0.0f, 0.5f, "%.2f");
-        EditorUI::THint("Fraction of each cascade blended into the next one, hides the resolution jump");
-        EditorUI::TDragFloat("Normal Bias", &shadows.NormalBias, 0.05f, 0.0f, 10.0f, "%.2f");
-        EditorUI::THint("Receiver offset along its normal in shadow texels, fixes acne at grazing angles");
-        EditorUI::TDragFloat("Bias Constant", &shadows.DepthBiasConstant, 0.05f, 0.0f, 100.0f, "%.2f");
-        EditorUI::THint("Constant depth bias of the casters: too low = acne, too high = detached shadows");
-        EditorUI::TDragFloat("Bias Slope", &shadows.DepthBiasSlope, 0.05f, 0.0f, 100.0f, "%.2f");
-        EditorUI::THint("Depth bias scaled by how steep the caster surface is to the light");
+        QualityRow(shadows, defaults.Shadows,
+                   "How sharp and smooth the shadows are.\n\n"
+                   "Low: crisp edges, the fastest. For phones\nMedium: softer edges, more detail in the distance\nHigh: the softest edges\n"
+                   "Ultra: High with 4 times the detail, takes 96 MB of GPU memory. For PCs\n\nPicking one also resets the rows it drives under Advanced.");
+        EditorUI::TDragFloat("Distance", &shadows.Distance, 0.5f, 1.0f, 2000.0f, "%.1f m");
+        EditorUI::TRowHelp("How far from the camera shadows are visible.\n\nShadows look blurry or blocky? Lower this first: the same detail is then spread over a smaller area.",
+                           shadows.Distance, defaults.Shadows.Distance);
 
         if(mShowAdvanced)
         {
+            const ShadowSettings preset = GetPresetDefaults(shadows, defaults.Shadows);
             EditorUI::TSeparator("Advanced", true);
-            EditorUI::TDragFloat("Bias Clamp", &shadows.DepthBiasClamp, 0.05f, 0.0f, 100.0f, "%.2f");
-            EditorUI::THint("Upper limit of the depth bias, 0 = no limit");
+            EditorUI::TSliderFloat("Fade Range", &shadows.FadeRange, 0.0f, 0.5f, "%.2f");
+            EditorUI::TRowHelp("The last part of Distance, over which shadows fade out. 0 = they end in a hard line.", shadows.FadeRange, preset.FadeRange);
 
-            constexpr const char* cascadeNames[] = { "1", "2", "3" };
-            static_assert(IM_ARRAYSIZE(cascadeNames) == MAX_SHADOW_CASCADE_COUNT);
-            int cascadeIndex = std::clamp(shadows.CascadeCount, 1, MAX_SHADOW_CASCADE_COUNT) - 1;
-            if(EditorUI::TCombo("Cascades", &cascadeIndex, cascadeNames, IM_ARRAYSIZE(cascadeNames)))
-                shadows.CascadeCount = cascadeIndex + 1;
-            EditorUI::THint("Every cascade draws its shadow casters again");
+            constexpr std::array<int, 3> cascadeCounts = { 1, 2, 3 };
+            constexpr std::array<const char*, 3> cascadeNames = { "1", "2", "3" };
+            static_assert(cascadeCounts.back() == MAX_SHADOW_CASCADE_COUNT);
+            EditorUI::TComboValues("Cascades", shadows.CascadeCount, cascadeNames, cascadeCounts);
+            EditorUI::TRowHelp("The view is cut into this many zones, each with its own shadow map: sharp near the camera, coarser far away.\n\n"
+                               "More = sharper shadows near you, but every zone draws its shadow casters again. Debug Views > Show Cascades colors them.\n\nIn scripts: CascadeCount",
+                               shadows.CascadeCount, preset.CascadeCount);
 
             constexpr std::array<Uint, 4> resolutions = { 512, 1024, 2048, 4096 };
-            constexpr const char* resolutionNames[] = { "512", "1024", "2048", "4096" };
-            static_assert(IM_ARRAYSIZE(resolutionNames) == resolutions.size());
+            constexpr std::array<const char*, 4> resolutionNames = { "512", "1024", "2048", "4096" };
             static_assert(resolutions.front() == ShadowSettings::MIN_RESOLUTION && resolutions.back() == ShadowSettings::MAX_RESOLUTION);
-            int resolutionIndex = static_cast<int>(std::lower_bound(resolutions.begin(), resolutions.end(), shadows.Resolution) - resolutions.begin());
-            resolutionIndex = std::min(resolutionIndex, static_cast<int>(resolutions.size()) - 1);
-            if(EditorUI::TCombo("Resolution", &resolutionIndex, resolutionNames, IM_ARRAYSIZE(resolutionNames)))
-                shadows.Resolution = resolutions[resolutionIndex];
-            EditorUI::THint("Per cascade, D16: 2048 = 8 MB, 4096 = 32 MB each");
+            EditorUI::TComboValues("Resolution", shadows.Resolution, resolutionNames, resolutions);
+            EditorUI::TRowHelp("Detail of each cascade's shadow map. GPU memory for each one: 1024 = 2 MB, 2048 = 8 MB, 4096 = 32 MB.", shadows.Resolution, preset.Resolution);
 
-            constexpr const char* filterNames[] = { "3x3 (4 taps)", "5x5 (9 taps)", "7x7 (16 taps)" };
-            int filterIndex = std::clamp((shadows.FilterSize - 3) / 2, 0, 2);
-            if(EditorUI::TCombo("Filter", &filterIndex, filterNames, IM_ARRAYSIZE(filterNames)))
-                shadows.FilterSize = 3 + filterIndex * 2;
-            EditorUI::THint("Tent PCF width: wider = softer edges, more taps per lit pixel");
+            constexpr std::array<int, 3> filterSizes = { 3, 5, 7 };
+            constexpr std::array<const char*, 3> filterNames = { "Small (3x3)", "Medium (5x5)", "Large (7x7)" };
+            EditorUI::TComboValues("Softness", shadows.FilterSize, filterNames, filterSizes);
+            EditorUI::TRowHelp("How wide the edges of the shadows are blurred. Every lit pixel reads the shadow map 4, 9 or 16 times for it.\n\nIn scripts: FilterSize", shadows.FilterSize, preset.FilterSize);
 
+            EditorUI::TSliderFloat("Split Lambda", &shadows.CascadeSplitLambda, 0.0f, 1.0f, "%.2f");
+            EditorUI::TRowHelp("How the cascades share Distance. 1 = most detail close to the camera, 0 = spread evenly.\n\nIn scripts: CascadeSplitLambda", shadows.CascadeSplitLambda, preset.CascadeSplitLambda);
+            EditorUI::TSliderFloat("Cascade Blend", &shadows.CascadeBlend, 0.0f, 0.5f, "%.2f");
+            EditorUI::TRowHelp("Mixes neighboring cascades where they meet. Raise it when you see a line on the ground where shadows suddenly get blurrier.", shadows.CascadeBlend, preset.CascadeBlend);
             EditorUI::TCheckbox("Dithered Blend", &shadows.DitheredBlend);
-            EditorUI::THint("Picks one cascade per pixel in the blend band (noise) instead of sampling both");
+            EditorUI::TRowHelp("Blends the cascades with a fine noise instead of reading both. Faster, slightly grainy where they meet.", shadows.DitheredBlend, preset.DitheredBlend);
+
+            EditorUI::TDragFloat("Normal Bias", &shadows.NormalBias, 0.05f, 0.0f, 10.0f, "%.2f");
+            EditorUI::TRowHelp("Raise it when lit surfaces show dark stripes or dots (\"shadow acne\"). Too high and thin shadows disappear.", shadows.NormalBias, preset.NormalBias);
+            EditorUI::TDragFloat("Depth Bias", &shadows.DepthBiasConstant, 0.05f, 0.0f, 100.0f, "%.2f");
+            EditorUI::TRowHelp("The second cure for dark stripes, try Normal Bias first. Lower it when shadows look detached from their objects.\n\nIn scripts: DepthBiasConstant",
+                               shadows.DepthBiasConstant, preset.DepthBiasConstant);
+            EditorUI::TDragFloat("Slope Bias", &shadows.DepthBiasSlope, 0.05f, 0.0f, 100.0f, "%.2f");
+            EditorUI::TRowHelp("Like Depth Bias, but stronger the lower the angle the sun hits a surface at.\n\nIn scripts: DepthBiasSlope", shadows.DepthBiasSlope, preset.DepthBiasSlope);
+            EditorUI::TDragFloat("Bias Limit", &shadows.DepthBiasClamp, 0.05f, 0.0f, 100.0f, "%.2f");
+            EditorUI::TRowHelp("The most the two depth biases may add up to. 0 = no limit.\n\nIn scripts: DepthBiasClamp", shadows.DepthBiasClamp, preset.DepthBiasClamp);
         }
         ImGui::EndDisabled();
-        ImGui::PopID();
     }
 
-    void RendererSettingsInspector::DrawAmbientOcclusion(RenderSettings& settings)
+    void RendererSettingsInspector::DrawLocalShadows(RenderSettings& settings, const RenderSettings& defaults)
     {
-        ImGui::PushID("AmbientOcclusion");
-        AmbientOcclusionSettings& ao = settings.AO;
-        if(!EditorUI::TSection("Ambient Occlusion"))
-        {
-            ImGui::PopID();
+        LocalShadowSettings& local = settings.LocalShadows;
+        const bool fullPBR = UsesFullPBR(settings);
+        String summary = "Not available";
+        if(fullPBR)
+            summary = local.MaxShadowedLights == 0 ? String("Off") : std::format("Up to {} light{}", local.MaxShadowedLights, local.MaxShadowedLights == 1 ? "" : "s");
+        if(!EditorUI::TSection({ .Title = "Local Shadows",
+                                 .Help = "Shadows of Point and Spot lights. Also turn on Cast Shadows on the light itself.\n\n"
+                                         "Cost: a shadow is kept and only drawn again when its light or something near it moves, so still lamps are cheap.\n\nDesktop with Full PBR only.",
+                                 .Summary = summary.c_str() }))
             return;
+
+        if(!fullPBR)
+            EditorUI::THint(IsDesktopProfile() ? "Needs General > Shading: Full PBR" : "Desktop only: Point and Spot lights cast no shadows on phones", EditorUI::Colors::Warning);
+
+        ImGui::BeginDisabled(!fullPBR);
+        SliderUint("Max Lights", local.MaxShadowedLights, 0, LocalShadowSettings::MAX_SHADOWED_LIGHTS);
+        EditorUI::TRowHelp("How many lights may cast shadows at the same time, the ones largest on screen win. 0 = no local shadows.\n\n"
+                           "A Spot light is cheap. A Point light shines in every direction and needs six times as much.\n\nIn scripts: MaxShadowedLights",
+                           local.MaxShadowedLights, defaults.LocalShadows.MaxShadowedLights);
+
+        ImGui::BeginDisabled(local.MaxShadowedLights == 0);
+        constexpr std::array<int, 3> filterSizes = { 1, 3, 5 };
+        constexpr std::array<const char*, 3> filterNames = { "Hard", "Small (3x3)", "Medium (5x5)" };
+        EditorUI::TComboValues("Softness", local.FilterSize, filterNames, filterSizes);
+        EditorUI::TRowHelp("How wide the edges of the shadows are blurred. Softer costs more for every pixel these lights reach.\n\nIn scripts: FilterSize",
+                           local.FilterSize, defaults.LocalShadows.FilterSize);
+
+        if(mShowAdvanced)
+        {
+            EditorUI::TSeparator("Advanced", true);
+            constexpr std::array<Uint, 4> atlasSizes = { 1024, 2048, 4096, 8192 };
+            constexpr std::array<const char*, 4> atlasNames = { "1024", "2048", "4096", "8192" };
+            static_assert(atlasSizes.front() == LocalShadowSettings::MIN_ATLAS_RESOLUTION && atlasSizes.back() == LocalShadowSettings::MAX_ATLAS_RESOLUTION);
+            EditorUI::TComboValues("Atlas Resolution", local.AtlasResolution, atlasNames, atlasSizes);
+            EditorUI::TRowHelp("Size of the one texture all local shadows share. Higher = sharper. GPU memory: 2048 = 8 MB, 4096 = 32 MB, 8192 = 128 MB.",
+                               local.AtlasResolution, defaults.LocalShadows.AtlasResolution);
+            SliderUint("Updates Per Frame", local.UpdatesPerFrame, 1, 8);
+            EditorUI::TRowHelp("How many lights may redraw their shadow in one frame, the others wait. Raise it when the shadows of moving objects lag behind.",
+                               local.UpdatesPerFrame, defaults.LocalShadows.UpdatesPerFrame);
+            EditorUI::TDragFloat("Normal Bias", &local.NormalBias, 0.05f, 0.0f, 8.0f, "%.2f");
+            EditorUI::TRowHelp("Raise it when surfaces near a lamp show dark stripes or dots. To fix a single light, use its own Shadow Bias.", local.NormalBias, defaults.LocalShadows.NormalBias);
+            EditorUI::TDragFloat("Depth Bias", &local.DepthBiasConstant, 0.05f, 0.0f, 8.0f, "%.2f");
+            EditorUI::TRowHelp("The second cure for dark stripes, try Normal Bias first. Lower it when shadows look detached from their objects.\n\nIn scripts: DepthBiasConstant",
+                               local.DepthBiasConstant, defaults.LocalShadows.DepthBiasConstant);
+            EditorUI::TDragFloat("Slope Bias", &local.DepthBiasSlope, 0.05f, 0.0f, 8.0f, "%.2f");
+            EditorUI::TRowHelp("Like Depth Bias, but stronger the lower the angle the lamp hits a surface at.\n\nIn scripts: DepthBiasSlope", local.DepthBiasSlope, defaults.LocalShadows.DepthBiasSlope);
         }
-        EditorUI::TCheckbox("Enabled", &ao.Enable);
-        EditorUI::THint("GTAO from depth: 4 extra render passes + a stored depth buffer. Skipped on frames without 3D geometry");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+    }
+
+    void RendererSettingsInspector::DrawAmbientOcclusion(RenderSettings& settings, const RenderSettings& defaults)
+    {
+        AmbientOcclusionSettings& ao = settings.AO;
+        if(!EditorUI::TSection({ .Title = "Ambient Occlusion",
+                                 .Help = "Darkens corners, creases and the ground under objects, where little light gets in. Makes things look like they stand on the floor instead of floating.\n\n"
+                                         "Cost: several extra passes over the screen. High for phones, small for a PC.",
+                                 .Summary = GetQualityName(ao.Quality),
+                                 .Enabled = &ao.Enable }))
+            return;
 
         ImGui::BeginDisabled(!ao.Enable);
-        QualityRow<AOQuality>(ao, AO_QUALITY_HINTS);
-        EditorUI::TDragFloat("Radius", &ao.Radius, 0.01f, 0.01f, 10.0f, "%.2f");
-        EditorUI::THint("World space radius searched for occluders");
+        QualityRow(ao, defaults.AO,
+                   "How clean the effect is.\n\nLow: the fastest, can look a little noisy. For phones\nMedium: cleaner\nHigh: clean, the best choice for PCs\n"
+                   "Ultra: full resolution, costs about 10 times as much as High\n\nPicking one also resets the rows it drives under Advanced.");
         EditorUI::TSliderFloat("Intensity", &ao.Intensity, 0.1f, 4.0f, "%.2f");
-        EditorUI::THint("How dark occluded areas get");
-        EditorUI::TSliderFloat("Falloff", &ao.FalloffRange, 0.05f, 1.0f, "%.2f");
-        EditorUI::THint("Fraction of Radius over which occluders fade out");
-        EditorUI::TDragFloat("Max Distance", &ao.MaxDistance, 0.5f, 1.0f, 1000.0f, "%.1f");
-        EditorUI::THint("AO fades out completely at this view distance");
+        EditorUI::TRowHelp("How dark the corners get. 1 = natural, high values soon look dirty.", ao.Intensity, defaults.AO.Intensity);
+        EditorUI::TDragFloat("Radius", &ao.Radius, 0.01f, 0.01f, 10.0f, "%.2f m");
+        EditorUI::TRowHelp("How far the darkening reaches out of a corner. Small = fine creases, large = soft shade under tables and cars.", ao.Radius, defaults.AO.Radius);
 
         if(mShowAdvanced)
         {
+            const AmbientOcclusionSettings preset = GetPresetDefaults(ao, defaults.AO);
             EditorUI::TSeparator("Advanced", true);
+            EditorUI::TSliderFloat("Falloff", &ao.FalloffRange, 0.05f, 1.0f, "%.2f");
+            EditorUI::TRowHelp("The part of Radius over which the effect fades out. Higher = softer.\n\nIn scripts: FalloffRange", ao.FalloffRange, preset.FalloffRange);
+            EditorUI::TDragFloat("Max Distance", &ao.MaxDistance, 0.5f, 1.0f, 1000.0f, "%.1f m");
+            EditorUI::TRowHelp("Objects farther from the camera than this don't get the effect.", ao.MaxDistance, preset.MaxDistance);
             EditorUI::TSliderFloat("Resolution", &ao.ResolutionScale, 0.25f, 1.0f, "%.2fx");
-            EditorUI::THint("AO target size relative to the scene, PostProcess upsamples it edge aware");
-            EditorUI::TSliderInt("Slices", &ao.SliceCount, 1, 8);
-            EditorUI::THint("Directions searched per pixel");
-            EditorUI::TSliderInt("Steps / Slice", &ao.StepsPerSlice, 1, 16);
-            EditorUI::THint("Samples along each direction: slices x steps x 2 taps per pixel");
+            EditorUI::TRowHelp("Resolution the effect is calculated at. 0.50 = a quarter of the pixels: hard to see and a lot faster.\n\nIn scripts: ResolutionScale", ao.ResolutionScale, preset.ResolutionScale);
+            EditorUI::TSliderInt("Directions", &ao.SliceCount, 1, 8);
+            EditorUI::TRowHelp("In how many directions each pixel looks for nearby surfaces. More = less noise, and the cost grows with it.\n\nIn scripts: SliceCount", ao.SliceCount, preset.SliceCount);
+            EditorUI::TSliderInt("Steps", &ao.StepsPerSlice, 1, 16);
+            EditorUI::TRowHelp("How many points are checked along each direction. Raise it together with a large Radius.\n\nIn scripts: StepsPerSlice", ao.StepsPerSlice, preset.StepsPerSlice);
             EditorUI::TSliderInt("Blur Radius", &ao.BlurRadius, 0, 6);
-            EditorUI::THint("Bilateral blur radius in AO texels, 0 = no blur passes");
+            EditorUI::TRowHelp("Smooths the noise away. 0 = no blur.", ao.BlurRadius, preset.BlurRadius);
             EditorUI::TSliderFloat("Blur Sharpness", &ao.BlurSharpness, 0.0f, 32.0f, "%.1f");
-            EditorUI::THint("How strongly the blur stops at depth edges");
+            EditorUI::TRowHelp("Keeps the blur from running over the edges of objects. Raise it when you see a soft rim around them.", ao.BlurSharpness, preset.BlurSharpness);
             EditorUI::TCheckbox("Accurate Normals", &ao.AccurateNormals);
-            EditorUI::THint("4 tap normal reconstruction instead of screen space derivatives, cleaner edges");
+            EditorUI::TRowHelp("Cleaner results along the edges of objects, for a few more texture reads.", ao.AccurateNormals, preset.AccurateNormals);
         }
         ImGui::EndDisabled();
-        ImGui::PopID();
     }
 
-    void RendererSettingsInspector::DrawBloom(RenderSettings& settings)
+    void RendererSettingsInspector::DrawReflections(RenderSettings& settings, const RenderSettings& defaults)
     {
-        ImGui::PushID("Bloom");
-        BloomSettings& bloom = settings.Bloom;
-        if(!EditorUI::TSection("Bloom"))
-        {
-            ImGui::PopID();
-            return;
-        }
-        EditorUI::TCheckbox("Enabled", &bloom.Enable);
-        EditorUI::THint("Glow around bright HDR pixels. Skipped when the main pass drew nothing or Intensity is 0");
-
-        ImGui::BeginDisabled(!bloom.Enable);
-        QualityRow<BloomQuality>(bloom, BLOOM_QUALITY_HINTS);
-        EditorUI::TDragFloat("Threshold", &bloom.Threshold, 0.01f, 0.0f, 20.0f, "%.2f");
-        EditorUI::THint("Linear HDR brightness where bloom starts");
-        EditorUI::TSliderFloat("Knee", &bloom.Knee, 0.0f, 1.0f, "%.2f");
-        EditorUI::THint("Soft threshold: fraction of Threshold faded in smoothly");
-        EditorUI::TDragFloat("Intensity", &bloom.Intensity, 0.01f, 0.0f, 10.0f, "%.2f");
-        EditorUI::THint("Strength of the glow added back to the scene");
-        EditorUI::TSliderFloat("Scatter", &bloom.Scatter, 0.05f, 0.95f, "%.2f");
-        EditorUI::THint("How far the glow spreads (mix between mips)");
-        EditorUI::TColorEdit3("Tint", glm::value_ptr(bloom.Tint));
-        EditorUI::THint("Color multiplied into the glow");
-
-        if(mShowAdvanced)
-        {
-            EditorUI::TSeparator("Advanced", true);
-            const bool supportsCompute = Core::GetRenderer()->GetRHI()->SupportsCompute();
-            ImGui::BeginDisabled(!supportsCompute);
-            EditorUI::TCheckbox("Use Compute", &bloom.UseCompute);
-            EditorUI::THint(supportsCompute ? "Storage image path (desktop). Off: fragment path, tile friendly on mobile"
-                                            : "This GPU's queue has no compute support, the fragment path is used");
-            ImGui::EndDisabled();
-            EditorUI::TSliderInt("Mip Count", &bloom.MipCount, BloomSettings::MIN_MIP_COUNT, BloomSettings::MAX_MIP_COUNT);
-            EditorUI::THint("Mips in the chain: more = wider glow, a pass each way per mip");
-            EditorUI::TCheckbox("HQ Filter", &bloom.HighQualityFilter);
-            EditorUI::THint("13 tap downsample + 9 tap tent upsample, otherwise the cheaper dual filter");
-            EditorUI::TCheckbox("Anti Flicker", &bloom.AntiFlicker);
-            EditorUI::THint("Karis average on the first downsample, kills fireflies from tiny HDR highlights");
-            EditorUI::TCheckbox("HQ Composite", &bloom.HighQualityComposite);
-            EditorUI::THint("9 tap tent when PostProcess upscales the bloom, otherwise bilinear");
-            EditorUI::TDragFloat("Clamp", &bloom.ClampValue, 10.0f, 1.0f, 65000.0f, "%.0f");
-            EditorUI::THint("Max HDR value fed into bloom");
-        }
-        ImGui::EndDisabled();
-        ImGui::PopID();
-    }
-
-    void RendererSettingsInspector::DrawReflections(RenderSettings& settings)
-    {
-        ImGui::PushID("Reflections");
         ReflectionSettings& reflections = settings.Reflections;
-        if(!EditorUI::TSection("Reflections"))
-        {
-            ImGui::PopID();
+        if(!EditorUI::TSection({ .Title = "Reflections",
+                                 .Help = "Objects mirror the sky and take their ambient light from it. Metals need it to look like metal. They mirror the sky only, not other objects.\n\n"
+                                         "Off: the Environment's ambient colors light the scene.\n\nCost: small, the sky is only captured again when it changes.",
+                                 .Enabled = &reflections.Enable }))
             return;
-        }
-        EditorUI::TCheckbox("Enabled", &reflections.Enable);
-        EditorUI::THint("The sky captured into a cube map: reflections + the sky's diffuse light. Rebuilt only when the sky changes. Off: the ambient colors light the scene");
 
         ImGui::BeginDisabled(!reflections.Enable);
         EditorUI::TDragFloat("Intensity", &reflections.Intensity, 0.01f, 0.0f, 4.0f, "%.2f");
-        EditorUI::THint("Scales the reflections, not the sky's diffuse light");
+        EditorUI::TRowHelp("Strength of the reflections. 1 = realistic.\n\nThe soft ambient light has its own control: Environment > Ambient Light > Strength.",
+                           reflections.Intensity, defaults.Reflections.Intensity);
 
         constexpr std::array<Uint, 4> resolutions = { 32, 64, 128, 256 };
-        constexpr const char* resolutionNames[] = { "32", "64", "128", "256" };
-        static_assert(IM_ARRAYSIZE(resolutionNames) == resolutions.size());
+        constexpr std::array<const char*, 4> resolutionNames = { "32", "64", "128", "256" };
         static_assert(resolutions.front() == ReflectionSettings::MIN_RESOLUTION && resolutions.back() == ReflectionSettings::MAX_RESOLUTION);
-        int resolutionIndex = static_cast<int>(std::lower_bound(resolutions.begin(), resolutions.end(), reflections.Resolution) - resolutions.begin());
-        resolutionIndex = std::min(resolutionIndex, static_cast<int>(resolutions.size()) - 1);
-        if(EditorUI::TCombo("Resolution", &resolutionIndex, resolutionNames, IM_ARRAYSIZE(resolutionNames)))
-            reflections.Resolution = resolutions[resolutionIndex];
-        EditorUI::THint("Face size of the cube map: sharper mirror reflections, a longer rebuild. GPU memory: 64 = 0.5 MB, 128 = 2 MB, 256 = 8 MB");
-
+        EditorUI::TComboValues("Resolution", reflections.Resolution, resolutionNames, resolutions);
+        EditorUI::TRowHelp("How sharp the sky looks in polished surfaces. Rough ones hardly change.\n\nGPU memory: 64 = 0.5 MB, 128 = 2 MB, 256 = 8 MB.",
+                           reflections.Resolution, defaults.Reflections.Resolution);
         EditorUI::TCheckbox("Time Sliced", &reflections.TimeSliced);
-        EditorUI::THint("Spreads a rebuild over 8 frames, so a moving sun costs a slice per frame. Off: rebuilt in the frame the sky changed");
+        EditorUI::TRowHelp("For games with a moving sun: spreads the work of capturing a changed sky over 8 frames, so no single frame gets slow. Reflections then lag a few frames behind the sky.",
+                           reflections.TimeSliced, defaults.Reflections.TimeSliced);
         ImGui::EndDisabled();
-        ImGui::PopID();
     }
 
-    void RendererSettingsInspector::DrawAntiAliasing(RenderSettings& settings)
+    void RendererSettingsInspector::DrawBloom(RenderSettings& settings, const RenderSettings& defaults)
     {
-        ImGui::PushID("AntiAliasing");
-        if(!EditorUI::TSection("Anti-Aliasing"))
-        {
-            ImGui::PopID();
+        BloomSettings& bloom = settings.Bloom;
+        if(!EditorUI::TSection({ .Title = "Bloom",
+                                 .Help = "Very bright things glow: lamps, fire, the sun, emissive materials.\n\nCost: several extra passes over the screen. High for phones, small for a PC.",
+                                 .Summary = GetQualityName(bloom.Quality),
+                                 .Enabled = &bloom.Enable }))
             return;
-        }
 
-        // (Rid) Desktop only: the Mobile profile shows it greyed out with why, its saved value is never read on a phone
-        AntiAliasingSettings& aa = settings.AntiAliasing;
-        const bool desktop = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP;
-        if(!desktop)
-            EditorUI::THint("Desktop only: phones never pay for the extra fullscreen passes", EditorUI::Colors::Warning);
+        ImGui::BeginDisabled(!bloom.Enable);
+        QualityRow(bloom, defaults.Bloom,
+                   "How wide and smooth the glow is.\n\nLow: a small glow, the fastest. For phones\nMedium: wider and smoother\nHigh: wide, made for PCs\n"
+                   "Ultra: the widest glow, made for PCs\n\nPicking one also resets the rows it drives under Advanced.");
+        EditorUI::TDragFloat("Intensity", &bloom.Intensity, 0.01f, 0.0f, 10.0f, "%.2f");
+        EditorUI::TRowHelp("Strength of the glow. 0 = none.", bloom.Intensity, defaults.Bloom.Intensity);
+        EditorUI::TDragFloat("Threshold", &bloom.Threshold, 0.01f, 0.0f, 20.0f, "%.2f");
+        EditorUI::TRowHelp("How bright something has to be before it glows. 1 = about the brightness of white.\n\n"
+                           "The whole picture glows? Raise it. Your lamps don't? Lower it, or raise the emission Intensity of their material.", bloom.Threshold, defaults.Bloom.Threshold);
+        EditorUI::TSliderFloat("Scatter", &bloom.Scatter, 0.05f, 0.95f, "%.2f");
+        EditorUI::TRowHelp("How far the glow spreads. Low = tight around the light, high = a soft haze.", bloom.Scatter, defaults.Bloom.Scatter);
+        EditorUI::TColorEdit3("Tint", glm::value_ptr(bloom.Tint));
+        EditorUI::TRowHelp("Color of the glow. White keeps the light's own color.", bloom.Tint, defaults.Bloom.Tint);
 
-        ImGui::BeginDisabled(!desktop);
-        constexpr std::array<const char*, 2> modeNames = { "Off", "SMAA" }; // AntiAliasingMode order
-        EditorUI::TComboEnum("Mode", aa.Mode, modeNames);
-        EditorUI::THint("SMAA: finds the edges of the finished frame and blends them by the shape they make. Only edge pixels change, so textures stay sharp and nothing ghosts in motion");
-
-        ImGui::BeginDisabled(aa.Mode != AntiAliasingMode::SMAA);
-        EditorUI::TSliderFloat("Edge Threshold", &aa.EdgeThreshold, AntiAliasingSettings::MIN_EDGE_THRESHOLD, AntiAliasingSettings::MAX_EDGE_THRESHOLD, "%.2f");
-        EditorUI::THint("Brightness step on screen that counts as an edge. Lower smooths fainter edges and costs more, higher leaves them alone");
-        ImGui::EndDisabled();
-        ImGui::EndDisabled();
-        ImGui::PopID();
-    }
-
-    void RendererSettingsInspector::DrawLocalShadows(RenderSettings& settings)
-    {
-        ImGui::PushID("LocalShadows");
-        if(!EditorUI::TSection("Local Shadows"))
+        if(mShowAdvanced)
         {
-            ImGui::PopID();
-            return;
+            const BloomSettings preset = GetPresetDefaults(bloom, defaults.Bloom);
+            EditorUI::TSeparator("Advanced", true);
+            EditorUI::TSliderFloat("Knee", &bloom.Knee, 0.0f, 1.0f, "%.2f");
+            EditorUI::TRowHelp("How gently the glow sets in around the Threshold. 0 = suddenly, 1 = very gradually.", bloom.Knee, preset.Knee);
+            EditorUI::TSliderInt("Mip Count", &bloom.MipCount, BloomSettings::MIN_MIP_COUNT, BloomSettings::MAX_MIP_COUNT);
+            EditorUI::TRowHelp("How many blur steps the glow is made of. Each one makes it wider and costs two more passes.", bloom.MipCount, preset.MipCount);
+            EditorUI::TCheckbox("HQ Filter", &bloom.HighQualityFilter);
+            EditorUI::TRowHelp("A smoother blur. Off: faster, can look blocky around small lights.\n\nIn scripts: HighQualityFilter", bloom.HighQualityFilter, preset.HighQualityFilter);
+            EditorUI::TCheckbox("HQ Composite", &bloom.HighQualityComposite);
+            EditorUI::TRowHelp("Smooths the glow once more while it is added to the picture.\n\nIn scripts: HighQualityComposite", bloom.HighQualityComposite, preset.HighQualityComposite);
+            EditorUI::TCheckbox("Anti Flicker", &bloom.AntiFlicker);
+            EditorUI::TRowHelp("Stops tiny bright spots from flashing when the camera moves.", bloom.AntiFlicker, preset.AntiFlicker);
+            EditorUI::TDragFloat("Brightness Limit", &bloom.ClampValue, 10.0f, 1.0f, 65000.0f, "%.0f");
+            EditorUI::TRowHelp("Anything brighter counts as this bright. Lower it when a single extreme highlight glows too much.\n\nIn scripts: ClampValue", bloom.ClampValue, preset.ClampValue);
+
+            const bool supportsCompute = Core::GetRenderer()->GetRHI()->SupportsCompute();
+            ImGui::BeginDisabled(!supportsCompute);
+            EditorUI::TCheckbox("Use Compute", &bloom.UseCompute);
+            EditorUI::TRowHelp(supportsCompute ? "Another way to calculate the same glow, made for PCs. Leave it off in the Mobile profile: phones are faster without it."
+                                               : "This GPU doesn't support it, the glow is calculated the other way.", bloom.UseCompute, preset.UseCompute);
+            ImGui::EndDisabled();
         }
-
-        LocalShadowSettings& local = settings.LocalShadows;
-        const bool desktop = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP;
-        const bool fullPBR = desktop && settings.Lighting.Shading == ShadingModel::FULL_PBR;
-        if(!fullPBR)
-            EditorUI::THint(desktop ? "Needs the Full PBR shading model (General)" : "Desktop only: point and spot lights stay unshadowed on phones", EditorUI::Colors::Warning);
-
-        ImGui::BeginDisabled(!fullPBR);
-        int maxLights = static_cast<int>(local.MaxShadowedLights);
-        if(EditorUI::TSliderInt("Max Shadowed Lights", &maxLights, 0, static_cast<int>(LocalShadowSettings::MAX_SHADOWED_LIGHTS)))
-            local.MaxShadowedLights = static_cast<Uint>(maxLights);
-        EditorUI::THint("Point/spot lights with Cast Shadows get a shadow, the largest on screen first. A spot light takes one atlas tile, a point light six (a cube)");
-
-        ImGui::BeginDisabled(local.MaxShadowedLights == 0);
-        constexpr std::array<Uint, 4> atlasSizes = { 1024, 2048, 4096, 8192 };
-        constexpr std::array<const char*, 4> atlasNames = { "1024", "2048", "4096", "8192" };
-        static_assert(atlasSizes.front() == LocalShadowSettings::MIN_ATLAS_RESOLUTION && atlasSizes.back() == LocalShadowSettings::MAX_ATLAS_RESOLUTION);
-        EditorUI::TComboValues("Atlas Resolution", local.AtlasResolution, atlasNames, atlasSizes);
-        EditorUI::THint("One D16 atlas for every local shadow: 4096 = 32 MB. Tiles shrink with the light's size on screen");
-        int updates = static_cast<int>(local.UpdatesPerFrame);
-        if(EditorUI::TSliderInt("Updates Per Frame", &updates, 1, 8))
-            local.UpdatesPerFrame = static_cast<Uint>(updates);
-        EditorUI::THint("Shadows are cached: only a light that moved or has a moving object in range is redrawn, at most this many a frame");
-        constexpr std::array<int, 3> filterSizes = { 1, 3, 5 };
-        constexpr std::array<const char*, 3> filterNames = { "Hard (1 tap)", "3x3 tent (4 taps)", "5x5 tent (9 taps)" };
-        EditorUI::TComboValues("Filter", local.FilterSize, filterNames, filterSizes);
-
-        EditorUI::TSeparator("Advanced", true);
-        EditorUI::TDragFloat("Normal Bias", &local.NormalBias, 0.05f, 0.0f, 8.0f, "%.2f");
-        EditorUI::THint("In shadow texels, scaled per light by its Shadow Bias. Raise it when surfaces show acne");
-        EditorUI::TDragFloat("Depth Bias", &local.DepthBiasConstant, 0.05f, 0.0f, 8.0f, "%.2f");
-        EditorUI::TDragFloat("Slope Bias", &local.DepthBiasSlope, 0.05f, 0.0f, 8.0f, "%.2f");
         ImGui::EndDisabled();
-        ImGui::EndDisabled();
-        ImGui::PopID();
     }
 
-    void RendererSettingsInspector::DrawOcclusion(RenderSettings& settings)
+    void RendererSettingsInspector::DrawPostProcess(RenderSettings& settings, const RenderSettings& defaults)
     {
-        ImGui::PushID("Occlusion");
-        if(!EditorUI::TSection("Occlusion Culling"))
-        {
-            ImGui::PopID();
-            return;
-        }
-
-        OcclusionSettings& occlusion = settings.Occlusion;
-        EditorUI::TCheckbox("Enabled", &occlusion.Enable);
-        EditorUI::THint("The CPU rasterizes the largest occluders (the low poly proxy cooked for every static mesh up to 1024 triangles) into a small depth buffer and skips what is fully behind them. Pays off in interiors and cities, ~0.3 ms on desktop");
-
-        ImGui::BeginDisabled(!occlusion.Enable);
-        constexpr std::array<Uint, 4> widths = { 128, 192, 256, 512 };
-        constexpr std::array<const char*, 4> widthNames = { "128", "192", "256", "512" };
-        static_assert(widths.front() == OcclusionSettings::MIN_BUFFER_WIDTH && widths.back() == OcclusionSettings::MAX_BUFFER_WIDTH);
-        EditorUI::TComboValues("Buffer Width", occlusion.BufferWidth, widthNames, widths);
-        EditorUI::THint("Width of the occlusion depth buffer (height follows the aspect). Larger culls thin gaps better, costs more CPU");
-        int maxOccluders = static_cast<int>(occlusion.MaxOccluders);
-        if(EditorUI::TSliderInt("Max Occluders", &maxOccluders, 8, 256))
-            occlusion.MaxOccluders = static_cast<Uint>(maxOccluders);
-        EditorUI::THint("The ones covering most of the screen are drawn first");
-
-        EditorUI::TSeparator("Debug", true);
-        EditorUI::TCheckbox("Show Buffer", &occlusion.ShowBuffer);
-        EditorUI::THint("Shows the occlusion buffer in the Diagnostics panel (Rendering > Stats)");
-        ImGui::EndDisabled();
-        ImGui::PopID();
-    }
-
-    void RendererSettingsInspector::DrawProbes(RenderSettings& settings)
-    {
-        ImGui::PushID("Probes");
-        if(!EditorUI::TSection("Baked Lighting"))
-        {
-            ImGui::PopID();
-            return;
-        }
-
-        ProbeSettings& probes = settings.Probes;
-        const bool fullPBR = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP && settings.Lighting.Shading == ShadingModel::FULL_PBR;
-        // (Rid) Full PBR only for now: the Mobile shading model never reads the probes
-        ImGui::BeginDisabled(!fullPBR);
-        EditorUI::TCheckbox("Probe Lighting", &probes.Enable);
-        ImGui::EndDisabled();
-        EditorUI::THint(fullPBR ? "Light Probe Volumes (BAKE LIGHTING on the Environment or a volume) light interiors the sky can't reach"
-                                : "Full PBR only: this profile lights with the sky");
-
-        ImGui::BeginDisabled(!fullPBR || !probes.Enable);
-        EditorUI::TDragFloat("Intensity", &probes.Intensity, 0.01f, 0.0f, 4.0f, "%.2f");
-        EditorUI::TSliderFloat("Specular Occlusion", &probes.SpecularOcclusion, 0.0f, 1.0f, "%.2f");
-        EditorUI::THint("Dims the sky's reflections where the probes see less light than the sky (indoors)");
-        ImGui::EndDisabled();
-        ImGui::PopID();
-    }
-
-    void RendererSettingsInspector::DrawPostProcess(RenderSettings& settings)
-    {
-        ImGui::PushID("PostProcess");
         PostProcessSettings& post = settings.PostProcess;
-        if(!EditorUI::TSection("Post Process"))
-        {
-            ImGui::PopID();
+        if(!EditorUI::TSection({ .Title = "Post Process", .Help = "Final touches on the finished picture: overall brightness, darker screen edges, film grain. The game's UI is not affected." }))
             return;
-        }
-        EditorUI::TSliderFloat("Vignette", &post.VignetteIntensity, 0.0f, 1.0f, "%.2f");
-        EditorUI::THint("Darkens the screen edges");
-        EditorUI::TSliderFloat("Vignette Softness", &post.VignetteSoftness, 0.01f, 1.0f, "%.2f");
-        EditorUI::THint("Width of the vignette falloff");
-        EditorUI::TSliderFloat("Grain", &post.Grain, 0.0f, 0.15f, "%.3f");
-        EditorUI::THint("Film grain noise strength");
 
         // PostProcessPBR.glsl only: the Mobile shading model's post process is ACES without exposure
-        const bool fullPBR = Core::GetRenderer()->GetRenderProfile() == RenderProfile::DESKTOP && settings.Lighting.Shading == ShadingModel::FULL_PBR;
-        EditorUI::TSeparator("Tonemapping (Full PBR)", true);
-        ImGui::BeginDisabled(!fullPBR);
-        int tonemapper = std::clamp(static_cast<int>(post.Tonemap), 0, static_cast<int>(TONEMAPPER_NAMES.size()) - 1);
-        if(EditorUI::TCombo("Tonemapper", &tonemapper, TONEMAPPER_NAMES.data(), static_cast<int>(TONEMAPPER_NAMES.size())))
-            post.Tonemap = static_cast<Tonemapper>(tonemapper);
-        EditorUI::THint(fullPBR ? TONEMAPPER_HINTS[tonemapper] : "Full PBR only: the Mobile shading model always uses ACES");
+        ImGui::BeginDisabled(!UsesFullPBR(settings));
         EditorUI::TSliderFloat("Exposure", &post.Exposure, -4.0f, 4.0f, "%+.2f EV");
-        EditorUI::THint("Stops applied before tonemapping: +1 doubles the light, -1 halves it");
+        EditorUI::TRowHelp("Brightness of the whole picture, like on a camera. +1 = twice as bright, -1 = half.\n\nNeeds Full PBR.", post.Exposure, defaults.PostProcess.Exposure);
+        EditorUI::TComboEnum("Tonemapper", post.Tonemap, TONEMAPPER_NAMES);
+        EditorUI::TRowHelp("How very bright light is turned into colors a screen can show.\n\n"
+                           "ACES: strong contrast, like a movie. What phones always use\n"
+                           "PBR Neutral: colors stay as you picked them, best for judging materials\n"
+                           "AgX: soft, strong colored lights fade to white\n\nNeeds Full PBR.", post.Tonemap, defaults.PostProcess.Tonemap);
         ImGui::EndDisabled();
-        ImGui::PopID();
+
+        EditorUI::TSliderFloat("Vignette", &post.VignetteIntensity, 0.0f, 1.0f, "%.2f");
+        EditorUI::TRowHelp("Darkens the edges of the screen, which draws the eye to the middle. 0 = off.\n\nIn scripts: VignetteIntensity", post.VignetteIntensity, defaults.PostProcess.VignetteIntensity);
+        ImGui::BeginDisabled(post.VignetteIntensity <= 0.0f);
+        EditorUI::TSliderFloat("Vignette Softness", &post.VignetteSoftness, 0.01f, 1.0f, "%.2f");
+        EditorUI::TRowHelp("Low = a hard dark frame, high = a gradual shade.", post.VignetteSoftness, defaults.PostProcess.VignetteSoftness);
+        ImGui::EndDisabled();
+        EditorUI::TSliderFloat("Grain", &post.Grain, 0.0f, 0.15f, "%.3f");
+        EditorUI::TRowHelp("Noise like on old film. 0 = off, 0.03 = subtle.", post.Grain, defaults.PostProcess.Grain);
     }
 
-    void RendererSettingsInspector::DrawColorGrading(RenderSettings& settings)
+    void RendererSettingsInspector::DrawColorGrading(RenderSettings& settings, const RenderSettings& defaults)
     {
-        ImGui::PushID("ColorGrading");
         ColorGradingSettings& grading = settings.ColorGrading;
-        if(!EditorUI::TSection("Color Grading"))
-        {
-            ImGui::PopID();
+        if(!EditorUI::TSection({ .Title = "Color Grading",
+                                 .Help = "Gives the game its mood: cold and grey, warm and rich. Works on the whole scene, not on the UI.\n\nCost: very small, also on phones.",
+                                 .Enabled = &grading.Enable }))
             return;
-        }
 
         constexpr ImGuiColorEditFlags COLOR_FLAGS = ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR;
-        const auto colorRow = [](const char* label, glm::vec3& value, ImGuiColorEditFlags flags) {
-            EditorUI::TLabel(label);
-            ImGui::PushID(label);
-            ImGui::ColorEdit3("##v", &value.x, flags);
-            ImGui::PopID();
-        };
+        const ColorGradingSettings& neutral = defaults.ColorGrading;
 
-        EditorUI::TCheckbox("Enable", &grading.Enable);
-        EditorUI::THint("The look of the film, over the whole scene but not the UI. Costs a few instructions per pixel");
         ImGui::BeginDisabled(!grading.Enable);
         EditorUI::TSliderFloat("Temperature", &grading.Temperature, -100.0f, 100.0f, "%.0f");
-        EditorUI::THint("White balance: negative = cold and blue, positive = warm and orange");
+        EditorUI::TRowHelp("Left = cold and blue (winter, night), right = warm and orange (summer, candle light).", grading.Temperature, neutral.Temperature);
         EditorUI::TSliderFloat("Tint", &grading.Tint, -100.0f, 100.0f, "%.0f");
-        EditorUI::THint("White balance: negative = green, positive = magenta");
-        colorRow("Filter", grading.Filter, COLOR_FLAGS);
+        EditorUI::TRowHelp("Left = green, right = magenta. Removes a color cast or adds an uneasy one.", grading.Tint, neutral.Tint);
         EditorUI::TSliderFloat("Saturation", &grading.Saturation, 0.0f, 2.0f, "%.2f");
+        EditorUI::TRowHelp("How strong the colors are. 0 = black and white, 1 = unchanged, 2 = very colorful.", grading.Saturation, neutral.Saturation);
         EditorUI::TSliderFloat("Contrast", &grading.Contrast, 0.5f, 2.0f, "%.2f");
+        EditorUI::TRowHelp("Difference between dark and bright. Below 1 = flat and pale, above 1 = punchy.", grading.Contrast, neutral.Contrast);
+        EditorUI::TColorEdit3("Filter", glm::value_ptr(grading.Filter), COLOR_FLAGS);
+        EditorUI::TRowHelp("The picture is seen through glass of this color. White = unchanged.", grading.Filter, neutral.Filter);
 
-        EditorUI::TSeparator("Shadows, Midtones, Highlights", !grading.Enable);
-        colorRow("Lift", grading.Lift, COLOR_FLAGS);
-        EditorUI::THint("Added to the shadows: a dark blue gives night its color");
-        colorRow("Gamma", grading.Gamma, COLOR_FLAGS);
-        EditorUI::THint("Midtones: higher = brighter");
-        colorRow("Gain", grading.Gain, COLOR_FLAGS);
-        EditorUI::THint("Highlights: scales what is bright");
+        EditorUI::TSeparator("By Brightness", true);
+        EditorUI::TColorEdit3("Shadows", glm::value_ptr(grading.Lift), COLOR_FLAGS);
+        EditorUI::TRowHelp("Added to the dark parts. Black = unchanged, a very dark blue gives nights their color.\n\nIn scripts: Lift", grading.Lift, neutral.Lift);
+        EditorUI::TColorEdit3("Midtones", glm::value_ptr(grading.Gamma), COLOR_FLAGS);
+        EditorUI::TRowHelp("Brightens or colors everything between dark and bright. White = unchanged, values above 1 are brighter.\n\nIn scripts: Gamma", grading.Gamma, neutral.Gamma);
+        EditorUI::TColorEdit3("Highlights", glm::value_ptr(grading.Gain), COLOR_FLAGS);
+        EditorUI::TRowHelp("Multiplies the picture, so the bright parts change the most. White = unchanged.\n\nIn scripts: Gain", grading.Gain, neutral.Gain);
         ImGui::EndDisabled();
-        ImGui::PopID();
+    }
+
+    void RendererSettingsInspector::DrawAntiAliasing(RenderSettings& settings, const RenderSettings& defaults)
+    {
+        // Desktop only: the Mobile profile shows it greyed out with why, its saved value is never read on a phone
+        AntiAliasingSettings& aa = settings.AntiAliasing;
+        const bool desktop = IsDesktopProfile();
+        const bool wasEnabled = desktop && aa.Mode == AntiAliasingMode::SMAA;
+        bool enabled = wasEnabled;
+        const bool open = EditorUI::TSection({ .Title = "Anti-Aliasing",
+                                               .Help = "Smooths the jagged edges of 3D objects (SMAA). Textures stay sharp and nothing smears when the camera moves.\n\n"
+                                                       "Cost: three passes over the screen, small for a PC. Desktop only.",
+                                               .Summary = "SMAA",
+                                               .Enabled = &enabled,
+                                               .Available = desktop });
+        if(enabled != wasEnabled)
+            aa.Mode = enabled ? AntiAliasingMode::SMAA : AntiAliasingMode::OFF;
+        if(!open)
+            return;
+
+        if(!desktop)
+            EditorUI::THint("Desktop only: it would cost phones too much", EditorUI::Colors::Warning);
+        ImGui::BeginDisabled(!enabled);
+        EditorUI::TSliderFloat("Edge Threshold", &aa.EdgeThreshold, AntiAliasingSettings::MIN_EDGE_THRESHOLD, AntiAliasingSettings::MAX_EDGE_THRESHOLD, "%.2f");
+        EditorUI::TRowHelp("How much an edge has to stand out before it is smoothed. Lower it when you still see jagged edges, that costs a little more.",
+                           aa.EdgeThreshold, defaults.AntiAliasing.EdgeThreshold);
+        ImGui::EndDisabled();
+    }
+
+    void RendererSettingsInspector::DrawParticlesAnimation(RenderSettings& settings, const RenderSettings& defaults)
+    {
+        if(!EditorUI::TSection({ .Title = "Particles & Animation", .Help = "Upper limits that keep big fights and crowds from slowing the game down." }))
+            return;
+
+        EditorUI::TDragInteger("Max Particles", &settings.Particles.MaxParticles, 64.0f, 0, 1 << 20);
+        EditorUI::TRowHelp("Most particles alive at once, all effects together. Once it is reached no new ones appear until others are gone.",
+                           settings.Particles.MaxParticles, defaults.Particles.MaxParticles);
+        EditorUI::TSliderFloat("Particle Amount", &settings.Particles.EmissionQuality, ParticleSettings::MIN_EMISSION_QUALITY, 1.0f, "%.2f");
+        EditorUI::TRowHelp("Thins out every effect at once. 1 = as designed, 0.5 = half the particles. Good for weak phones.\n\nIn scripts: EmissionQuality",
+                           settings.Particles.EmissionQuality, defaults.Particles.EmissionQuality);
+        EditorUI::TDragInteger("Max Joints", &settings.Animation.MaxSkinMatrices, 16.0f, 0, 1 << 18);
+        EditorUI::TRowHelp("Most bones drawn in a frame, all animated characters together. A typical character has 50 to 100.\n\nCharacters are missing in a crowd? Raise it.\n\nIn scripts: MaxSkinMatrices",
+                           settings.Animation.MaxSkinMatrices, defaults.Animation.MaxSkinMatrices);
+    }
+
+    void RendererSettingsInspector::DrawOcclusion(RenderSettings& settings, const RenderSettings& defaults)
+    {
+        OcclusionSettings& occlusion = settings.Occlusion;
+        if(!EditorUI::TSection({ .Title = "Occlusion Culling",
+                                 .Help = "Skips objects that are completely hidden behind others. It changes the speed, never the picture.\n\n"
+                                         "Helps in buildings and cities. In open landscapes little is hidden, switch it off there: it costs some CPU time.",
+                                 .Enabled = &occlusion.Enable }))
+            return;
+
+        ImGui::BeginDisabled(!occlusion.Enable);
+        SliderUint("Max Occluders", occlusion.MaxOccluders, 8, 256);
+        EditorUI::TRowHelp("How many objects are used to hide others, the largest on screen first. More finds more hidden objects for more CPU time.",
+                           occlusion.MaxOccluders, defaults.Occlusion.MaxOccluders);
+
+        if(mShowAdvanced)
+        {
+            constexpr std::array<Uint, 5> widths = { 128, 160, 192, 256, 512 }; // 160: the Mobile default
+            constexpr std::array<const char*, 5> widthNames = { "128", "160", "192", "256", "512" };
+            static_assert(widths.front() == OcclusionSettings::MIN_BUFFER_WIDTH && widths.back() == OcclusionSettings::MAX_BUFFER_WIDTH);
+            EditorUI::TComboValues("Buffer Width", occlusion.BufferWidth, widthNames, widths);
+            EditorUI::TRowHelp("How precisely hidden objects are found. Higher finds more of them, for more CPU time.", occlusion.BufferWidth, defaults.Occlusion.BufferWidth);
+        }
+        ImGui::EndDisabled();
+    }
+
+    void RendererSettingsInspector::DrawDebugViews(RenderSettings& settings, const RenderSettings&)
+    {
+        const bool fullPBR = UsesFullPBR(settings);
+        const bool anyOn = settings.Shadows.ShowCascades || settings.PostProcess.ShowAOOnly || settings.Occlusion.ShowBuffer || (fullPBR && settings.Lighting.ShowClusters);
+        if(!EditorUI::TSection({ .Title = "Debug Views",
+                                 .Help = "Pictures that show how the renderer works, to find out why something looks wrong or runs slowly. They are never saved with the scene.",
+                                 .Summary = anyOn ? "On" : nullptr }))
+            return;
+
+        ImGui::BeginDisabled(!settings.Shadows.Enable);
+        EditorUI::TCheckbox("Show Cascades", &settings.Shadows.ShowCascades);
+        EditorUI::TRowHelp("Colors the scene by shadow cascade: you see where each one ends, and where Shadows > Distance does.");
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!settings.AO.Enable);
+        EditorUI::TCheckbox("Show AO Only", &settings.PostProcess.ShowAOOnly);
+        EditorUI::TRowHelp("Shows nothing but the Ambient Occlusion. Handy while tuning its Radius.");
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!fullPBR);
+        EditorUI::TCheckbox("Show Light Clusters", &settings.Lighting.ShowClusters);
+        EditorUI::TRowHelp("Colors the screen by how many lamps each area has to calculate: blue = 1, then green and yellow, red = 16 or more. Red areas are slow, make the Radius of those lights smaller.\n\n"
+                           "Needs Full PBR.");
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!settings.Occlusion.Enable);
+        EditorUI::TCheckbox("Show Occlusion", &settings.Occlusion.ShowBuffer);
+        EditorUI::TRowHelp("Shows what Occlusion Culling sees, in the Diagnostics panel: Rendering > Stats.");
+        ImGui::EndDisabled();
     }
 
 } // namespace Surge

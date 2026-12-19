@@ -2,24 +2,30 @@
 #include "VulkanDebugger.hpp"
 #include "VulkanRHI.hpp"
 #include "Surge/Core/Logger/Logger.hpp"
+#include <algorithm>
+#include <array>
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL VulkanDebugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity, VkDebugUtilsMessageTypeFlagsEXT messageType, const VkDebugUtilsMessengerCallbackDataEXT* callbackData, [[maybe_unused]] void* userData)
 {
+    // Both may be null (RenderDoc sends messages without a name), std::format throws on a null string
+    const char* name = callbackData->pMessageIdName ? callbackData->pMessageIdName : "Unnamed";
+    const char* message = callbackData->pMessage ? callbackData->pMessage : "[Empty pMessage]";
+
     if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
     {
-        Surge::Log<Surge::Severity::Error>("{0} VulkanDebugger ERROR: {1}: {2}", callbackData->messageIdNumber, callbackData->pMessageIdName, callbackData->pMessage);
+        Surge::Log<Surge::Severity::Error>("{0} VulkanDebugger ERROR: {1}: {2}", callbackData->messageIdNumber, name, message);
     }
     else if (messageSeverity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
     {
-        Surge::Log<Surge::Severity::Warn>("{0} VulkanDebugger WARNING: {1}: {2}", callbackData->messageIdNumber, callbackData->pMessageIdName, callbackData->pMessage);
+        Surge::Log<Surge::Severity::Warn>("{0} VulkanDebugger WARNING: {1}: {2}", callbackData->messageIdNumber, name, message);
     }
     else if (messageType & VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT)
     {
-        Surge::Log<Surge::Severity::Warn>("{0} VulkanDebugger PERFORMANCE WARNING: {1}: {2}", callbackData->messageIdNumber, callbackData->pMessageIdName, callbackData->pMessage);
+        Surge::Log<Surge::Severity::Warn>("{0} VulkanDebugger PERFORMANCE WARNING: {1}: {2}", callbackData->messageIdNumber, name, message);
     }
     else
     {
-        Surge::Log<Surge::Severity::Info>("{0} VulkanDebugger INFORMATION: {1}: {2}", callbackData->messageIdNumber, callbackData->pMessageIdName, callbackData->pMessage);
+        Surge::Log<Surge::Severity::Info>("{0} VulkanDebugger INFORMATION: {1}: {2}", callbackData->messageIdNumber, name, message);
     }
     return VK_FALSE;
 }
@@ -114,13 +120,36 @@ namespace Surge
         vkSetDebugUtilsObjectNameEXT(rhi.GetDevice(), &nameInfo);
     }
 
+    void VulkanDebugger::BeginLabel(VkCommandBuffer cmd, std::string_view name) const
+    {
+        if(!vkCmdBeginDebugUtilsLabelEXT) // The extension isn't enabled
+            return;
+
+        // Vulkan copies the name while recording, it only has to be null terminated (a string_view isn't): longer ones are cut
+        std::array<char, 64> label = {};
+        std::copy_n(name.data(), std::min(name.size(), label.size() - 1), label.data());
+
+        VkDebugUtilsLabelEXT labelInfo = {};
+        labelInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
+        labelInfo.pLabelName = label.data();
+        vkCmdBeginDebugUtilsLabelEXT(cmd, &labelInfo);
+    }
+
+    void VulkanDebugger::EndLabel(VkCommandBuffer cmd) const
+    {
+        if(vkCmdEndDebugUtilsLabelEXT)
+            vkCmdEndDebugUtilsLabelEXT(cmd);
+    }
+
     void VulkanDebugger::StartDiagnostics(VkInstance& instance)
     {
         VK_CALL(CreateDebugUtilsMessenger(instance, &mDebugCreateInfo, nullptr, &mDebugMessenger));
+        mIsEnabled = true;
     }
 
     void VulkanDebugger::EndDiagnostics(VkInstance& instance)
     {
         DestroyDebugUtilsMessenger(instance, mDebugMessenger, nullptr);
+        mIsEnabled = false;
     }
 }

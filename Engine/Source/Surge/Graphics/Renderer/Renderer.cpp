@@ -176,13 +176,7 @@ namespace Surge
             blackBoard.Resources.ParticleDefaultImage = mRHI->CreateImage(particleDesc);
         }
 
-        BufferDesc frameUBODesc = {};
-        frameUBODesc.Usage = BufferUsage::UNIFORM;
-        frameUBODesc.HostVisible = true;
-        frameUBODesc.DebugName = "FrameUBO";
-        frameUBODesc.Size = sizeof(FrameUBO);
-        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            blackBoard.Resources.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
+        CreateFrameUBOs(blackBoard, "FrameUBO");
         CreateSkinBuffers(blackBoard, "SkinMatrices");
 
         // Before the passes set up: GeometryPass binds it in the Full PBR lighting set. Built once, every graph shares it
@@ -233,12 +227,11 @@ namespace Surge
         return context;
     }
 
-    void Renderer::BeginFrame(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar)
+    void Renderer::BeginFrame(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, const FirstPersonCamera& firstPerson)
     {
         SURGE_PROFILE_FUNC("Renderer::BeginFrame(Camera)");
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
         blackBoard.Submissions.Env.HasEnvironment = false; //SHOULD we do it here? Seems hacky
-        blackBoard.Submissions.BakedLighting = nullptr;    // (Rid) Submitted again by the scene with its Environment, like Env
 
         // Camera setup
         if (!RHISettings::RENDER_TO_SWAPCHAIN)
@@ -269,11 +262,36 @@ namespace Surge
         blackBoard.Camera.Right = { viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] };
         blackBoard.Camera.Up = { viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] };
         blackBoard.Camera.Frustum_.Extract(blackBoard.Camera.ViewProjection);
+        blackBoard.Camera.FirstPerson = firstPerson;
 
         mCurrentFrameCtx = mRHI->BeginFrame();
     }
 
-    void Renderer::UploadFrameUBO(const FrameBlackboard& blackBoard)
+    void Renderer::CreateFrameUBOs(FrameBlackboard& blackBoard, const String& debugName)
+    {
+        BufferDesc desc = {};
+        desc.Usage = BufferUsage::UNIFORM;
+        desc.HostVisible = true;
+        desc.Size = sizeof(FrameUBO);
+        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+        {
+            desc.DebugName = debugName;
+            blackBoard.Resources.FrameUBOs[i] = mRHI->CreateBuffer(desc);
+            desc.DebugName = debugName + " (first person)";
+            blackBoard.Resources.FirstPersonFrameUBOs[i] = mRHI->CreateBuffer(desc);
+        }
+    }
+
+    void Renderer::DestroyFrameUBOs(FrameBlackboard& blackBoard)
+    {
+        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
+        {
+            mRHI->DestroyBuffer(blackBoard.Resources.FrameUBOs[i]);
+            mRHI->DestroyBuffer(blackBoard.Resources.FirstPersonFrameUBOs[i]);
+        }
+    }
+
+    void Renderer::UploadFrameUBOs(const FrameBlackboard& blackBoard)
     {
         const FrameCamera& camera = blackBoard.Camera;
         const Sky::FogParams fog = Sky::GetFog(blackBoard.Submissions.Env, blackBoard.Resources.SkyHorizon, camera.Position);
@@ -288,6 +306,16 @@ namespace Surge
         data.FogGlow = fog.Glow;
         data.FogSun = fog.Sun;
         mRHI->UploadBuffer(blackBoard.Resources.FrameUBOs[mCurrentFrameCtx.FrameIndex], &data, sizeof(FrameUBO));
+
+        // The same frame through the first person camera: the mesh shaders read it like any other, so light, fog and shadows stay those of
+        // where the hands really are
+        if(!camera.FirstPerson.Enabled)
+            return;
+        data.View = camera.FirstPerson.View;
+        data.ViewProjection = camera.FirstPerson.Projection * camera.FirstPerson.View;
+        data.InverseViewProjection = glm::inverse(data.ViewProjection);
+        data.CameraPos = glm::inverse(camera.FirstPerson.View)[3];
+        mRHI->UploadBuffer(blackBoard.Resources.FirstPersonFrameUBOs[mCurrentFrameCtx.FrameIndex], &data, sizeof(FrameUBO));
     }
 
     void Renderer::EndFrame()
@@ -303,8 +331,9 @@ namespace Surge
         FrameBlackboard& mainBlackBoard = mMainRenderGraph.GetBlackboard();
         mEnvironmentMap.Update(mCurrentFrameCtx, mainBlackBoard.Submissions.Env, mainBlackBoard.Settings.Reflections);
         mEnvironmentMap.WriteTo(mainBlackBoard);
-        UploadFrameUBO(mainBlackBoard); // After the scene submitted its environment: the fog is in it
+        UploadFrameUBOs(mainBlackBoard); // After the scene submitted its environment: the fog is in it
 
+        UploadClothVertices();
         if(!mViews.empty())
             ExecuteViews();
 
@@ -452,15 +481,66 @@ namespace Surge
             blackBoard->Submissions.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, mesh->GetRestBounds() });
     }
 
-    Uint Renderer::SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds)
+    Uint Renderer::SubmitSkinnedMesh(const glm::mat4& transform, const Mesh* mesh, bool dropShadow, const SkinMatrix* palette, Uint paletteSize, const AABB& bounds, int hiddenSlot, MeshSubmitFlags flags)
     {
         FrameBlackboard& blackBoard = mMainRenderGraph.GetBlackboard();
         SG_ASSERT(mesh->IsSkinned() && paletteSize == mesh->GetSkeleton().GetPaletteSize(), "SubmitSkinnedMesh: the palette doesn't match the mesh's skeleton!");
 
         const Uint offset = PushPalette(blackBoard, palette, paletteSize);
         if(offset != INVALID_SKIN_OFFSET)
-            blackBoard.Submissions.MeshList.emplace_back(MeshSubmitCmd { transform, mesh, dropShadow, offset, bounds });
+            blackBoard.Submissions.MeshList.emplace_back(MeshSubmitCmd { .Transform = transform, .Mesh_ = mesh, .DropShadow = dropShadow, .SkinOffset = offset, .SkinBounds = bounds, .Flags = flags, .MaterialSlot = hiddenSlot });
         return offset;
+    }
+
+    void Renderer::SubmitCloth(const Mesh* mesh, int materialSlot, const Vector<Vertex>& vertices, const AABB& worldBounds, Uint version, bool dropShadow, MeshSubmitFlags flags)
+    {
+        SG_ASSERT(mesh && !vertices.empty(), "[Renderer] SubmitCloth without a mesh or vertices");
+        FrameSubmissions& submissions = mMainRenderGraph.GetBlackboard().Submissions;
+        submissions.MeshList.emplace_back(MeshSubmitCmd { .Transform = glm::mat4(1.0f), .Mesh_ = mesh, .DropShadow = dropShadow, .SkinBounds = worldBounds,
+                                                          .Flags = flags, .MaterialSlot = materialSlot, .ClothVertex = submissions.ClothVertexCount, .ClothVersion = version });
+        const Uint count = static_cast<Uint>(vertices.size());
+        submissions.ClothRanges.push_back({ vertices.data(), count });
+        submissions.ClothVertexCount += count;
+    }
+
+    void Renderer::UploadClothVertices()
+    {
+        const FrameSubmissions& submissions = mMainRenderGraph.GetBlackboard().Submissions;
+        if(submissions.ClothRanges.empty())
+            return;
+
+        SURGE_PROFILE_FUNC("Renderer::UploadClothVertices");
+        const Uint frameIndex = mCurrentFrameCtx.FrameIndex;
+        BufferHandle& buffer = mClothBuffers[frameIndex];
+        Uint& capacity = mClothBufferCapacity[frameIndex];
+        if(submissions.ClothVertexCount > capacity)
+        {
+            constexpr Uint INITIAL_CAPACITY = 1024;
+            capacity = std::max(capacity, INITIAL_CAPACITY);
+            while(capacity < submissions.ClothVertexCount)
+                capacity *= 2;
+
+            if(!buffer.IsNull())
+                mRHI->DestroyBuffer(buffer); // Deferred
+            BufferDesc desc = {};
+            desc.Usage = BufferUsage::VERTEX;
+            desc.HostVisible = true;
+            desc.Size = static_cast<Uint>(sizeof(Vertex)) * capacity;
+            desc.DebugName = std::format("ClothVertices Frame: {}", frameIndex);
+            buffer = mRHI->CreateBuffer(desc);
+        }
+
+        Uint offset = 0;
+        for(const ClothVertexRange& range : submissions.ClothRanges)
+        {
+            const Uint size = static_cast<Uint>(sizeof(Vertex)) * range.Count;
+            mRHI->UploadBuffer(buffer, range.Vertices, size, offset);
+            offset += size;
+        }
+
+        mMainRenderGraph.GetBlackboard().Resources.ClothBuffer = buffer;
+        for(const Scope<RenderView>& view : mViews)
+            view->Graph->GetBlackboard().Resources.ClothBuffer = buffer;
     }
 
     void Renderer::CreateSkinBuffers(FrameBlackboard& blackBoard, const String& debugName)
@@ -570,13 +650,7 @@ namespace Surge
         else
             mEnvironmentMap.WriteTo(blackBoard);
 
-        BufferDesc frameUBODesc = {};
-        frameUBODesc.Usage = BufferUsage::UNIFORM;
-        frameUBODesc.HostVisible = true;
-        frameUBODesc.DebugName = desc.DebugName + " FrameUBO";
-        frameUBODesc.Size = sizeof(FrameUBO);
-        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            blackBoard.Resources.FrameUBOs[i] = mRHI->CreateBuffer(frameUBODesc);
+        CreateFrameUBOs(blackBoard, desc.DebugName + " FrameUBO");
         CreateSkinBuffers(blackBoard, desc.DebugName + " SkinMatrices");
 
         AddScenePasses(*view->Graph, desc.ShowUI);
@@ -618,8 +692,7 @@ namespace Surge
         view.Graph->Shutdown(); // RHI destruction is deferred until the GPU is done with the in-flight frames
         if(view.Environment)
             view.Environment->Shutdown();
-        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            mRHI->DestroyBuffer(blackBoard.Resources.FrameUBOs[i]);
+        DestroyFrameUBOs(blackBoard);
         DestroySkinBuffers(blackBoard);
     }
 
@@ -648,7 +721,7 @@ namespace Surge
         });
     }
 
-    void Renderer::SetViewCamera(RenderViewID id, const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar)
+    void Renderer::SetViewCamera(RenderViewID id, const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, const FirstPersonCamera& firstPerson)
     {
         RenderView* view = FindView(id);
         if(!view)
@@ -657,6 +730,7 @@ namespace Surge
         view->ViewMatrix = viewMatrix;
         view->ProjectionMatrix = projectionMatrix;
         view->NearFar = cameraNearFar;
+        view->FirstPerson = firstPerson;
         view->HasCamera = true;
     }
 
@@ -743,12 +817,12 @@ namespace Surge
             blackBoard.Camera.NearFar = view.NearFar;
             blackBoard.Camera.Right = { view.ViewMatrix[0][0], view.ViewMatrix[1][0], view.ViewMatrix[2][0] };
             blackBoard.Camera.Up = { view.ViewMatrix[0][1], view.ViewMatrix[1][1], view.ViewMatrix[2][1] };
+            blackBoard.Camera.FirstPerson = view.FirstPerson;
 
             // Settings submitted to the main graph (the scene's RendererSettingsComponent): passes rebuild their targets themselves when these
             // change, the graph resizes its scene targets on a render scale change
             blackBoard.Settings = mainBlackBoard.Settings;
             blackBoard.Stats = mainBlackBoard.Stats;
-            blackBoard.Submissions.BakedLighting = view.Desc.Isolated ? nullptr : mainBlackBoard.Submissions.BakedLighting; // A preview lights its object with the sky only
 
             // The scene's environment maps (updated in EndFrame), or the preview's own from what was submitted to it
             if(view.Environment)
@@ -781,7 +855,7 @@ namespace Surge
                 blackBoard.Submissions.SkinMatrices.assign(mainBlackBoard.Submissions.SkinMatrices.begin(), mainBlackBoard.Submissions.SkinMatrices.end()); // Indexed by the copied lists
             }
 
-            UploadFrameUBO(blackBoard);
+            UploadFrameUBOs(blackBoard);
 
             if(view.Desc.ShowUI)
             {
@@ -837,9 +911,13 @@ namespace Surge
         if(!blackBoard.Resources.DFGLut.IsNull())
             mRHI->DestroyImage(blackBoard.Resources.DFGLut);
 
-        for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
-            mRHI->DestroyBuffer(blackBoard.Resources.FrameUBOs[i]);
+        DestroyFrameUBOs(blackBoard);
         DestroySkinBuffers(blackBoard);
+        for(const BufferHandle buffer : mClothBuffers)
+        {
+            if(!buffer.IsNull())
+                mRHI->DestroyBuffer(buffer);
+        }
 
         mRHI->DestroySampler(blackBoard.Resources.DefaultSampler);
         mRHI->DestroySampler(blackBoard.Resources.TextSampler);

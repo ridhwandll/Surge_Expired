@@ -297,6 +297,7 @@ namespace Surge
         pc.Flags = (settings.HighQualityFilter ? BLOOM_FLAG_HQ_FILTER : 0) | (settings.AntiFlicker ? BLOOM_FLAG_ANTI_FLICKER : 0);
 
         // Downsample chain
+        mRHI->CmdBeginDebugLabel(ctx, "Downsample");
         const ImageDesc& sceneDesc = mRHI->GetDesc(mSceneColor);
         glm::uvec2 sourceSize = { sceneDesc.Width, sceneDesc.Height };
         for(Uint i = 0; i < mDownMips.size(); i++)
@@ -307,8 +308,10 @@ namespace Surge
             RecordStep(ctx, mDownMips[i], mMipSizes[i], mConfig.UseCompute ? FramebufferHandle::Invalid() : mDownFramebuffers[i], mDownSets[i], &pc, sizeof(pc));
             sourceSize = mMipSizes[i];
         }
+        mRHI->CmdEndDebugLabel(ctx);
 
         // Upsample chain, smallest to largest, ends in mBloomOutput (Up[0])
+        mRHI->CmdBeginDebugLabel(ctx, "Upsample");
         pc.Mode = BLOOM_MODE_UPSAMPLE;
         for(int i = static_cast<int>(mUpMips.size()) - 1; i >= 0; i--)
         {
@@ -316,6 +319,7 @@ namespace Surge
             pc.OutputTexelSize = 1.0f / glm::vec2(mMipSizes[i]);
             RecordStep(ctx, mUpMips[i], mMipSizes[i], mConfig.UseCompute ? FramebufferHandle::Invalid() : mUpFramebuffers[i], mUpSets[i], &pc, sizeof(pc));
         }
+        mRHI->CmdEndDebugLabel(ctx);
     }
 
     void BloomPass::RecordStep(const FrameContext& ctx, ImageHandle target, const glm::uvec2& targetSize, FramebufferHandle framebuffer, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize)

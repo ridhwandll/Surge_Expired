@@ -33,7 +33,7 @@ namespace Surge
     };
     static_assert(sizeof(LightUBOData) % 16 == 0, "Size of 'Lights' struct must be 16 bytes aligned!");
 
-    // (Rid) Clustered Forward+ (LightClusters, Full PBR set 2 binding 12): how a pixel finds its cluster. Mirrored in Renderer3DFragmentPBR.glsli (std140)
+    // (Rid) Clustered Forward+ (LightClusters, Full PBR set 2 binding 10): how a pixel finds its cluster. Mirrored in Renderer3DFragmentPBR.glsli (std140)
     struct ClusterUBO
     {
         glm::vec2 InvTileSize = { 1.0f, 1.0f }; // 1 / tile size in render target pixels

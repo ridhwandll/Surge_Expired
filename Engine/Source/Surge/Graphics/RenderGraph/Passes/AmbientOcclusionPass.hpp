@@ -41,7 +41,7 @@ namespace Surge
         glm::uvec2 ComputeAOSize(float resolutionScale) const;
         void RecreateTargets(float resolutionScale, GraphResources& resources);
         void UpdateDescriptorSets(Uint frameIndex);
-        void FullscreenPass(const FrameContext& ctx, FramebufferHandle framebuffer, PipelineHandle pipeline, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize);
+        void FullscreenPass(const FrameContext& ctx, const char* label, FramebufferHandle framebuffer, PipelineHandle pipeline, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize);
 
     private:
         GraphicsRHI* mRHI = nullptr;

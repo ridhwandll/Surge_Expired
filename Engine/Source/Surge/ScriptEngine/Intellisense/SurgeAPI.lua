@@ -543,6 +543,8 @@ function Storage.Delete(key) end
 ---@field PhysicsQueries number Raycasts, shape casts and overlaps per frame
 ---@field PhysicsCharacters integer Live character controllers
 ---@field PhysicsJoints integer Live joints
+---@field PhysicsCloths integer Live cloths
+---@field PhysicsClothVertices integer Their simulated vertices, against the cloth budget
 ---@field RenderMs number Renderer CPU time per frame (render graph prepare/record, submit), without waiting on the GPU or display
 ---@field RenderMaxMs number
 ---@field AudioSounds integer Live sound instances
@@ -1044,6 +1046,16 @@ JointMotorMode = {
     OFF = 0,
     VELOCITY = 1, -- Drives toward a speed (deg/s or m/s)
     POSITION = 2  -- Drives toward an angle/position (degrees or meters)
+}
+
+--- What holds a cloth (ClothComponent.PinMode). The edges are the mesh's own: left is -X, top is +Y (or -Z for a plane lying on the ground).
+ClothPinMode = {
+    TOP_EDGE = 0,
+    BOTTOM_EDGE = 1,
+    LEFT_EDGE = 2,
+    RIGHT_EDGE = 3,
+    VERTEX_COLOR = 4, -- Red of the mesh's vertex colors: 0 = pinned, 1 = free
+    NONE = 5          -- Falls freely
 }
 
 --- CharacterControllerComponent:GetGroundState() values.
@@ -2755,6 +2767,7 @@ local SpriteRendererComponent = {}
 ---@field Primary boolean The camera the game renders from (keep one Primary camera per scene)
 ---@field FixedAspectRatio boolean Keeps its aspect ratio when the window is resized
 ---@field FieldOfView number Perspective vertical field of view in degrees (clamped to 1-170)
+---@field FirstPersonFieldOfView number The same for meshes with MeshC.FirstPerson (hands, weapon), 55 by default. FieldOfView can zoom without stretching them
 local CameraComponent = {}
 
 --- Options of CameraComponent:Shake. Every field is optional, other keys are ignored. Read once when Shake is called (the shake
@@ -3008,6 +3021,7 @@ function CameraZoneComponent:IsCurrent() end
 ---@class MeshComponent
 ---@field Active boolean Inactive meshes are not drawn
 ---@field DropShadow boolean Casts shadows from directional lights
+---@field FirstPerson boolean The player's own hands and weapon: drawn in front of the world with the camera's FirstPersonFieldOfView, steady during a camera shake, never culled, no shadow. Set Active = false while another camera is on screen
 local MeshComponent = {}
 --- Loads and assigns a mesh asset from an Assets-relative path ("Meshes/Rock.glb"). Logs a warning and keeps the old mesh on a bad path.
 --- It loads synchronously: preload meshes with a Property.Asset or swap between a few, do not call it every frame.
@@ -3208,13 +3222,6 @@ local LocalShadowSettings = {}
 ---@field ShowBuffer boolean Debug: shows the buffer in the Editor's Diagnostics panel (not saved)
 local OcclusionSettings = {}
 
---- Baked indirect light from light probe volumes (baked in the Editor, Full PBR only).
----@class ProbeSettings
----@field Enable boolean Light with the Environment's baked probes inside their volumes
----@field Intensity number Scales the baked light
----@field SpecularOcclusion number 0 - 1: dims the sky's reflections where the probes are darker than the sky (interiors)
-local ProbeSettings = {}
-
 --- One profile of a RendererSettingsComponent. Nested settings are references: profile.Bloom.Intensity = 2 edits the component,
 --- the Renderer applies the change the next frame
 ---@class RenderSettings
@@ -3234,7 +3241,6 @@ local ProbeSettings = {}
 ---@field AntiAliasing AntiAliasingSettings
 ---@field LocalShadows LocalShadowSettings
 ---@field Occlusion OcclusionSettings
----@field Probes ProbeSettings
 ---@field Reflections ReflectionSettings
 local RenderSettings = {}
 
@@ -3477,6 +3483,48 @@ function CharacterControllerComponent:Teleport(position) end
 ---@return boolean
 function CharacterControllerComponent:SetShape(radius, height, center) end
 
+--- Simulates the entity's mesh (or one material slot of it, a character's cape) as cloth. Pinned vertices follow the mesh and its animation.
+--- It reacts to bodies and characters, raycasts and characters go through it. Every field works at runtime.
+--- Changing the pins, MaxDistance, BackStop, Stretch, Shear, Bend, Mass or MaterialSlot rebuilds the cloth: not for every frame. The others are cheap.
+---   entity.ClothC.Wind = Math.Vec3.new(6, 0, 1)
+---@class ClothComponent
+---@field Active boolean Inactive: the mesh is drawn as it is
+---@field MaterialSlot integer Only the parts of the mesh with this material slot are cloth, -1 = the whole mesh
+---@field PinMode number ClothPinMode
+---@field PinAmount number Edge modes: the part of the mesh that is held, from the edge (0 to 1)
+---@field MaxDistance number Meters a vertex may move away from the mesh, 0 = no limit
+---@field BackStop number Meters a vertex may move against the mesh's normals (keeps a cape out of the back), 0 = off
+---@field Stretch number Stiffness 0 to 1
+---@field Shear number Stiffness 0 to 1
+---@field Bend number Stiffness 0 to 1
+---@field Mass number Kilograms, the whole cloth
+---@field Damping number
+---@field Friction number
+---@field GravityScale number
+---@field Wind Vec3 m/s in world space. Assign a whole vector
+---@field Turbulence number Gusts, relative to the wind's speed
+---@field Iterations integer Solver iterations per step: more is stiffer and costs more
+---@field Thickness number Meters kept from what it touches
+---@field Layer integer Physics layer (0-15)
+---@field PushesBodies boolean It also pushes the dynamic bodies it touches
+local ClothComponent = {}
+--- Whether it is simulated: from the first frame after its mesh is there, false over the cloth budget (Project Settings).
+---@return boolean
+function ClothComponent:IsValid() end
+--- At rest, or frozen because it has been out of view: both cost nothing.
+---@return boolean
+function ClothComponent:IsSleeping() end
+--- Pushes the vertices within 'radius' of a world position, less toward its border: shots, explosions, a hand.
+---   cloth:AddImpulse(hit.Point, 0.5, direction * 2)
+---@param point Vec3
+---@param radius number
+---@param impulse Vec3 N*s, shared by the vertices in reach
+function ClothComponent:AddImpulse(point, radius, impulse) end
+--- Lets go of every pin: it falls and no longer follows its entity. Reset attaches it again.
+function ClothComponent:Detach() end
+--- Back to the mesh's shape at rest. Teleports further than 2 m in a frame do it on their own.
+function ClothComponent:Reset() end
+
 --- Constraints between this entity's Rigidbody and other bodies (or the world), set up in the Inspector.
 --- Joints are created with the bodies at Play start, from where the parts are placed.
 ---@class JointComponent
@@ -3676,7 +3724,8 @@ function AudioSourceComponent:SetAudioClip(audioAssetPath) end
 --- Plays the animation clips of the entity's mesh (a glTF with a skin or animated nodes). Needs a MeshC on the same entity.
 --- Clips come from the mesh itself and from up to 4 clip sources set in the Inspector (other animated meshes with the same joint names).
 ---   local anim = entity.AnimatorC
----   anim:Play("Run", 0.2) -- crossfade over 0.2 s
+---   anim:Play("Run", 0.2)       -- crossfade over 0.2 s, fine to call every frame
+---   anim:Play("Hit", 0.1, true) -- from its start again, also while it plays: a second hit right after the first
 ---@class AnimatorComponent
 ---@field Active boolean Inactive animators show the rest pose.
 ---@field Clip string Clip played when the scene starts (PlayOnAwake), empty = the rest pose until Play().
@@ -3687,12 +3736,14 @@ function AudioSourceComponent:SetAudioClip(audioAssetPath) end
 ---@field Paused boolean Freezes the pose and the clock
 ---@field CurrentClip string Read-only. Name of the playing clip, empty when none.
 local AnimatorComponent = {}
---- Plays a clip by name, crossfading from the current one over fadeSeconds (0 or nil = instant). Playing the clip that already
---- plays does nothing. Returns false when the animator has no clip with that name.
+--- Plays a clip by name, crossfading from what is on screen over fadeSeconds (0 or nil = instant). Playing the clip that already
+--- plays does nothing, unless restart is true: it then plays from its start again. Returns false when the animator has no clip
+--- with that name.
 ---@param clip string
 ---@param fadeSeconds number|nil
+---@param restart boolean|nil
 ---@return boolean
-function AnimatorComponent:Play(clip, fadeSeconds) end
+function AnimatorComponent:Play(clip, fadeSeconds, restart) end
 --- Stops every clip, back to the rest pose.
 function AnimatorComponent:Stop() end
 --- True while a clip plays (a non looping clip stops at its end). With a name: true only if that clip plays.
@@ -3798,6 +3849,7 @@ function Particles.Play(effectAssetPath, position, rotation) end
 ---@field MeshColliderC MeshColliderComponent|nil
 ---@field CharacterControllerC CharacterControllerComponent|nil
 ---@field JointC JointComponent|nil
+---@field ClothC ClothComponent|nil
 ---@field CameraFollowC CameraFollowComponent|nil
 ---@field CameraPathC CameraPathComponent|nil
 ---@field CameraDollyC CameraDollyComponent|nil
@@ -3975,6 +4027,12 @@ function Entity:HasJointC() end
 ---@return JointComponent
 function Entity:AddJointC() end
 function Entity:RemoveJointC() end
+
+---@return boolean
+function Entity:HasClothC() end
+---@return ClothComponent
+function Entity:AddClothC() end
+function Entity:RemoveClothC() end
 
 ---@return boolean
 function Entity:HasCameraFollowC() end

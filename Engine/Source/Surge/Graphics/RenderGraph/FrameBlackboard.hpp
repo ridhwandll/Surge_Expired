@@ -5,6 +5,7 @@
 #include "Surge/Graphics/RenderGraph/RenderSettings.hpp"
 #include "Surge/Graphics/RenderGraph/GraphResources.hpp"
 #include "Surge/Graphics/Renderer/Lights.hpp"
+#include "Surge/Graphics/Camera/CameraTypes.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
 #include "Surge/Graphics/Renderer/Text.hpp"
@@ -16,8 +17,6 @@
 
 namespace Surge
 {
-    class LightingData;
-
     struct FrameUBO // Mirrored by Include/FrameUBO.glsli
     {
         glm::mat4 View;
@@ -134,24 +133,42 @@ namespace Surge
     // Pushed by Renderer::Submit*(), consumed by nodes in Execute()
 
     static constexpr Uint INVALID_SKIN_OFFSET = UINT32_MAX;
+    static constexpr Uint INVALID_CLOTH_VERTEX = UINT32_MAX;
+    static constexpr int NO_MATERIAL_SLOT = -1;
 
     // MeshSubmitCmd::Flags, set by the scene from MeshComponent
     enum class MeshSubmitFlags : uint8_t
     {
         NONE = 0,
-        OCCLUDER = BIT(0),           // Rasterized into the occlusion buffer (its mesh has a cooked occluder proxy)
-        CONTRIBUTES_TO_BAKE = BIT(1) // Drawn by the LightBaker's probe captures
+        OCCLUDER = BIT(0),            // Rasterized into the occlusion buffer (its mesh has a cooked occluder proxy)
+        FIRST_PERSON = BIT(1)         // Drawn through FrameCamera::FirstPerson, in front of the world
     };
     MAKE_BIT_ENUM(MeshSubmitFlags, uint8_t);
 
-    struct MeshSubmitCmd  // Pushed by Renderer::SubmitMesh() / SubmitSkinnedMesh()
+    struct MeshSubmitCmd  // Pushed by Renderer::SubmitMesh() / SubmitSkinnedMesh() / SubmitCloth()
     {
         glm::mat4 Transform;
         const Mesh* Mesh_;
         bool DropShadow;
         Uint SkinOffset = INVALID_SKIN_OFFSET; // Skinned meshes: first palette entry in FrameBlackboard::SkinMatrices
-        AABB SkinBounds = {};                  // Skinned meshes: model space bounds of this pose, culls the whole mesh
+        AABB SkinBounds = {};                  // Skinned meshes: model space bounds of this pose, culls the whole mesh. Cloth: its world space bounds
         MeshSubmitFlags Flags = MeshSubmitFlags::NONE;
+
+        // Cloth is drawn with the mesh's indices and materials but this frame's world space vertices (GraphResources::ClothBuffer): those of its
+        // submeshes one after the other, in submesh order
+        int MaterialSlot = NO_MATERIAL_SLOT;    // Cloth: draws only this slot (none: every submesh). Otherwise the slot left out, its cloth draws it
+        Uint ClothVertex = INVALID_CLOTH_VERTEX; // First vertex in the buffer
+        Uint ClothVersion = 0;                   // Changes with the shape, for cached shadows
+
+        bool IsCloth() const { return ClothVertex != INVALID_CLOTH_VERTEX; }
+        bool IsFirstPerson() const { return Flags & MeshSubmitFlags::FIRST_PERSON; }
+        bool Draws(Uint materialIndex) const { return MaterialSlot == NO_MATERIAL_SLOT || (static_cast<Uint>(MaterialSlot) == materialIndex) == IsCloth(); }
+    };
+
+    struct ClothVertexRange // Pushed by Renderer::SubmitCloth(), the component's cloth owns the vertices
+    {
+        const Vertex* Vertices;
+        Uint Count;
     };
 
     struct AnimationStats
@@ -243,6 +260,7 @@ namespace Surge
         glm::vec3 Right = { 1.0f, 0.0f, 0.0f };
         glm::vec3 Up = { 0.0f, 1.0f, 0.0f };
         Frustum Frustum_; // Of ViewProjection, culls the particle systems before they submit
+        FirstPersonCamera FirstPerson;
     };
 
     // What the frame draws: pushed by Renderer::Submit*(), consumed by the passes, cleared after every frame (capacity is kept).
@@ -250,7 +268,6 @@ namespace Surge
     struct FrameSubmissions
     {
         Environnment Env;
-        const LightingData* BakedLighting = nullptr; // The scene's LIGHTING_DATA (Renderer::SubmitBakedLighting), null without one
         bool HasDirectionalLight = false;
         glm::vec3 DirectionalLightDir = { 0.0f, -1.0f, 0.0f };
 
@@ -262,6 +279,8 @@ namespace Surge
         Vector<ParticleRecord> ParticleList;            // Renderer::SubmitParticles
         Vector<ParticleEmitterCmd> ParticleEmitterList; // One per submitted emitter, records are contiguous per emitter
         Vector<SkinMatrix> SkinMatrices;                // Palettes of the skinned meshes in MeshList (MeshSubmitCmd::SkinOffset)
+        Vector<ClothVertexRange> ClothRanges;           // Back to back in ClothBuffer. Main graph only: the views share the buffer
+        Uint ClothVertexCount = 0;
 
         // UI
         bool ShowUI = true;
@@ -281,6 +300,8 @@ namespace Surge
             ParticleList.clear();
             ParticleEmitterList.clear();
             SkinMatrices.clear();
+            ClothRanges.clear();
+            ClothVertexCount = 0;
 
             UISpriteList.clear();
             UITextList.clear();
@@ -307,6 +328,13 @@ namespace Surge
         // Set while the passes prepare, reset by RenderGraph::Execute (a disabled pass leaves them false)
         bool HasSceneGeometry = false;    // 3D draws survived culling this frame (GeometryPass)
         bool HasAntiAliasedColor = false; // This frame's scene color is ANTI_ALIASED_COLOR (SMAAPass), MAIN_COLOR otherwise
+        bool HasFirstPersonDepth = false; // First person meshes are in MAIN_DEPTH (GeometryPass)
+
+        // First person meshes get this nearest slice of the depth range (GeometryPass's viewport), so nothing in the world covers them and
+        // they still sort against each other. The world only reaches into it within 1.05x of the camera's near plane
+        static constexpr float FIRST_PERSON_DEPTH = 0.05f;
+        // Depth below this is a first person mesh's, not a distance from the camera: what reads MAIN_DEPTH skips it
+        float GetFirstPersonDepth() const { return HasFirstPersonDepth ? FIRST_PERSON_DEPTH : 0.0f; }
 
         // Screen space effects only run when the main pass has something for them, a UI only scene skips them (PostProcess composites what ran)
         bool RunsAO() const { return Settings.AO.Enable && HasSceneGeometry; }

@@ -85,8 +85,8 @@ float UpsampleAmbientOcclusion(float rawDepth)
 float SampleAmbientOcclusion()
 {
     float rawDepth = texture(sceneDepth, gUV).r;
-    if (rawDepth >= 1.0)
-        return 1.0; // Sky
+    if (rawDepth >= 1.0 || rawDepth < pc.DepthParams.w)
+        return 1.0; // Sky, first person meshes
 
     float ao = UpsampleAmbientOcclusion(rawDepth);
     if (uFrame.FogColor.a > 0.0)

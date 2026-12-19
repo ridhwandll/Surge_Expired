@@ -19,11 +19,13 @@
 #include "Editor.hpp"
 #include "MaterialEditorPanel.hpp"
 #include "ContentBrowserPanel.hpp"
+#include "EnvironmentInspector.hpp"
 #include "UIEditorPanel.hpp"
 #include "ParticleEditorPanel.hpp"
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
 #include "Surge/Graphics/UISystem/UILayout.hpp"
 #include "Utility/EditorUI.hpp"
+#include "Gizmos/ClothPreview.hpp"
 #include "Gizmos/GizmoIcons.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 #include "Scripting/ScriptFields.hpp"
@@ -37,10 +39,8 @@
 #include "Surge/Utility/Filesystem.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
 #include "Surge/Physics/Physics.hpp"
-#include "Surge/Graphics/Lighting/LightingData.hpp"
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdio>
 
 namespace Surge
@@ -53,35 +53,6 @@ namespace Surge
         constexpr float HEADER_GRADIENT_WIDTH = 0.45f; // Fraction of the header the component color fades over
         constexpr float HEADER_GRADIENT_ALPHA = 0.8f;  // Opacity at the right edge
         constexpr float OUTLINE_THICKNESS = 1.5f;
-
-        // Sun positions of the Environment component's preset dropdown (degrees). Azimuth 90 = sunrise side, 270 = sunset side
-        struct SunPreset
-        {
-            const char* Name;
-            float Elevation;
-            float Azimuth;
-        };
-        constexpr std::array<SunPreset, 8> SUN_PRESETS = { {
-            { "Sunrise", 4.0f, 90.0f },
-            { "Morning", 25.0f, 115.0f },
-            { "Noon", 70.0f, 180.0f },
-            { "Afternoon", 40.0f, 235.0f },
-            { "Golden Hour", 10.0f, 255.0f },
-            { "Sunset", 2.0f, 270.0f },
-            { "Dusk", -4.0f, 278.0f },
-            { "Night", -32.0f, 320.0f }, // The moon stands opposite
-        } };
-
-        // Index into SUN_PRESETS + 1, 0 = Custom (the sun was placed by hand)
-        int FindSunPreset(float elevation, float azimuth)
-        {
-            for(size_t i = 0; i < SUN_PRESETS.size(); i++)
-            {
-                if(std::abs(SUN_PRESETS[i].Elevation - elevation) < 0.01f && std::abs(SUN_PRESETS[i].Azimuth - azimuth) < 0.01f)
-                    return static_cast<int>(i) + 1;
-            }
-            return 0;
-        }
 
         struct ComponentStyle
         {
@@ -102,12 +73,12 @@ namespace Surge
             else if constexpr(std::is_same_v<T, MeshComponent>)              return { GizmoIcon::MESH, ToU32(Colors::Component::Mesh) };
             else if constexpr(std::is_same_v<T, LightComponent>)             return { GizmoIcon::POINT_LIGHT, ToU32(Colors::Component::Light) };
             else if constexpr(std::is_same_v<T, EnvironmentComponent>)       return { GizmoIcon::ENVIRONMENT, ToU32(Colors::Component::Environment) };
-            else if constexpr(std::is_same_v<T, LightProbeVolumeComponent>)  return { GizmoIcon::POINT_LIGHT, ToU32(Colors::Component::LightProbes) };
             else if constexpr(std::is_same_v<T, RendererSettingsComponent>)  return { GizmoIcon::CAMERA, ToU32(Colors::Component::RendererSettings) };
             else if constexpr(std::is_same_v<T, TextComponent>)              return { GizmoIcon::TEXT, ToU32(Colors::Component::Text) };
             else if constexpr(std::is_same_v<T, RigidbodyComponent>)         return { GizmoIcon::RIGIDBODY, ToU32(Colors::Component::Physics) };
             else if constexpr(std::is_same_v<T, CharacterControllerComponent>) return { GizmoIcon::RIGIDBODY, ToU32(Colors::Component::Character) };
             else if constexpr(std::is_same_v<T, JointComponent>)             return { GizmoIcon::LINK, ToU32(Colors::Component::Joint) };
+            else if constexpr(std::is_same_v<T, ClothComponent>)             return { GizmoIcon::MESH, ToU32(Colors::Component::Cloth) };
             else if constexpr(std::is_same_v<T, ScriptComponent>)            return { GizmoIcon::SCRIPT, ToU32(Colors::Component::Script) };
             else if constexpr(std::is_same_v<T, UICanvasComponent>)          return { GizmoIcon::UI_CANVAS, ToU32(Colors::Component::UICanvas) };
             else if constexpr(std::is_same_v<T, AudioSourceComponent>)       return { GizmoIcon::AUDIO_SOURCE, ToU32(Colors::Component::Audio) };
@@ -141,6 +112,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, MeshColliderComponent>)      return "MeshColliderC";
             else if constexpr(std::is_same_v<T, CharacterControllerComponent>) return "CharacterControllerC";
             else if constexpr(std::is_same_v<T, JointComponent>)             return "JointC";
+            else if constexpr(std::is_same_v<T, ClothComponent>)             return "ClothC";
             else if constexpr(std::is_same_v<T, ScriptComponent>)            return "ScriptC";
             else if constexpr(std::is_same_v<T, TextComponent>)              return "TextC";
             else if constexpr(std::is_same_v<T, UICanvasComponent>)          return "UICanvasC";
@@ -163,9 +135,9 @@ namespace Surge
 
         int CountVisibleComponents(Entity e)
         {
-            return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, LightProbeVolumeComponent, RendererSettingsComponent,
+            return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, RendererSettingsComponent,
                                    RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
-                                   ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ScriptComponent, TextComponent, UICanvasComponent,
+                                   ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ClothComponent, ScriptComponent, TextComponent, UICanvasComponent,
                                    AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent, DontDestroyOnLoadComponent,
                                    CameraFollowComponent, CameraPathComponent, CameraDollyComponent, CameraZoneComponent>(e);
         }
@@ -235,24 +207,6 @@ namespace Surge
         constexpr bool HasActiveProperty_v<T, std::void_t<decltype(std::declval<T>().Active)>> = true;
 
         // ------------------------------------------------------------------ Property widgets
-
-        // (Rid) Shared by the Environment and Light Probe Volume sections: one bake for the whole scene, cancellable while it runs
-        void DrawBakeLightingButton()
-        {
-            Editor* editor = static_cast<Editor*>(Core::GetClient());
-            LightBaker& baker = editor->GetLightBaker();
-            EditorUI::TLabel("Bake", "Traces every Light Probe Volume of the scene on the CPU (progress in the status bar), the result goes on the active Environment");
-            if(baker.IsBaking())
-            {
-                if(EditorUI::Button("CANCEL BAKE##BakeLighting", ImVec2(-1.0f, 0.0f)))
-                    baker.Cancel();
-                return;
-            }
-            ImGui::BeginDisabled(editor->IsPlaying());
-            if(EditorUI::Button("BAKE LIGHTING##BakeLighting", ImVec2(-1.0f, 0.0f)) && editor->GetCurrentScene())
-                baker.Start(*editor->GetCurrentScene());
-            ImGui::EndDisabled();
-        }
 
         template <typename T>
         bool DrawAssetDropSlot(const char* label, Ref<Asset>& assetPtr, AssetType expectedType, const char* dropHint)
@@ -430,6 +384,35 @@ namespace Surge
         }
 
         // Named layers only (Project Settings); a layer that was renamed away still shows its index. Returns true when changed
+        // The submeshes a cloth takes: the whole mesh or one of its material slots, by name
+        void ClothSlotCombo(ClothComponent& cloth, const Mesh& mesh)
+        {
+            const int slotCount = static_cast<int>(mesh.GetMaterials().size());
+            const auto getName = [&mesh, slotCount](int slot) {
+                if(slot < 0)
+                    return String("Whole mesh");
+                return slot < slotCount ? std::format("{} [{}]", mesh.GetMaterialPtrAtIndex(static_cast<Uint>(slot))->GetName(), slot) : std::format("Missing slot [{}]", slot);
+            };
+
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Material Slot");
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1.0f);
+            if(ImGui::BeginCombo("##ClothSlot", getName(cloth.MaterialSlot).c_str()))
+            {
+                for(int slot = -1; slot < slotCount; slot++)
+                {
+                    ImGui::PushID(slot);
+                    if(ImGui::Selectable(getName(slot).c_str(), cloth.MaterialSlot == slot))
+                        cloth.MaterialSlot = slot;
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            EditorUI::ItemTooltip("The part of the mesh that is cloth, a character's cape for example. The rest is drawn as usual");
+        }
+
         bool LayerCombo(int& layer)
         {
             const PhysicsSettings& physicsSettings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
@@ -839,7 +822,6 @@ namespace Surge
             { "Mesh", "RENDERING", StyleOf<MeshComponent>(), &HasComponentOf<MeshComponent>, &AddDefault<MeshComponent>, nullptr },
             { "Light", "RENDERING", StyleOf<LightComponent>(), &HasComponentOf<LightComponent>, &AddDefault<LightComponent>, nullptr },
             { "Environment", "RENDERING", StyleOf<EnvironmentComponent>(), &HasComponentOf<EnvironmentComponent>, &AddDefault<EnvironmentComponent>, nullptr },
-            { "Light Probe Volume", "RENDERING", StyleOf<LightProbeVolumeComponent>(), &HasComponentOf<LightProbeVolumeComponent>, &AddDefault<LightProbeVolumeComponent>, nullptr },
             { "Renderer Settings", "RENDERING", StyleOf<RendererSettingsComponent>(), &HasComponentOf<RendererSettingsComponent>, &AddDefault<RendererSettingsComponent>, nullptr },
             { "Text", "RENDERING", StyleOf<TextComponent>(), &HasComponentOf<TextComponent>, &AddDefault<TextComponent>, nullptr },
             { "Particle System", "RENDERING", StyleOf<ParticleSystemComponent>(), &HasComponentOf<ParticleSystemComponent>, &AddDefault<ParticleSystemComponent>, nullptr },
@@ -855,6 +837,7 @@ namespace Surge
             { "Character Controller", "PHYSICS", StyleOf<CharacterControllerComponent>(), &HasComponentOf<CharacterControllerComponent>, &AddDefault<CharacterControllerComponent>, &ExcludesRigidbody },
             { "Joint", "PHYSICS", StyleOf<JointComponent>(), &HasComponentOf<JointComponent>,
               [](Entity e) { e.AddComponent<JointComponent>().Joints.emplace_back(); }, nullptr }, // One joint to set up
+            { "Cloth", "PHYSICS", StyleOf<ClothComponent>(), &HasComponentOf<ClothComponent>, &AddDefault<ClothComponent>, &RequiresMesh },
 
             { "Script", "SCRIPTING & UI", StyleOf<ScriptComponent>(), &HasComponentOf<ScriptComponent>,
               [](Entity e) { e.AddComponent<ScriptComponent>().Scripts.emplace_back(); }, nullptr }, // One empty slot to drop a script on
@@ -1469,6 +1452,9 @@ namespace Surge
                     float verticalFOV = camera.GetPerspectiveVerticalFOV();
                     if(EditorUI::TProperty<float>("Vertical FOV", &verticalFOV)) // In degree
                         camera.SetPerspectiveVerticalFOV(verticalFOV);
+                    EditorUI::TSlider<float>("First Person FOV", &component.FirstPersonFOV, 20.0f, 120.0f, "%.0f deg");
+                    EditorUI::THint("The field of view of meshes with First Person ticked (hands, weapon). Narrower than the world's, so they don't stretch",
+                                    Colors::TextMuted, 14.0f, "Hint");
 
                     float nearClip = camera.GetPerspectiveNearClip();
                     if(EditorUI::TProperty<float>("Near Clip", &nearClip))
@@ -1522,7 +1508,13 @@ namespace Surge
                 if(!component.MeshAsset)
                     return;
 
+                ImGui::BeginDisabled(component.FirstPerson);
                 EditorUI::TProperty<bool>("Drop Shadow", &component.DropShadow);
+                ImGui::EndDisabled();
+                EditorUI::TProperty<bool>("First Person", &component.FirstPerson);
+                EditorUI::THint("For the player's own hands and weapon. The Game view draws them in front of the world with the camera's First Person FOV, steady while it shakes, "
+                                "never culled and without a shadow. Scene views show them like any mesh. Turn them off (MeshC.Active) while another camera is on screen",
+                                Colors::TextMuted, 14.0f, "Hint");
                 DrawMaterialSlots(component.MeshAsset.As<Mesh>());
             });
         }
@@ -1567,115 +1559,8 @@ namespace Surge
         if(entity.HasComponent<EnvironmentComponent>())
         {
             EnvironmentComponent& component = entity.GetComponent<EnvironmentComponent>();
-            DrawComponent<EnvironmentComponent>(entity, "Environment", [&component]() {
-                EditorUI::TSeparator("Sun Position");
-                std::array<const char*, SUN_PRESETS.size() + 1> presetNames = { "Custom" };
-                for(size_t i = 0; i < SUN_PRESETS.size(); i++)
-                    presetNames[i + 1] = SUN_PRESETS[i].Name;
-                int preset = FindSunPreset(component.Elevation, component.Azimuth);
-                if(EditorUI::TCombo("Preset", &preset, presetNames.data(), static_cast<int>(presetNames.size())) && preset > 0)
-                {
-                    component.Elevation = SUN_PRESETS[preset - 1].Elevation;
-                    component.Azimuth = SUN_PRESETS[preset - 1].Azimuth;
-                }
-                EditorUI::THint("Time of day: places the sun, Azimuth and Elevation below fine tune it (Custom)");
-                EditorUI::TProperty<float>("Azimuth", &component.Azimuth);
-                EditorUI::TProperty<float>("Elevation", &component.Elevation);
-
-                EditorUI::TSeparator("Sky");
-                EditorUI::TSlider<float>("Haze", &component.Haze, 0.2f, 9.0f, "%.2f");
-                EditorUI::THint("Aerosols in the air: 1 = a clear day, higher = a wider glow around the sun and a more orange low sun");
-                EditorUI::TSlider<float>("Exposure", &component.Exposure, 0.001f, 0.1f, "%.4f");
-
-                EditorUI::TSeparator("Sun");
-                EditorUI::TProperty<bool>("Sun Disk", &component.EnableSunDisk);
-                ImGui::BeginDisabled(!component.EnableSunDisk);
-                EditorUI::TSlider<float>("Sun Intensity", &component.SunIntensity, 0.01f, 10.0f, "%.2f");
-                EditorUI::TSlider<float>("Sun Size", &component.SunSize, 0.0f, 5.0f, "%.2f deg");
-                EditorUI::TSlider<float>("Sun Glow", &component.SunGlow, 0.0f, 4.0f, "%.2f");
-                ImGui::EndDisabled();
-                EditorUI::TProperty<bool>("Lights From Sky", &component.SunLightFromSky);
-                EditorUI::THint("Follow Sun lights take the sunlight's color (orange when it is low) and shine from the moon at night");
-
-                EditorUI::TSeparator("Clouds");
-                EditorUI::TProperty<bool>("Clouds", &component.Clouds);
-                ImGui::BeginDisabled(!component.Clouds);
-                EditorUI::TSlider<float>("Coverage", &component.CloudCoverage, 0.0f, 1.0f, "%.2f");
-                EditorUI::TSlider<float>("Density", &component.CloudDensity, 0.0f, 3.0f, "%.2f");
-                EditorUI::TSlider<float>("Size", &component.CloudSize, 0.25f, 4.0f, "%.2f");
-                EditorUI::TSlider<float>("Wind Speed", &component.CloudSpeed, 0.0f, 10.0f, "%.2f");
-                EditorUI::TSlider<float>("Wind Direction", &component.CloudDirection, 0.0f, 360.0f, "%.0f deg");
-                ImGui::EndDisabled();
-
-                EditorUI::TSeparator("Fog");
-                EditorUI::TProperty<bool>("Fog", &component.Fog);
-                EditorUI::THint("Covers the distance: 3D geometry, the sky and particles");
-                ImGui::BeginDisabled(!component.Fog);
-                ImGui::PushID("Fog"); // Clouds have a Density too
-                EditorUI::TSlider<float>("Density", &component.FogDensity, 0.0f, 0.2f, "%.4f");
-                EditorUI::THint(std::format("Half of what is {:.0f} m away is gone (at Height)", std::log(2.0f) / std::max(component.FogDensity, 1e-4f)).c_str());
-                EditorUI::TProperty<float>("Height", &component.FogHeight);
-                EditorUI::TSlider<float>("Height Falloff", &component.FogHeightFalloff, 0.0f, 1.0f, "%.3f");
-                EditorUI::THint("How fast it thins out above Height: 0 = the same everywhere (the sky is gone too), 0.5 = a layer on the ground");
-                EditorUI::TSlider<float>("Start", &component.FogStart, 0.0f, 100.0f, "%.1f m");
-                EditorUI::TSlider<float>("Max Opacity", &component.FogMaxOpacity, 0.0f, 1.0f, "%.2f");
-                EditorUI::TProperty<bool>("Color From Sky", &component.FogColorFromSky);
-                EditorUI::THint("Takes the color of the horizon, so it fits every time of day");
-                ImGui::BeginDisabled(component.FogColorFromSky);
-                EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Color", &component.FogColor);
-                ImGui::EndDisabled();
-                EditorUI::TSlider<float>("Sun Glow", &component.FogSunGlow, 0.0f, 4.0f, "%.2f");
-                ImGui::PopID();
-                ImGui::EndDisabled();
-
-                EditorUI::TSeparator("Night");
-                EditorUI::TSlider<float>("Stars", &component.StarIntensity, 0.0f, 4.0f, "%.2f");
-                EditorUI::TSlider<float>("Moon", &component.MoonIntensity, 0.0f, 4.0f, "%.2f");
-                EditorUI::TSlider<float>("Moon Size", &component.MoonSize, 0.1f, 8.0f, "%.2f deg");
-                EditorUI::TProperty<bool>("Moon Opposite Sun", &component.MoonOppositeSun);
-                EditorUI::THint("A full moon that rises as the sun sets. Off: place it yourself, its phase follows from where the sun is");
-                ImGui::BeginDisabled(component.MoonOppositeSun);
-                EditorUI::TProperty<float>("Moon Azimuth", &component.MoonAzimuth);
-                EditorUI::TProperty<float>("Moon Elevation", &component.MoonElevation);
-                ImGui::EndDisabled();
-
-                EditorUI::TSeparator("Ambient");
-                EditorUI::TProperty<bool>("From Sky", &component.AmbientFromSky);
-                EditorUI::THint("Diffuse light from the sky's environment map, Sky/Horizon are only used without it (Reflections off in Renderer Settings)");
-                ImGui::BeginDisabled(!component.AmbientFromSky);
-                EditorUI::TSlider<float>("Sky Light", &component.SkyLightIntensity, 0.0f, 2.0f, "%.2f");
-                ImGui::EndDisabled();
-                EditorUI::THint("Strength of the sky's light on objects. Exposure brightens the sky and the light it casts together: lower this when the scene looks washed out (reflections: Renderer Settings > Reflections > Intensity)");
-                ImGui::BeginDisabled(component.AmbientFromSky);
-                EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Sky", &component.SkyAmbient);
-                EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Horizon", &component.HorizonAmbient);
-                ImGui::EndDisabled();
-                EditorUI::TProperty<glm::vec3, EditorUI::CustomPropertyFlag::Color3>("Ground", &component.GroundAmbient);
-                EditorUI::THint("Below the horizon: the ground the sky's environment map fades into");
-
-                EditorUI::TSeparator("Baked Lighting");
-                DrawAssetDropSlot<LightingData>("Probes", component.BakedLighting, AssetType::LIGHTING_DATA, "None (bake below)");
-                DrawBakeLightingButton();
-                EditorUI::THint("Light Probe Volumes baked into probes: inside them, the baked light replaces the sky's (Full PBR, Renderer Settings > Baked Lighting)");
-            });
-        }
-
-        if(entity.HasComponent<LightProbeVolumeComponent>())
-        {
-            LightProbeVolumeComponent& component = entity.GetComponent<LightProbeVolumeComponent>();
-            DrawComponent<LightProbeVolumeComponent>(entity, "Light Probe Volume", [&component]() {
-                EditorUI::TProperty<glm::vec3>("Size", &component.Size);
-                component.Size = glm::max(component.Size, glm::vec3(0.1f));
-                EditorUI::TSlider<float>("Spacing", &component.Spacing, 0.25f, 8.0f, "%.2f m");
-                const glm::uvec3 resolution = component.GetResolution();
-                EditorUI::THint(std::format("{} x {} x {} = {} probes{}", resolution.x, resolution.y, resolution.z, resolution.x * resolution.y * resolution.z,
-                                            resolution.x == 32 || resolution.y == 32 || resolution.z == 32 ? " (32 per axis at most: spacing grows)" : "").c_str());
-
-                EditorUI::TSeparator("Bake");
-                EditorUI::TDragInt("Rays Per Probe", &component.RaysPerProbe, 8.0f, 16, 4096);
-                EditorUI::TSliderInt("Bounces", &component.Bounces, 1, 4);
-                DrawBakeLightingButton();
-                EditorUI::THint("Bakes every volume of the scene onto its Environment. Only static meshes block and bounce light; move a wall: bake again");
+            DrawComponent<EnvironmentComponent>(entity, "Environment", [&entity, &component]() {
+                EnvironmentInspector::Draw(entity, component);
             });
         }
 
@@ -1932,6 +1817,100 @@ namespace Surge
                 }
                 if(removeIndex >= 0)
                     component.Joints.erase(component.Joints.begin() + removeIndex);
+            });
+        }
+
+        if(entity.HasComponent<ClothComponent>())
+        {
+            ClothComponent& component = entity.GetComponent<ClothComponent>();
+            DrawComponent<ClothComponent>(entity, "Cloth", [&entity, &component]() {
+                const MeshComponent* meshComponent = entity.TryGetComponent<MeshComponent>();
+                if(!meshComponent || !meshComponent->MeshAsset)
+                {
+                    EditorUI::THint("Needs a Mesh on this entity", Colors::Error, 14.0f, "Hint");
+                    return;
+                }
+                const Mesh& mesh = *static_cast<const Mesh*>(meshComponent->MeshAsset.Raw());
+
+                ClothSlotCombo(component, mesh);
+                constexpr std::array PIN_MODES = { "TOP EDGE", "BOTTOM EDGE", "LEFT EDGE", "RIGHT EDGE", "VERTEX COLOR", "NONE" };
+                static_assert(PIN_MODES.size() == static_cast<size_t>(ClothPinMode::COUNT));
+                EditorUI::TSeparator("Pins");
+                EditorUI::TComboBox("Pin", component.PinMode, PIN_MODES);
+                EditorUI::ItemTooltip("What holds the cloth: an edge of the mesh, or the red of its vertex colors (0 = pinned, 1 = free, painted in Blender).\n"
+                                      "Pinned vertices follow the entity and its animation. Select the entity to see them in the Scene view");
+                const ClothPinMode pinMode = component.GetPinMode();
+                if(pinMode != ClothPinMode::VERTEX_COLOR && pinMode != ClothPinMode::NONE)
+                {
+                    EditorUI::TSlider<float>("Pin Amount", &component.PinAmount, 0.0f, 1.0f, "%.3f");
+                    EditorUI::ItemTooltip("The part of the mesh that is held, measured from the edge");
+                }
+                EditorUI::TProperty<float>("Max Distance", &component.MaxDistance, 0.0f, 100.0f);
+                EditorUI::ItemTooltip("Meters a vertex may move away from the mesh, 0 = no limit. Vertex colors scale it");
+                EditorUI::TProperty<float>("Back Stop", &component.BackStop, 0.0f, 10.0f);
+                EditorUI::ItemTooltip("Meters a vertex may move against the mesh's normals, 0 = off. Keeps a cape out of its character's back:\nthe character wearing it doesn't collide with it");
+
+                EditorUI::TSeparator("Fabric");
+                EditorUI::TSlider<float>("Stretch", &component.Stretch, 0.01f, 1.0f);
+                EditorUI::ItemTooltip("Stiffness against getting longer, 1 = not at all");
+                EditorUI::TSlider<float>("Shear", &component.Shear, 0.0f, 1.0f);
+                EditorUI::TSlider<float>("Bend", &component.Bend, 0.0f, 1.0f);
+                EditorUI::ItemTooltip("0 = silk, 1 = cardboard");
+                EditorUI::TProperty<float>("Mass", &component.Mass, 0.01f, 1000.0f);
+                EditorUI::ItemTooltip("Kilograms, the whole cloth. Wind moves light cloth more");
+                EditorUI::TProperty<float>("Damping", &component.Damping, 0.0f, 10.0f);
+                EditorUI::TProperty<float>("Gravity Scale", &component.GravityScale, -10.0f, 10.0f);
+
+                EditorUI::TSeparator("Wind");
+                EditorUI::TProperty<glm::vec3>("Wind", &component.Wind);
+                EditorUI::ItemTooltip("Meters per second in world space. Cloth in the wind never sleeps");
+                EditorUI::TProperty<float>("Turbulence", &component.Turbulence, 0.0f, 5.0f);
+                EditorUI::ItemTooltip("Gusts, relative to the wind's speed");
+
+                EditorUI::TSeparator("Simulation");
+                LayerCombo(component.Layer);
+                EditorUI::TProperty<float>("Friction", &component.Friction, 0.0f, 2.0f);
+                EditorUI::TProperty<float>("Thickness", &component.Thickness, 0.0f, 1.0f);
+                EditorUI::ItemTooltip("Meters kept from what it touches: raise it when the cloth cuts into things");
+                EditorUI::TSlider<int>("Iterations", &component.Iterations, 1, 20);
+                EditorUI::ItemTooltip("Solver iterations per physics step: more is stiffer and costs more");
+                EditorUI::TProperty<bool>("Pushes Bodies", &component.PushesBodies);
+                EditorUI::ItemTooltip("It also pushes the dynamic bodies it touches, off it only reacts to them");
+
+                const PhysicsSettings& settings = static_cast<Editor*>(Core::GetClient())->GetPhysicsSettings();
+                const ClothPreview& preview = ClothPreview::Get(component, mesh);
+                const int vertexCount = static_cast<int>(preview.Geometry.GetVertexCount());
+                const int budget = std::min(settings.MobileClothVertices, settings.DesktopClothVertices);
+                if(!preview.Valid)
+                {
+                    EditorUI::THint("This slot has no triangles: nothing to simulate", Colors::Error, 14.0f, "Hint");
+                    return;
+                }
+                EditorUI::TString("Vertices", "%d simulated, %u pinned (mobile budget %d)", vertexCount, preview.Geometry.PinnedCount, settings.MobileClothVertices);
+                EditorUI::ItemTooltip("After merging the vertices at the same position. The budgets are for every cloth together (Project Settings > Physics)");
+                if(vertexCount > budget)
+                    EditorUI::THint(vertexCount > settings.DesktopClothVertices ? "Over the cloth budget on its own: drawn as a plain mesh" : "Over the mobile cloth budget on its own: drawn as a plain mesh on phones",
+                                    Colors::Warning, 14.0f, "Hint");
+                if(pinMode == ClothPinMode::VERTEX_COLOR && mesh.GetVertexColors().empty())
+                    EditorUI::THint("The mesh has no vertex colors: nothing holds the cloth. Export them with the model (glTF COLOR_0)", Colors::Warning, 14.0f, "Hint");
+                else if(preview.Geometry.PinnedCount == preview.Geometry.GetVertexCount())
+                    EditorUI::THint("Every vertex is pinned: nothing moves", Colors::Warning, 14.0f, "Hint");
+                for(const Submesh& submesh : mesh.GetSubmeshes())
+                {
+                    if((component.MaterialSlot < 0 || submesh.MaterialIndex == static_cast<Uint>(component.MaterialSlot)) && !mesh.GetMaterialPtrAtIndex(submesh.MaterialIndex)->IsDoubleSided())
+                    {
+                        EditorUI::THint("Its material is single sided: the back of the cloth is invisible (Material Editor > Double Sided)", Colors::Warning, 14.0f, "Hint");
+                        break;
+                    }
+                }
+
+                if(component.Runtime.IsValid())
+                {
+                    EditorUI::TSeparator("Live");
+                    EditorUI::TString("State", "%s", Core::GetPhysics()->IsClothSleeping(*component.Runtime.Instance) ? "Sleeping" : "Simulating");
+                }
+                else if(component.Runtime.IsRejected())
+                    EditorUI::THint("Not simulated, the Console has the reason", Colors::Warning, 14.0f, "Hint");
             });
         }
 

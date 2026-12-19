@@ -100,7 +100,7 @@ namespace Surge::MeshBinary
         writer.Write(hasSkeleton);
         if(hasSkeleton)
             writer.Write(spec.Skeleton_, spec.Skin, spec.Clips);
-        writer.Write(spec.OccluderPositions, spec.OccluderIndices, spec.OccluderMaterials);
+        writer.Write(spec.OccluderPositions, spec.OccluderIndices, spec.OccluderMaterials, spec.VertexColors);
     }
 
     bool Read(const AssetContext& context, Rapt0R::Reader& reader, MeshSpecification& outSpec)
@@ -145,6 +145,12 @@ namespace Surge::MeshBinary
                 Log<Severity::Error>("[MeshBinary] Corrupted occluder section!");
                 return false;
             }
+        }
+
+        if(reader.Read(outSpec.VertexColors) && !outSpec.VertexColors.empty() && outSpec.VertexColors.size() != outSpec.Vertices.size())
+        {
+            Log<Severity::Error>("[MeshBinary] Corrupted vertex color section!");
+            return false;
         }
         return !reader.HasError();
     }

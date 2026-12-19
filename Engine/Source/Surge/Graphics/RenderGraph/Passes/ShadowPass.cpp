@@ -6,6 +6,7 @@
 #include "SurgeMath/Frustum.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #include <imgui.h>
+#include <array>
 
 namespace Surge
 {
@@ -313,7 +314,7 @@ namespace Surge
                 if(!IntersectsBox(casterFrustum, caster.Center, caster.Extents))
                     continue;
 
-                mDrawItems.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, i, caster.Variant });
+                mDrawItems.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, i, caster.Variant, caster.ClothVertex });
                 const float casterNear = glm::dot(depthAxis, caster.Center) + depthOffset - glm::dot(glm::abs(depthAxis), caster.Extents);
                 nearestCaster = std::min(nearestCaster, casterNear);
             }
@@ -343,7 +344,8 @@ namespace Surge
                 if(a.Variant != b.Variant) return a.Variant < b.Variant;
                 if(a.Cutout != b.Cutout) return a.Cutout < b.Cutout;
                 if(a.Mesh_ != b.Mesh_) return a.Mesh_ < b.Mesh_;
-                return a.SubmeshIndex < b.SubmeshIndex;
+                if(a.SubmeshIndex != b.SubmeshIndex) return a.SubmeshIndex < b.SubmeshIndex;
+                return a.ClothVertex < b.ClothVertex;
             });
 
             Vector<ShadowDraw>& draws = mCascadeDraws[cascade];
@@ -363,10 +365,11 @@ namespace Surge
                     mInstanceData.push_back(caster.Transform);
                 }
 
-                if(!draws.empty() && draws.back().Mesh_ == item.Mesh_ && draws.back().SubmeshIndex == item.SubmeshIndex && draws.back().Cutout == item.Cutout && draws.back().Variant == item.Variant)
+                if(!draws.empty() && draws.back().Mesh_ == item.Mesh_ && draws.back().SubmeshIndex == item.SubmeshIndex && draws.back().Cutout == item.Cutout && draws.back().Variant == item.Variant &&
+                   draws.back().ClothVertex == item.ClothVertex)
                     draws.back().InstanceCount++;
                 else
-                    draws.push_back({ item.Mesh_, item.Cutout, item.SubmeshIndex, instanceIndex, 1, item.Variant });
+                    draws.push_back({ item.Mesh_, item.Cutout, item.SubmeshIndex, instanceIndex, 1, item.Variant, item.ClothVertex });
             }
             mCascadeVisible[cascade] = static_cast<Uint>(mDrawItems.size());
         }
@@ -450,14 +453,18 @@ namespace Surge
         mRHI->CmdBeginRenderPass(ctx, mFramebuffer);
         const ShadowSettings& settings = blackBoard.Settings.Shadows;
 
-        ShadowDrawRecorder recorder(mRHI, ctx, mPipelines, mInstanceSet, mSkinnedInstanceSet, { settings.DepthBiasConstant, settings.DepthBiasClamp, settings.DepthBiasSlope });
+        ShadowDrawRecorder recorder(mRHI, ctx, mPipelines, mInstanceSet, mSkinnedInstanceSet, blackBoard.Resources.ClothBuffer, { settings.DepthBiasConstant, settings.DepthBiasClamp, settings.DepthBiasSlope });
+        constexpr std::array cascadeLabels = { "Cascade 0", "Cascade 1", "Cascade 2" };
+        static_assert(cascadeLabels.size() == MAX_SHADOW_CASCADE_COUNT);
         for(Uint cascade = 0; cascade < mActiveCascades; cascade++)
         {
             if(mCascadeDraws[cascade].empty())
                 continue;
 
+            mRHI->CmdBeginDebugLabel(ctx, cascadeLabels[cascade]);
             mRHI->CmdSetViewport(ctx, cascade * mResolution, 0, mResolution, mResolution);
             recorder.Draw(mLightViewProjections[cascade], mCascadeDraws[cascade]);
+            mRHI->CmdEndDebugLabel(ctx);
         }
         mRHI->CmdEndRenderPass(ctx, mFramebuffer);
     }

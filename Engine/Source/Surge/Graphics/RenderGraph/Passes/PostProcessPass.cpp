@@ -171,7 +171,7 @@ namespace Surge
         // Same order as the push_constant block in PostProcessCommon.glsli: vec4s, then vec2s, then scalars, no padding on either side
         struct PostProcessPushConstants
         {
-            glm::vec4 DepthParams; // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic
+            glm::vec4 DepthParams; // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic, w: first person meshes are below this depth
             glm::vec4 BloomTint; // rgb: tint * intensity
             glm::vec2 ScreenResolution;
             glm::vec2 CameraNearFar;
@@ -199,7 +199,7 @@ namespace Surge
         pc.CameraNearFar = blackBoard.Camera.NearFar;
 
         const glm::mat4& proj = blackBoard.Camera.Projection;
-        pc.DepthParams = glm::vec4(proj[2][2], proj[3][2], proj[2][3] != 0.0f ? 1.0f : 0.0f, 0.0f);
+        pc.DepthParams = glm::vec4(proj[2][2], proj[3][2], proj[2][3] != 0.0f ? 1.0f : 0.0f, blackBoard.GetFirstPersonDepth());
         const ImageDesc& aoDesc = mRHI->GetDesc(blackBoard.Resources.Get(GraphImage::AO));
         pc.AOResolution = glm::vec2(static_cast<float>(aoDesc.Width), static_cast<float>(aoDesc.Height));
         pc.AOMode = blackBoard.RunsAO() ? (blackBoard.Settings.PostProcess.ShowAOOnly ? 2 : 1) : 0;

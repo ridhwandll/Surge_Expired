@@ -60,7 +60,7 @@ namespace Surge
         void CreateResources(FrameBlackboard& blackBoard);
         void CreateStep(Step& step, const char* shader, ImageFormat format, LoadOp load, const char* debugName);
         void UpdateDescriptors(const FrameContext& ctx, const GraphResources& resources);
-        void RecordStep(const FrameContext& ctx, const Step& step, const PushConstants& constants);
+        void RecordStep(const FrameContext& ctx, const char* label, const Step& step, const PushConstants& constants);
 
     private:
         GraphicsRHI* mRHI = nullptr;

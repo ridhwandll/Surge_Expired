@@ -30,9 +30,8 @@ namespace Surge
         Vector<GraphStep> Steps;
     };
 
-    // (Rid) The frame's shape is fixed (PassGroup order, then AddPass order), what runs in it is not: every frame the graph looks at the
-    // passes that have work and derives the barriers (one per step), the render passes and the store ops from their declared slots.
-    // It owns the targets passes declare (main color/depth, the output) and resizes everything in one frame-end step
+    // (Rid) The frame's shape is fixed (PassGroup order, then AddPass order), what runs in it is not: every frame the graph looks at the passes that have work
+    // and derives the barriers (one per step), the render passes and the store ops from their declared slots. It owns the targets passes declare (main color/depth, the output) and resizes everything in one frame-end step
     class RenderGraph
     {
     public:
@@ -81,10 +80,10 @@ namespace Surge
         const RenderGraphContext& GetContext() const { return mContext; }
 
     private:
-        struct OwnedTarget // A declared target: the graph's image
+        struct OwnedTarget // (Rid) A declared target: image belongs to this RenderGraph, not any pass
         {
             GraphTargetDesc Desc;
-            glm::uvec2 Size = { 1, 1 }; // As built: a render scale change waits for the frame-end resize
+            glm::uvec2 Size = { 1, 1 };
             bool Sampleable = true;     // false: lazily allocated transient attachment
         };
 
@@ -114,9 +113,13 @@ namespace Surge
         bool mImGuiEnabled = false;
         bool mSceneEnabled = true;
         bool mCompiled = false;
+
         Vector<Scope<RenderPass>> mPasses;
         Vector<RenderPass*> mOrder;      // Execution order
-        Vector<GraphImageMask> mReads;   // Per pass in mOrder: GetReads this frame, 0 when inactive
+        Vector<GraphImageMask> mReads;   // Parallel to mOrder: example: mReads[2] belongs to mOrder[2]
+        // Explanaion 101 by Rid
+        // mOrder:  Shadow   Geometry         Bloom         PostProcess        ...
+        // mReads:  0        ShadowAtlases    MAIN_COLOR    MAIN_COLOR, BLOOM, ...
 
         Vector<OwnedTarget> mOwnedTargets;
         Vector<TargetFramebuffer> mFramebuffers;

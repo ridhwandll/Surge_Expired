@@ -79,7 +79,7 @@ namespace Surge
             if(slot != handle)
             {
                 slot = handle;
-                Version++;
+                MarkChanged();
             }
         }
         void MarkChanged() { Version++; }
@@ -94,6 +94,7 @@ namespace Surge
 
         // Shared by every graph (created by the Renderer)
         BufferHandle FrameUBOs[RHISettings::FRAMES_IN_FLIGHT]; // The graph's own camera
+        BufferHandle FirstPersonFrameUBOs[RHISettings::FRAMES_IN_FLIGHT]; // The same for FrameCamera::FirstPerson, only written while it is Enabled
         ImageHandle WhiteImage;
         ImageHandle ParticleDefaultImage; // Soft round particle, used by emitters without a texture
         ImageHandle DFGLut;               // Full PBR's split sum LUT (DFGLut.hpp). Null where !FULL_PBR_AVAILABLE
@@ -113,6 +114,9 @@ namespace Surge
         BufferHandle SkinBuffers[RHISettings::FRAMES_IN_FLIGHT];
         Uint SkinBufferCapacity[RHISettings::FRAMES_IN_FLIGHT] = {}; // In SkinMatrix entries
         Uint SkinBufferVersion[RHISettings::FRAMES_IN_FLIGHT] = {};  // Bumped when a frame's buffer is recreated, passes rewrite their descriptors
+
+        // This frame's cloth vertices, one buffer for every graph, set by the Renderer. Null while nothing submits cloth
+        BufferHandle ClothBuffer;
 
         // Environment lighting, set by the Renderer before the graph executes (EnvironmentMap: the main one, or an isolated view's own)
         ImageHandle EnvironmentMap;  // GGX prefiltered cube, mip = roughness * EnvironmentMaxLod

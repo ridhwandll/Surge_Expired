@@ -123,7 +123,7 @@ namespace Surge
         return -1;
     }
 
-    bool AnimatorRuntime::Advance(PlayState& state, float deltaTime, bool loop) const
+    bool AnimatorRuntime::Advance(PlayState& state, float deltaTime) const
     {
         if(state.Clip < 0)
             return false;
@@ -132,11 +132,11 @@ namespace Surge
         if(duration <= 0.0f)
         {
             state.Time = 0.0f;
-            return !loop;
+            return !state.Loop;
         }
 
         state.Time += deltaTime;
-        if(loop)
+        if(state.Loop)
         {
             state.Time = std::fmod(state.Time, duration);
             if(state.Time < 0.0f)
@@ -176,7 +176,7 @@ namespace Surge
         {
             mStarted = true;
             mDefaultClip = component.Clip;
-            mPrevious = {};
+            EndFade();
             mCurrent = {};
             mFinished = false;
             mDirty = true;
@@ -188,16 +188,17 @@ namespace Surge
         if(mPaused || (!running && !mPreview))
             advance = 0.0f;
 
+        mCurrent.Loop = component.Loop;
         if(advance != 0.0f)
         {
-            if(Advance(mCurrent, advance, component.Loop))
+            if(Advance(mCurrent, advance))
                 mFinished = true;
-            if(mPrevious.Clip >= 0)
+            if(IsFading())
             {
-                Advance(mPrevious, advance, component.Loop);
+                Advance(mPrevious, advance);
                 mFadeTime += glm::abs(advance);
                 if(mFadeTime >= mFadeDuration)
-                    mPrevious = {};
+                    EndFade();
             }
             mDirty = true;
         }
@@ -222,11 +223,15 @@ namespace Surge
             entry.Clip->Sample(mCurrent.Time, mPose.data(), nodeCount, entry.Remap >= 0 ? mRemaps[entry.Remap].data() : nullptr);
         }
 
-        if(mPrevious.Clip >= 0 && mFadeDuration > 0.0f)
+        if(IsFading())
         {
-            const ClipEntry& entry = mClips[mPrevious.Clip];
-            std::copy(skeleton.RestPose.begin(), skeleton.RestPose.end(), mFadePose.begin());
-            entry.Clip->Sample(mPrevious.Time, mFadePose.data(), nodeCount, entry.Remap >= 0 ? mRemaps[entry.Remap].data() : nullptr);
+            SG_ASSERT(mFadeDuration > 0.0f, "[Animator] A fade without a duration");
+            if(!mFadeFromPose)
+            {
+                const ClipEntry& entry = mClips[mPrevious.Clip];
+                std::copy(skeleton.RestPose.begin(), skeleton.RestPose.end(), mFadePose.begin());
+                entry.Clip->Sample(mPrevious.Time, mFadePose.data(), nodeCount, entry.Remap >= 0 ? mRemaps[entry.Remap].data() : nullptr);
+            }
             BlendPoses(mFadePose.data(), mPose.data(), nodeCount, glm::clamp(mFadeTime / mFadeDuration, 0.0f, 1.0f));
         }
 
@@ -236,13 +241,13 @@ namespace Surge
         mDirty = false;
     }
 
-    void AnimatorRuntime::Submit(Renderer& renderer, const glm::mat4& transform, bool dropShadow)
+    void AnimatorRuntime::Submit(Renderer& renderer, const glm::mat4& transform, bool dropShadow, MeshSubmitFlags flags, int hiddenSlot)
     {
         if(mHasPose && mMesh)
-            renderer.SubmitSkinnedMesh(transform, mMesh.Raw(), dropShadow, mPalette.data(), static_cast<Uint>(mPalette.size()), mBounds);
+            renderer.SubmitSkinnedMesh(transform, mMesh.Raw(), dropShadow, mPalette.data(), static_cast<Uint>(mPalette.size()), mBounds, hiddenSlot, flags);
     }
 
-    bool AnimatorRuntime::Play(const String& clipName, float fadeDuration)
+    bool AnimatorRuntime::Play(const String& clipName, float fadeDuration, bool restart)
     {
         if(!mMesh)
         {
@@ -261,17 +266,26 @@ namespace Surge
         }
 
         mStarted = true;
-        if(clip == mCurrent.Clip && !mFinished)
+        if(clip == mCurrent.Clip && !mFinished && !restart)
             return true; // Already playing it
 
         if(fadeDuration > 0.0f && mCurrent.Clip >= 0 && mHasPose)
         {
-            mPrevious = mCurrent;
+            if(IsFading())
+            {
+                // Neither clip of the running fade is what is on screen: the new one fades from their blend, held still. Copied, not
+                // swapped, mPose stays the pose on screen until the next Evaluate (another Play may come before it)
+                std::copy(mPose.begin(), mPose.end(), mFadePose.begin());
+                mPrevious = {};
+                mFadeFromPose = true;
+            }
+            else
+                mPrevious = mCurrent;
             mFadeTime = 0.0f;
             mFadeDuration = fadeDuration;
         }
         else
-            mPrevious = {};
+            EndFade();
 
         mCurrent = { clip, 0.0f };
         mFinished = false;
@@ -279,11 +293,17 @@ namespace Surge
         return true;
     }
 
+    void AnimatorRuntime::EndFade()
+    {
+        mPrevious = {};
+        mFadeFromPose = false;
+    }
+
     void AnimatorRuntime::Stop()
     {
         mPendingClip.clear();
         mCurrent = {};
-        mPrevious = {};
+        EndFade();
         mFinished = false;
         mStarted = true; // Stays in the rest pose instead of starting the component's clip again
         mDirty = true;

@@ -163,9 +163,9 @@ namespace Surge
         // 1. Linearize + downsample depth
         {
             LinearDepthPushConstants pc = {};
-            pc.DepthParams = glm::vec4(proj[2][2], proj[3][2], isPerspective ? 1.0f : 0.0f, 0.0f);
+            pc.DepthParams = glm::vec4(proj[2][2], proj[3][2], isPerspective ? 1.0f : 0.0f, blackBoard.GetFirstPersonDepth());
             pc.FullOverAOSize = glm::vec2(mFullSize) / glm::vec2(mAOSize);
-            FullscreenPass(ctx, mLinearDepthFramebuffer, mLinearDepthPipeline, mLinearDepthSet, &pc, sizeof(pc));
+            FullscreenPass(ctx, "Linear Depth", mLinearDepthFramebuffer, mLinearDepthPipeline, mLinearDepthSet, &pc, sizeof(pc));
             mRHI->CmdTransitionImageLayout(ctx, mLinearDepth, ImageUsage::SAMPLED);
         }
 
@@ -183,7 +183,7 @@ namespace Surge
             pc.SliceCount = glm::max(settings.SliceCount, 1);
             pc.StepsPerSlice = glm::max(settings.StepsPerSlice, 1);
             pc.Flags = (isPerspective ? GTAO_FLAG_PERSPECTIVE : 0) | (settings.AccurateNormals ? GTAO_FLAG_ACCURATE_NORMALS : 0);
-            FullscreenPass(ctx, mAOFramebuffer, mGTAOPipeline, mGTAOSet, &pc, sizeof(pc));
+            FullscreenPass(ctx, "GTAO", mAOFramebuffer, mGTAOPipeline, mGTAOSet, &pc, sizeof(pc));
         }
 
         // 3. Separable bilateral blur, ping-pongs back into mAO
@@ -195,24 +195,26 @@ namespace Surge
 
             mRHI->CmdTransitionImageLayout(ctx, mAO, ImageUsage::SAMPLED);
             pc.Direction = glm::vec2(1.0f / static_cast<float>(mAOSize.x), 0.0f);
-            FullscreenPass(ctx, mBlurHFramebuffer, mBlurPipeline, mBlurHSet, &pc, sizeof(pc));
+            FullscreenPass(ctx, "Blur Horizontal", mBlurHFramebuffer, mBlurPipeline, mBlurHSet, &pc, sizeof(pc));
 
             mRHI->CmdTransitionImageLayout(ctx, mAOBlur, ImageUsage::SAMPLED);
             mRHI->CmdTransitionImageLayout(ctx, mAO, ImageUsage::COLOR_ATTACHMENT); // Orders the horizontal pass reads before the vertical pass writes
             pc.Direction = glm::vec2(0.0f, 1.0f / static_cast<float>(mAOSize.y));
-            FullscreenPass(ctx, mBlurVFramebuffer, mBlurPipeline, mBlurVSet, &pc, sizeof(pc));
+            FullscreenPass(ctx, "Blur Vertical", mBlurVFramebuffer, mBlurPipeline, mBlurVSet, &pc, sizeof(pc));
         }
         // mAO is left as an attachment: the graph transitions it for PostProcess (it declares GraphImage::AO)
     }
 
-    void AmbientOcclusionPass::FullscreenPass(const FrameContext& ctx, FramebufferHandle framebuffer, PipelineHandle pipeline, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize)
+    void AmbientOcclusionPass::FullscreenPass(const FrameContext& ctx, const char* label, FramebufferHandle framebuffer, PipelineHandle pipeline, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize)
     {
+        mRHI->CmdBeginDebugLabel(ctx, label);
         mRHI->CmdBeginRenderPass(ctx, framebuffer);
         mRHI->CmdBindPipeline(ctx, pipeline);
         mRHI->CmdBindDescriptorSet(ctx, pipeline, set, DescriptorSetSlot::ZERO);
         mRHI->CmdPushConstants(ctx, pipeline, ShaderType::VERTEX | ShaderType::FRAGMENT, 0, pushConstantsSize, pushConstants);
         mRHI->CmdDraw(ctx, 3, 1, 0, 0);
         mRHI->CmdEndRenderPass(ctx, framebuffer);
+        mRHI->CmdEndDebugLabel(ctx);
     }
 
     void AmbientOcclusionPass::UpdateDescriptorSets(Uint frameIndex)

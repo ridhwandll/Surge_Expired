@@ -2,7 +2,7 @@
 // Push constants of both stages (PostProcessPass::PostProcessPushConstants). Exposure and Tonemapper are only read by PostProcessPBR.glsl
 layout(push_constant) uniform PushConstants
 {
-    vec4 DepthParams;      // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic
+    vec4 DepthParams;      // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic, w: first person meshes are below this depth (0 = none)
     vec4 BloomTint;        // rgb: tint * intensity
     vec2 ScreenResolution; // Scene image size (render scale applied)
     vec2 CameraNearFar;

@@ -106,8 +106,9 @@ namespace Surge
         target = {};
     }
 
-    void SkyLut::Draw(const FrameContext& ctx, const Target& target, const void* pushConstants, Uint pushConstantSize)
+    void SkyLut::Draw(const FrameContext& ctx, const char* label, const Target& target, const void* pushConstants, Uint pushConstantSize)
     {
+        mRHI->CmdBeginDebugLabel(ctx, label);
         mRHI->CmdTransitionImageLayout(ctx, target.Image, ImageUsage::COLOR_ATTACHMENT);
         mRHI->CmdBeginRenderPass(ctx, target.Framebuffer);
         mRHI->CmdBindPipeline(ctx, target.Pipeline);
@@ -117,6 +118,7 @@ namespace Surge
             mRHI->CmdPushConstants(ctx, target.Pipeline, ShaderType::VERTEX | ShaderType::FRAGMENT, 0, pushConstantSize, pushConstants);
         mRHI->CmdDraw(ctx, 3, 1, 0, 0);
         mRHI->CmdEndRenderPass(ctx, target.Framebuffer);
+        mRHI->CmdEndDebugLabel(ctx);
     }
 
     void SkyLut::Update(const FrameContext& ctx, const Environnment& env)
@@ -149,22 +151,22 @@ namespace Surge
         mRHI->CmdBeginGPUScope(ctx, "SkyLut");
         if(bakeNoise)
         {
-            Draw(ctx, mNoise, nullptr, 0);
+            Draw(ctx, "Cloud Noise", mNoise, nullptr, 0);
             mRHI->CmdGenerateMipmaps(ctx, mNoise.Image); // Leaves it SAMPLED
             mNoiseBaked = true;
         }
 
         if(bakeView && params.Haze != mBakedHaze)
         {
-            Draw(ctx, mTransmittance, &params.Haze, sizeof(params.Haze));
+            Draw(ctx, "Transmittance", mTransmittance, &params.Haze, sizeof(params.Haze));
             mRHI->CmdTransitionImageLayout(ctx, mTransmittance.Image, ImageUsage::SAMPLED);
-            Draw(ctx, mMultiScattering, &params.Haze, sizeof(params.Haze));
+            Draw(ctx, "Multi Scattering", mMultiScattering, &params.Haze, sizeof(params.Haze));
             mRHI->CmdTransitionImageLayout(ctx, mMultiScattering.Image, ImageUsage::SAMPLED);
             mBakedHaze = params.Haze;
         }
         if(bakeView)
         {
-            Draw(ctx, mView, &params, sizeof(params));
+            Draw(ctx, "Sky View", mView, &params, sizeof(params));
             mRHI->CmdTransitionImageLayout(ctx, mView.Image, ImageUsage::SAMPLED);
             mBakedView = params;
             mViewBaked = true;

@@ -71,7 +71,7 @@ namespace Surge
         SceneRenderCamera camera;
         mHasCamera = scene.GetRenderCamera(camera, &mImageSize);
         if(mHasCamera)
-            Core::GetRenderer()->SetViewCamera(mView, camera.View, camera.Projection, camera.NearFar);
+            Core::GetRenderer()->SetViewCamera(mView, camera.View, camera.Projection, camera.NearFar, camera.FirstPerson);
     }
 
     void GameViewport::ComputeImageRect(const ImVec2& available, ImVec2& outOffset, ImVec2& outSize)

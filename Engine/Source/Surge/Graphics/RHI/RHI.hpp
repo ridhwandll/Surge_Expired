@@ -22,6 +22,8 @@ namespace Surge
         void EndFrame(const FrameContext& ctx) { mBackendRHI.EndFrame(ctx); }
 
         void Resize([[maybe_unused]] Uint width, [[maybe_unused]] Uint height) { mBackendRHI.Resize(); }
+        bool IsValidationLayerEnabled() const { return mBackendRHI.IsValidationLayerEnabled(); }
+
         void OnSurfaceDestroyed() { mBackendRHI.OnSurfaceDestroyed(); }
         void OnSurfaceCreated(Window* window) { mBackendRHI.OnSurfaceCreated(window); }
         bool SetTargetFrameRate(float fps) { return mBackendRHI.SetTargetFrameRate(fps); } // true = the RHI paces presentation itself
@@ -38,8 +40,22 @@ namespace Surge
         bool SupportsGPUTiming() const { return mBackendRHI.SupportsGPUTiming(); }
         bool SupportsGPUTimingInRenderPass() const { return mBackendRHI.SupportsGPUTimingInRenderPass(); } // False on tile based GPUs: time whole render passes only
         const GPUTimings& GetGPUTimings() const { return mBackendRHI.GetGPUTimings(); }
-        void CmdBeginGPUScope([[maybe_unused]] const FrameContext& ctx, [[maybe_unused]] std::string_view name) { if constexpr (RHISettings::GPU_TIMING) mBackendRHI.CmdBeginGPUScope(ctx, name); }
-        void CmdEndGPUScope([[maybe_unused]] const FrameContext& ctx) { if constexpr (RHISettings::GPU_TIMING) mBackendRHI.CmdEndGPUScope(ctx); }
+
+        void CmdBeginGPUScope(const FrameContext& ctx, std::string_view name)
+        {
+            CmdBeginDebugLabel(ctx, name);
+            if constexpr (RHISettings::GPU_TIMING) mBackendRHI.CmdBeginGPUScope(ctx, name);
+        }
+        void CmdEndGPUScope(const FrameContext& ctx)
+        {
+            if constexpr (RHISettings::GPU_TIMING) mBackendRHI.CmdEndGPUScope(ctx);
+            CmdEndDebugLabel(ctx);
+        }
+
+        // Groups the commands in between under a name in frame debuggers (RenderDoc), not timed. Nests, also inside a render pass. Compiled out
+        // in Release (RHISettings::DEBUG_LABELS)
+        void CmdBeginDebugLabel([[maybe_unused]] const FrameContext& ctx, [[maybe_unused]] std::string_view name) { if constexpr (RHISettings::DEBUG_LABELS) mBackendRHI.CmdBeginDebugLabel(ctx, name); }
+        void CmdEndDebugLabel([[maybe_unused]] const FrameContext& ctx) { if constexpr (RHISettings::DEBUG_LABELS) mBackendRHI.CmdEndDebugLabel(ctx); }
         // Right before the swapchain render pass (outside of any render pass): times the GPU's wait for the swapchain image on its own, as
         // GPUTimings::DisplayWaitMilliseconds instead of work. Records nothing while GPU timing is off
         void CmdWaitForSwapchainImage([[maybe_unused]] const FrameContext& ctx) { if constexpr (RHISettings::GPU_TIMING) mBackendRHI.CmdWaitForSwapchainImage(ctx); }
@@ -110,7 +126,7 @@ namespace Surge
         // Outside render passes: blits level 0 of every layer down the mip chain (TRANSFER_DST usage, a blittable format such as RGBA16F), leaves it SAMPLED
         void CmdGenerateMipmaps(const FrameContext& ctx, ImageHandle h) { mBackendRHI.CmdGenerateMipmaps(ctx, h); }
         void CmdSetDepthBias(const FrameContext& ctx, float constantFactor, float clamp, float slopeFactor) { mBackendRHI.CmdSetDepthBias(ctx, constantFactor, clamp, slopeFactor); }
-        void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height) { mBackendRHI.CmdSetViewport(ctx, x, y, width, height); } // Viewport + scissor, inside a render pass (Example: one region of a shadow atlas)
+        void CmdSetViewport(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float minDepth = 0.0f, float maxDepth = 1.0f) { mBackendRHI.CmdSetViewport(ctx, x, y, width, height, minDepth, maxDepth); } // Viewport + scissor, inside a render pass (Example: one region of a shadow atlas)
         // Clears one rectangle of the bound depth attachment, inside a render pass: a LOAD render pass that redraws only some regions (cached shadow tiles)
         void CmdClearDepthRegion(const FrameContext& ctx, Uint x, Uint y, Uint width, Uint height, float depth = 1.0f) { mBackendRHI.CmdClearDepthRegion(ctx, x, y, width, height, depth); }
         void ShowMetricsWindow(float frameTimeMilliseconds) { mBackendRHI.ShowPoolDebugImGuiWindow(frameTimeMilliseconds); }

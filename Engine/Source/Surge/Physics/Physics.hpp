@@ -4,17 +4,21 @@
 #include "Surge/Physics/PhysicsSettings.hpp"
 #include "Surge/Physics/PhysicsRuntime.hpp"
 #include "Surge/Physics/ContactListener.hpp"
+#include "Surge/Core/Memory.hpp"
+#include "SurgeMath/AABB.hpp"
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <glm/ext/vector_float3.hpp>
 #include <glm/ext/quaternion_float.hpp>
+#include <glm/ext/matrix_float4x4.hpp>
 
 #include <functional>
 #include <span>
 
 namespace JPH
 {
+    class Body;
     class PhysicsSystem;
     class JobSystemThreadPool;
     class TempAllocatorImpl;
@@ -27,6 +31,13 @@ namespace Surge
     class Mesh;
     class CharacterHitListener;
     class JointGroupFilter;
+    class ClothContactListener;
+    struct SkinMatrix;
+    struct ClothShape;
+    struct ClothShapeDesc;
+    struct ClothRuntime;
+    struct ClothInstance;
+    struct ClothComponent;
     struct RigidbodyComponent;
     struct CharacterControllerComponent;
     struct JointEntry;
@@ -83,6 +94,14 @@ namespace Surge
         uint64_t Queries = 0;     // Raycasts, shape casts and overlaps
     };
 
+    struct ClothStats
+    {
+        Uint Count = 0;
+        Uint Vertices = 0; // Simulated, against PhysicsSettings::GetMaxClothVertices
+        Uint Active = 0;   // The rest is asleep or frozen
+        Uint Frozen = 0;   // Off-screen
+    };
+
     // Run by every fixed step. FixedUpdate first (scripts, not timed: ScriptEngine times them), then PreStep, Jolt's step and PostStep
     struct PhysicsStepCallbacks
     {
@@ -96,6 +115,9 @@ namespace Surge
     class Physics
     {
     public:
+        Physics();  // Defined where every member's type is complete (Physics.cpp)
+        ~Physics();
+
         void Initialize();
         String GetInitSummary() const; // Core's "[Name] Initialized" log line
         // Runs the fixed steps the frame owes. A frame catches up at most MAX_CATCH_UP_SECONDS of real time (Physics.cpp), the rest is dropped
@@ -113,8 +135,8 @@ namespace Surge
 
         // Shapes. One collider: its shape placed by its offset/rotation, two or more: a compound. Sizes and offsets are scaled by 'scale'
         JPH::ShapeRefC CreateShape(std::span<const ColliderShapeDesc> colliders, const glm::vec3& scale, Uint debugID);
-        // Drops the shared convex/mesh collider shapes (bodies keep the ones they use alive). Called when the runtime scene ends
-        void ClearShapeCache() { mMeshShapes.clear(); }
+        // Drops the shared convex/mesh collider and cloth shapes (what uses them keeps them alive). Called when the runtime scene ends
+        void ClearShapeCache();
         // Live collider edits flag their component and bump this counter: Scene walks the collider views only when it moved
         void MarkShapesDirty() { mShapeDirtyCount++; }
         Uint GetShapeDirtyCount() const { return mShapeDirtyCount; }
@@ -185,6 +207,21 @@ namespace Surge
         Uint GetJointCount() const { return mJointCount; }
         Uint GetBodyJointCount(RigidBodyID rbID) const; // Live joints holding this body: 0 lets Scene skip the joint search when it goes
 
+        // Cloth (Cloth.cpp): the live state is the component's Runtime. world = the entity's matrix, palette = the skinned pose (empty for a rigid mesh)
+        // Every frame: creates or rebuilds it when needed, applies its settings and tells the next steps where its mesh went. False: not simulated
+        bool UpdateCloth(ClothComponent& cloth, const Mesh& mesh, const glm::mat4& world, std::span<const SkinMatrix> palette, uint64_t owner, const String& name);
+        void DestroyCloth(ClothRuntime& runtime);
+        void ResetCloth(ClothInstance& cloth);  // Back onto its mesh, at rest (attached again)
+        void DetachCloth(ClothInstance& cloth); // Lets go of every pin
+        void AddClothImpulse(ClothInstance& cloth, const glm::vec3& point, float radius, const glm::vec3& impulse); // World space, fades out toward 'radius'
+        bool IsClothSleeping(const ClothInstance& cloth) const;
+        void SetClothFrozen(ClothInstance& cloth, bool frozen); // Off-screen: leaves the physics world, continues in the same shape
+        AABB GetClothCullBounds(const ClothInstance& cloth) const; // Conservative, without building the vertices. Valid once drawn
+        void BuildClothVertices(ClothInstance& cloth);             // The frame's Vertices and Bounds, kept while the cloth rests
+        void GetClothPositions(const ClothInstance& cloth, Vector<glm::vec3>& outPositions) const; // Simulated vertices as drawn (Editor gizmos)
+        ClothStats GetClothStats() const;
+        Uint GetClothCount() const { return static_cast<Uint>(mCloths.size()); }
+
         // One owner at a time, Clear only removes the callbacks when they still belong to that owner
         void SetStepCallbacks(const void* owner, PhysicsStepCallbacks callbacks) { mStepOwner = owner; mStepCallbacks = std::move(callbacks); }
         void ClearStepCallbacks(const void* owner)
@@ -238,18 +275,33 @@ namespace Surge
         JPH::ShapeRefC CreateMeshColliderShape(const Mesh& mesh, MeshShapeType type, const glm::vec3& offset, const glm::vec3& rotationDegrees, const glm::vec3& scale, Uint debugID);
         JPH::ShapeRefC CreateCharacterShape(const CharacterControllerComponent& cc) const;
 
+        Ref<ClothShape> GetClothShape(const ClothShapeDesc& desc, const String& name); // Shared, null when there is nothing to simulate
+        bool CreateCloth(ClothComponent& cloth, const ClothShapeDesc& desc, const glm::mat4& world, std::span<const SkinMatrix> palette, uint64_t owner, const String& name);
+        void ApplyClothSettings(const ClothComponent& component, ClothInstance& cloth); // What doesn't need a rebuild, cheap without a change
+        void SetClothPose(ClothInstance& cloth, const glm::mat4& world, std::span<const SkinMatrix> palette);
+        void StepCloth(ClothInstance& cloth, float deltaTime); // Before Jolt's step: pins and wind
+        void FinishClothStep(ClothInstance& cloth);            // After it: reads the result back
+        void PlaceCloth(ClothInstance& cloth);
+        void SkinCloth(const ClothInstance& cloth, JPH::Body& body, bool hardSkin);
+
         JPH::PhysicsSystem* mPhysicsSystem = nullptr;
         JPH::JobSystemThreadPool* mJobSystem = nullptr;
         JPH::TempAllocatorImpl* mTempAllocator = nullptr;
         JPH::DebugRenderer* mDebugRenderer = nullptr;
         JPH::CharacterVsCharacterCollisionSimple* mCharacterVsCharacter = nullptr; // Characters without an inner body (others find those through it)
         CharacterHitListener* mCharacterListener = nullptr;
+        ClothContactListener* mClothListener = nullptr;
         JointGroupFilter* mJointGroupFilter = nullptr; // CollideConnected = false pairs, AddRef'd
         ContactListener mContactListener;
         PhysicsStepCallbacks mStepCallbacks;
         const void* mStepOwner = nullptr;
 
         std::unordered_map<uint64_t /*Mesh AssetID*/, CachedMeshShapes> mMeshShapes;
+        Vector<Ref<ClothShape>> mClothShapes;    // A handful: searched linearly when a cloth is created
+        Vector<ClothInstance*> mCloths;          // Every live one, owned by its component's runtime
+        Uint mClothVertices = 0;                 // Simulated by all of them, against the budget
+        Vector<glm::vec3> mClothPositions;       // Scratch of the cloth being placed or drawn
+        Vector<glm::vec3> mClothNormals;
         Vector<CollisionEvent> mCollisionEvents; // FlushCollisionEvents swaps the listener's queue in here
         Vector<CharacterHit> mCharacterHits;     // Filled by the character listener during the steps
         Vector<CharacterHit> mFlushedCharacterHits;
@@ -264,6 +316,7 @@ namespace Surge
         Uint mShapeDirtyCount = 0;
         Uint mCharacterCount = 0;
         Uint mJointCount = 0;
+        Uint mRemainingSteps = 1; // Of this frame, the running one included
         bool mPaused = false;
         bool mStepRequested = false;
         bool mStepTiming = false;

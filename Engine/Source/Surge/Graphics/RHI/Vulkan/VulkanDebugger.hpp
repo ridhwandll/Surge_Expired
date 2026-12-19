@@ -3,6 +3,7 @@
 #include "Surge/Core/Defines.hpp"
 #include "Surge/Core/Vector.hpp"
 #include <volk.h>
+#include <string_view>
 
 namespace Surge
 {
@@ -60,6 +61,8 @@ namespace Surge
     public:
         VulkanDebugger() = default;
         ~VulkanDebugger() = default;
+
+        bool IsEnabled() const { return mIsEnabled; }
         void Create(VkInstanceCreateInfo& vkInstanceCreateInfo);
         void AddValidationLayers(Vector<const char*>& outInstanceLayers);
         void AddValidationExtensions(Vector<const char*>& outInstanceExtensions)
@@ -67,10 +70,14 @@ namespace Surge
             outInstanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         }
         void SetDebugName(const VulkanRHI& rhi, VkObjectType objType, uint64_t objectHandle, const String& name) const;
+        // Command buffer labels, no-ops without VK_EXT_debug_utils
+        void BeginLabel(VkCommandBuffer cmd, std::string_view name) const;
+        void EndLabel(VkCommandBuffer cmd) const;
         void StartDiagnostics(VkInstance& instance);
         void EndDiagnostics(VkInstance& instance);
 
     private:
+        bool mIsEnabled = false;
         VkDebugUtilsMessengerEXT mDebugMessenger;
         VkDebugUtilsMessengerCreateInfoEXT mDebugCreateInfo{};
     };

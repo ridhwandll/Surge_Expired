@@ -33,11 +33,12 @@ namespace Surge
     // The view a frame renders (Scene::GetRenderCamera): the primary camera with its blend and shake
     struct SceneRenderCamera
     {
-        entt::entity CameraEntity = entt::null;
+        entt::entity CameraEntity = entt::null; // null: the Editor's own camera
         glm::mat4 View { 1.0f };
         glm::mat4 Projection { 1.0f };
         glm::vec2 NearFar { 0.1f, 1000.0f };
         CameraPose Pose; // Blend applied, without the shake: what a new blend starts from
+        FirstPersonCamera FirstPerson;
     };
 
     class Scene final : public Asset
@@ -183,11 +184,18 @@ namespace Surge
         void OnUICanvasDestroyed(entt::registry& registry, entt::entity entity);
 
         // ---- SceneRendering.cpp ---------------------------------------------------------------------------------------------
-        void UpdateRendering(const glm::mat4& viewMatrix, const glm::mat4& projectionMatrix, const glm::vec2& cameraNearFar, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw = nullptr);
+        void UpdateRendering(const SceneRenderCamera& camera, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw = nullptr);
         // Simulates every ParticleSystemComponent, submits the visible ones (right after Renderer::BeginFrame). frustum = null: no culling
         void UpdateParticles(float deltaTime, const Frustum* frustum, bool submit);
         // Advances + evaluates every AnimatorComponent, the mesh loop submits their poses. frustum = null: no culling
         void UpdateAnimation(float deltaTime, const Frustum* frustum);
+
+        // ---- SceneCloth.cpp -------------------------------------------------------------------------------------------------------------
+        // Creates, rebuilds and drops every ClothComponent's cloth, hands it this frame's pose and builds what is drawn. After UpdateAnimation.
+        // frustum = null: no culling, otherwise cloth out of view for a moment freezes
+        void UpdateCloth(float deltaTime, const Frustum* frustum);
+        void ReleaseCloth(); // Every cloth (StopPhysics)
+        void OnClothDestroyed(entt::registry& registry, entt::entity entity);
 
         // ---- SceneCamera.cpp -------------------------------------------------------------------------------------------------------------
         // Zones, follow rigs, dollies, then blends and shakes (running scenes, after the scripts: targets moved, a Shake/Blend called this

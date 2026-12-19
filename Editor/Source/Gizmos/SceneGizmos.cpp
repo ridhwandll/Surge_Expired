@@ -7,6 +7,7 @@
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
 #include "Surge/Graphics/RenderGraph/FrameBlackboard.hpp"
 #include "Surge/Graphics/Sky/SkyAtmosphere.hpp"
+#include "Gizmos/ClothPreview.hpp"
 #include "Gizmos/ParticleGizmos.hpp"
 #include "Utility/EditorUI.hpp"
 #include "Surge/Physics/Physics.hpp"
@@ -189,52 +190,6 @@ namespace Surge
             }
         }
 
-        if(mSettings.ShowLightGizmos)
-        {
-            // (Rid) Light Probe Volumes: the box (position + rotation, Size), and every probe as a small cross while selected
-            const ImU32 probeColor = EditorUI::ToU32(EditorUI::Colors::Component::LightProbes);
-            for(const auto& [entity, transform, volume] : registry.view<TransformComponent, LightProbeVolumeComponent>().each())
-            {
-                const bool isSelected = entity == selectedHandle;
-                if(!isSelected && !wireForAll)
-                    continue;
-
-                const glm::mat4& world = transform.GetTransform();
-                const glm::vec3 center = glm::vec3(world[3]);
-                const glm::vec3 axisX = glm::normalize(glm::vec3(world[0])) * volume.Size.x;
-                const glm::vec3 axisY = glm::normalize(glm::vec3(world[1])) * volume.Size.y;
-                const glm::vec3 axisZ = glm::normalize(glm::vec3(world[2])) * volume.Size.z;
-                const auto corner = [&](float x, float y, float z) { return center + axisX * (x - 0.5f) + axisY * (y - 0.5f) + axisZ * (z - 0.5f); };
-
-                const float alpha = (isSelected ? 0.9f : 0.4f) * (volume.Active ? 1.0f : 0.5f);
-                const ImU32 color = EditorUI::ScaleAlpha(probeColor, alpha);
-                const float thickness = isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS;
-                for(int i = 0; i < 4; i++)
-                {
-                    const float a = static_cast<float>(i & 1), b = static_cast<float>(i >> 1);
-                    mCanvas.DrawLine3D(corner(0.0f, a, b), corner(1.0f, a, b), color, thickness);
-                    mCanvas.DrawLine3D(corner(a, 0.0f, b), corner(a, 1.0f, b), color, thickness);
-                    mCanvas.DrawLine3D(corner(a, b, 0.0f), corner(a, b, 1.0f), color, thickness);
-                }
-
-                const glm::uvec3 resolution = volume.GetResolution();
-                constexpr Uint MAX_DRAWN_PROBES = 4096;
-                if(!isSelected || resolution.x * resolution.y * resolution.z > MAX_DRAWN_PROBES)
-                    continue;
-                const float cross = std::min(volume.Spacing * 0.1f, 0.15f);
-                const ImU32 dotColor = EditorUI::ScaleAlpha(probeColor, 0.7f);
-                for(Uint z = 0; z < resolution.z; z++)
-                    for(Uint y = 0; y < resolution.y; y++)
-                        for(Uint x = 0; x < resolution.x; x++)
-                        {
-                            const glm::vec3 uvw = glm::vec3(x, y, z) / glm::vec3(resolution - 1u);
-                            const glm::vec3 p = corner(uvw.x, uvw.y, uvw.z);
-                            mCanvas.DrawLine3D(p - glm::vec3(cross, 0.0f, 0.0f), p + glm::vec3(cross, 0.0f, 0.0f), dotColor, 1.0f);
-                            mCanvas.DrawLine3D(p - glm::vec3(0.0f, cross, 0.0f), p + glm::vec3(0.0f, cross, 0.0f), dotColor, 1.0f);
-                        }
-            }
-        }
-
         if(mSettings.ShowAudioGizmos)
         {
             for(const auto& [entity, transform, audioSrc] : registry.view<TransformComponent, AudioSourceComponent>().each())
@@ -286,6 +241,12 @@ namespace Surge
                     continue;
                 DrawJoints(scene, entity, joints, (isSelected ? 0.95f : 0.45f) * (joints.Active ? 1.0f : 0.5f), isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS);
             }
+        }
+
+        if(mSettings.ShowColliders && selected && selected.GetScene() == &scene)
+        {
+            if(const ClothComponent* cloth = selected.TryGetComponent<ClothComponent>())
+                DrawCloth(scene, selectedHandle, *cloth);
         }
 
         if(mSettings.ShowSkeletons && selected && selected.GetScene() == &scene)
@@ -740,6 +701,48 @@ namespace Surge
                 mCanvas.DrawLine3D(from - u * unit * 0.4f, from + u * unit * 0.4f, limitColor, thickness);
                 mCanvas.DrawLine3D(to - u * unit * 0.4f, to + u * unit * 0.4f, limitColor, thickness);
             }
+        }
+    }
+
+    // The simulated edges and the pinned vertices: where they are in Play, on the mesh's rest pose otherwise
+    void SceneGizmos::DrawCloth(Scene& scene, entt::entity entity, const ClothComponent& cloth)
+    {
+        constexpr size_t MAX_DRAWN_EDGES = 6000; // A finer cloth would be a solid blob of lines: only its pins
+        constexpr float PIN_RADIUS = 3.0f;       // Pixels
+
+        const MeshComponent* meshComponent = scene.GetRegistry().try_get<MeshComponent>(entity);
+        if(!meshComponent || !meshComponent->MeshAsset)
+            return;
+        const ClothPreview& preview = ClothPreview::Get(cloth, *static_cast<const Mesh*>(meshComponent->MeshAsset.Raw()));
+        if(!preview.Valid)
+            return;
+
+        const ClothGeometry& geometry = preview.Geometry;
+        mClothPositions.clear();
+        if(cloth.Runtime.IsValid())
+            Core::GetPhysics()->GetClothPositions(*cloth.Runtime.Instance, mClothPositions);
+        if(mClothPositions.size() != geometry.GetVertexCount()) // Not simulated, or rebuilt next frame
+        {
+            const glm::mat4 world = scene.GetWorldMatrix(entity);
+            mClothPositions.clear();
+            for(const glm::vec3& position : geometry.RestPositions)
+                mClothPositions.push_back(glm::vec3(world * glm::vec4(position, 1.0f)));
+        }
+
+        const float alpha = cloth.Active ? 1.0f : 0.5f;
+        const ImU32 color = EditorUI::ScaleAlpha(EditorUI::ToU32(EditorUI::Colors::Component::Cloth), 0.45f * alpha);
+        if(preview.Edges.size() <= MAX_DRAWN_EDGES)
+        {
+            for(const glm::uvec2& edge : preview.Edges)
+                mCanvas.DrawLine3D(mClothPositions[edge.x], mClothPositions[edge.y], color, 1.0f);
+        }
+
+        const ImU32 pinColor = EditorUI::ScaleAlpha(SELECTION_COLOR, alpha);
+        for(Uint i = 0; i < geometry.GetVertexCount(); i++)
+        {
+            ImVec2 screen;
+            if(geometry.Freedom[i] == 0.0f && mCanvas.ProjectPoint(mClothPositions[i], screen))
+                mDrawList->AddCircleFilled(screen, PIN_RADIUS, pinColor);
         }
     }
 

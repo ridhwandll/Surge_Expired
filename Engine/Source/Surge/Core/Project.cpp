@@ -6,7 +6,7 @@
 
 namespace Surge
 {
-    SURGE_RAPTOR_FIELDS(PhysicsSettings, v.Gravity, v.FixedRate, v.CollisionSubsteps, v.MaxBodies, v.LayerNames, v.CollisionMatrix)
+    SURGE_RAPTOR_FIELDS(PhysicsSettings, v.Gravity, v.FixedRate, v.CollisionSubsteps, v.MaxBodies, v.MobileClothVertices, v.DesktopClothVertices, v.LayerNames, v.CollisionMatrix)
     SURGE_RAPTOR_FIELDS(AudioBusSettings, v.Name, v.ID, v.Parent, v.Volume, v.LowPassHz, v.Muted, v.PausesWithGame)
     SURGE_RAPTOR_FIELDS(AudioDuckRule, v.Target, v.Trigger, v.AmountDb, v.AttackSeconds, v.ReleaseSeconds)
     SURGE_RAPTOR_FIELDS(AudioSnapshotBus, v.Bus, v.Volume, v.LowPassHz)
@@ -34,6 +34,8 @@ namespace Surge
         project.Physics.FixedRate = std::clamp(project.Physics.FixedRate, PhysicsSettings::MIN_FIXED_RATE, PhysicsSettings::MAX_FIXED_RATE);
         project.Physics.CollisionSubsteps = std::clamp(project.Physics.CollisionSubsteps, 1, PhysicsSettings::MAX_SUBSTEPS);
         project.Physics.MaxBodies = std::clamp(project.Physics.MaxBodies, PhysicsSettings::MIN_BODIES, PhysicsSettings::MAX_BODIES);
+        project.Physics.MobileClothVertices = std::clamp(project.Physics.MobileClothVertices, 0, PhysicsSettings::MAX_CLOTH_VERTICES);
+        project.Physics.DesktopClothVertices = std::clamp(project.Physics.DesktopClothVertices, 0, PhysicsSettings::MAX_CLOTH_VERTICES);
         project.Audio.Sanitize(); // Counts, IDs, parent chains and ranges: the AudioEngine trusts what it gets
         *this = std::move(project);
         return true;

@@ -43,6 +43,8 @@ namespace Surge
         Vector<VertexSkin> Skin;
         Vector<AnimationClip> Clips;
 
+        Vector<uint8_t> VertexColors; // The red of the glTF's COLOR_0, parallel to Vertices, empty when the model has none. Only cloth reads it (how freely a vertex moves)
+
         // (Rid) Occlusion culling proxy (OcclusionBuffer): a low poly copy of the static geometry in model space (submesh transforms applied), made by MeshCooker.
         // Empty = the mesh never hides anything (skinned meshes, tiny or open models)
         Vector<glm::vec3> OccluderPositions;
@@ -76,6 +78,7 @@ namespace Surge
         const Vector<SkinMatrix>& GetRestPalette() const { return mRestPalette; }
         const AABB& GetRestBounds() const { return mRestBounds; } // Model space
         const Vector<VertexSkin>& GetSkin() const { return mSkin; } // Parallel to GetVertices(), skinned meshes only
+        const Vector<uint8_t>& GetVertexColors() const { return mVertexColors; } // Red channel, parallel to GetVertices() or empty
 
         bool CanOcclude() const; // Has a proxy, and every material in it is still SOLID
         const Vector<glm::vec3>& GetOccluderPositions() const { return mOccluderPositions; }
@@ -121,6 +124,7 @@ namespace Surge
         Vector<Vertex> mVertices; //TODO: Remove, currently used for physics convex hull generation
         Vector<Index> mIndices;
         Vector<VertexSkin> mSkin; // CPU copy like mVertices: picking and colliders skin positions with it
+        Vector<uint8_t> mVertexColors;
 
         Vector<glm::vec3> mOccluderPositions;
         Vector<uint32_t> mOccluderIndices;

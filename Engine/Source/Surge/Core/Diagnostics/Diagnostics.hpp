@@ -93,6 +93,10 @@ namespace Surge
         Uint PhysicsShapeCache = 0; // Convex/mesh collider shapes shared per mesh
         Uint PhysicsCharacters = 0;
         Uint PhysicsJoints = 0;
+        Uint PhysicsCloths = 0;
+        Uint PhysicsClothVertices = 0; // Simulated, against PhysicsSettings::GetMaxClothVertices
+        Uint PhysicsClothsActive = 0;  // The rest sleeps or is frozen
+        Uint PhysicsClothsFrozen = 0;  // Off-screen
         Uint PhysicsMaxBodies = 0;  // Body slots of the world (project Max Bodies once applied)
 
         Uint AudioSounds = 0;

@@ -29,6 +29,8 @@ namespace Surge
         Uint SubmeshIndex;
         Uint SkinOffset;        // INVALID_SKIN_OFFSET for static casters
         ShadowVariant Variant;
+        Uint ClothVertex; // INVALID_CLOTH_VERTEX unless it is cloth: its vertices in the cloth buffer
+        Uint ClothVersion;
 
         bool IsSkinned() const { return (Variant & SHADOW_SKINNED) != 0; }
     };
@@ -41,6 +43,7 @@ namespace Surge
         Uint FirstInstance;
         Uint InstanceCount;
         ShadowVariant Variant;
+        Uint ClothVertex;
     };
 
     struct ShadowSkinnedInstance // Mirrored in Include/ShadowVertexSkinned.glsli
@@ -85,8 +88,8 @@ namespace Surge
     class ShadowDrawRecorder
     {
     public:
-        ShadowDrawRecorder(GraphicsRHI* rhi, const FrameContext& ctx, const ShadowPipelines& pipelines, DescriptorSetHandle instances, DescriptorSetHandle skinnedInstances, const ShadowDepthBias& bias)
-            : mRHI(rhi), mCtx(ctx), mPipelines(pipelines), mInstances(instances), mSkinnedInstances(skinnedInstances), mBias(bias) {}
+        ShadowDrawRecorder(GraphicsRHI* rhi, const FrameContext& ctx, const ShadowPipelines& pipelines, DescriptorSetHandle instances, DescriptorSetHandle skinnedInstances, BufferHandle clothBuffer, const ShadowDepthBias& bias)
+            : mRHI(rhi), mCtx(ctx), mPipelines(pipelines), mInstances(instances), mSkinnedInstances(skinnedInstances), mClothBuffer(clothBuffer), mBias(bias) {}
         SURGE_DISABLE_COPY_AND_MOVE(ShadowDrawRecorder);
 
         void Draw(const glm::mat4& viewProjection, std::span<const ShadowDraw> draws); // One cascade or tile, its viewport is set
@@ -97,10 +100,12 @@ namespace Surge
         const ShadowPipelines& mPipelines;
         DescriptorSetHandle mInstances;
         DescriptorSetHandle mSkinnedInstances;
+        BufferHandle mClothBuffer;
         ShadowDepthBias mBias;
 
         ShadowVariant mBoundVariant = SHADOW_VARIANT_COUNT; // None
         const Mesh* mBoundMesh = nullptr;
+        bool mBoundCloth = false;
         const Material* mBoundCutout = nullptr;
     };
 

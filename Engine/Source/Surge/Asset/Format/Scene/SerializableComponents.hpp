@@ -16,9 +16,9 @@
                                 ::Surge::ScriptComponent, ::Surge::TextComponent, ::Surge::UICanvasComponent, \
                                 ::Surge::AudioListenerComponent, ::Surge::AudioSourceComponent, ::Surge::ParticleSystemComponent, \
                                 ::Surge::AnimatorComponent, ::Surge::RendererSettingsComponent, ::Surge::PrefabInstanceComponent, \
-                                ::Surge::PrefabLinkComponent, ::Surge::CharacterControllerComponent, ::Surge::JointComponent, ::Surge::LightProbeVolumeComponent, \
+                                ::Surge::PrefabLinkComponent, ::Surge::CharacterControllerComponent, ::Surge::JointComponent, \
                                 ::Surge::DontDestroyOnLoadComponent, ::Surge::CameraFollowComponent, ::Surge::CameraPathComponent, ::Surge::CameraDollyComponent, \
-                                ::Surge::CameraZoneComponent
+                                ::Surge::CameraZoneComponent, ::Surge::ClothComponent
 
 namespace Surge
 {

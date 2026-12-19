@@ -344,6 +344,7 @@ namespace Surge
         // The RHI tracks one layout per image: the back maps go to COLOR_ATTACHMENT as a whole before any face/mip is drawn (render
         // passes leave the subresources they draw in it), and back to SAMPLED as a whole once every subresource was written
         Slot& back = mSlots[mFront ^ 1];
+        mRHI->CmdBeginDebugLabel(ctx, step == 0 ? "Capture Sky" : (step <= FACE_COUNT ? "Filter Specular Face" : "Filter Irradiance"));
         if(step == 0)
         {
             mRHI->CmdTransitionImageLayout(ctx, back.Specular, ImageUsage::COLOR_ATTACHMENT);
@@ -367,6 +368,7 @@ namespace Surge
             mRHI->CmdTransitionImageLayout(ctx, back.Specular, ImageUsage::SAMPLED);
             mRHI->CmdTransitionImageLayout(ctx, back.Irradiance, ImageUsage::SAMPLED);
         }
+        mRHI->CmdEndDebugLabel(ctx);
     }
 
     void EnvironmentMap::Capture(const FrameContext& ctx, const Environnment& env)

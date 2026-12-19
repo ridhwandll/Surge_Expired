@@ -34,6 +34,19 @@ namespace Surge
         constexpr float BADGE_FONT_SIZE = 12.0f;
         constexpr float BUTTON_ROUNDING = 2.0f;
 
+        // Help (ItemHelp, TRowHelp): long enough to stay out of the way while working
+        constexpr double HELP_DELAY = 1.0; // Seconds
+        constexpr float HELP_WRAP_WIDTH = 360.0f;
+
+        // The one widget the mouse rests on
+        struct HelpHover
+        {
+            ImGuiID ID = 0;
+            int Frame = -1;     // Last frame it was hovered
+            double Start = 0.0; // ImGui::GetTime() when the mouse came
+        };
+        HelpHover sHelpHover;
+
         void PushTooltipStyle()
         {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
@@ -49,6 +62,35 @@ namespace Surge
         {
             ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(4);
+        }
+
+        // Every frame the mouse is on the widget
+        void ShowHelp(const char* text, bool modified)
+        {
+            const ImGuiID id = ImGui::GetID(text);
+            const int frame = ImGui::GetFrameCount();
+            const double time = ImGui::GetTime();
+            if(id != sHelpHover.ID || frame > sHelpHover.Frame + 1)
+                sHelpHover.Start = time;
+            sHelpHover.ID = id;
+            sHelpHover.Frame = frame;
+            if(time - sHelpHover.Start < HELP_DELAY)
+                return;
+
+            PushTooltipStyle();
+            if(ImGui::BeginTooltip())
+            {
+                ImGui::PushTextWrapPos(HELP_WRAP_WIDTH);
+                ImGui::TextUnformatted(text);
+                if(modified)
+                {
+                    ImGui::Spacing();
+                    ImGui::TextColored(EditorUI::Colors::TextMuted, "Changed: the arrow next to the name brings the default back");
+                }
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+            PopTooltipStyle();
         }
 
         // Bold font size that fits text + padding into maxWidth (15 px, no smaller than 8)
@@ -892,6 +934,93 @@ namespace Surge
         return open;
     }
 
+    bool EditorUI::TSection(const SectionDesc& desc)
+    {
+        ImGui::PushID(desc.Title);
+        bool open = false;
+        {
+            ScopedBoldFont font;
+            ImGui::TableNextColumn();
+            ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_Framed | ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_AllowOverlap; // The switch is on top of it
+            if(desc.DefaultOpen)
+                flags |= ImGuiTreeNodeFlags_DefaultOpen;
+            open = ImGui::TreeNodeEx(desc.Title, flags);
+        }
+        TRowHelp(desc.Help);
+        ImGui::TableNextColumn();
+
+        if(desc.Enabled)
+        {
+            ImGui::BeginDisabled(!desc.Available);
+            ImGui::Checkbox("##Enabled", desc.Enabled);
+            ImGui::EndDisabled();
+        }
+        const char* summary = desc.Enabled && !*desc.Enabled ? "Off" : desc.Summary;
+        if(summary)
+        {
+            if(desc.Enabled)
+                ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(Colors::TextMuted, "%s", summary);
+        }
+        ImGui::PopID();
+        return open;
+    }
+
+    void EditorUI::ItemHelp(const char* text)
+    {
+        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ShowHelp(text, false);
+    }
+
+    void EditorUI::TRowHelp(const char* text, bool modified)
+    {
+        const ImGuiTable* table = ImGui::GetCurrentTable();
+        SG_ASSERT(table, "[EditorUI] TRowHelp explains a row of a property table");
+        if(!ImGui::IsWindowHovered()) // Also false while a value is dragged or a combo is open
+            return;
+
+        // The item's height, the table's width: the name is part of the row
+        const ImVec2 mouse = ImGui::GetMousePos();
+        if(table->InnerClipRect.Contains(mouse) && mouse.y >= ImGui::GetItemRectMin().y && mouse.y < ImGui::GetItemRectMax().y)
+            ShowHelp(text, modified);
+    }
+
+    bool EditorUI::TResetButton()
+    {
+        SG_ASSERT(ImGui::GetCurrentTable() && ImGui::TableGetColumnIndex() == 1, "[EditorUI] TResetButton follows the value of a property table's row");
+        constexpr float PI = 3.14159265f;
+
+        ImGui::TableSetColumnIndex(0);
+        const float size = ImGui::GetFrameHeight();
+        const ImVec2 cursor = ImGui::GetCursorScreenPos();
+        const ImVec2 min = ImVec2(std::floor(cursor.x + std::max(ImGui::GetContentRegionAvail().x - size, 0.0f)), cursor.y);
+        ImGui::SetCursorScreenPos(min);
+        ImGui::PushID(ImGui::TableGetRowIndex());
+        const bool clicked = ImGui::InvisibleButton("##Reset", ImVec2(size, size));
+        ImGui::PopID();
+
+        // Counter clockwise arrow. The background covers the end of a name too long for the column
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(min, ImVec2(min.x + size, min.y + size), ImGui::GetColorU32(ImGuiCol_WindowBg));
+        const ImU32 color = ImGui::GetColorU32(ImGui::IsItemHovered() ? Colors::Ink : Colors::Accent);
+        const ImVec2 center = ImVec2(min.x + size * 0.5f, min.y + size * 0.5f);
+        const float radius = size * 0.22f;
+        constexpr float START = -0.7f * PI;
+        drawList->PathArcTo(center, radius, START, 0.75f * PI, 16);
+        drawList->PathStroke(color, ImDrawFlags_None, 1.5f);
+
+        const ImVec2 out = ImVec2(std::cos(START), std::sin(START));
+        const ImVec2 forward = ImVec2(out.y, -out.x);
+        const ImVec2 base = ImVec2(center.x + out.x * radius, center.y + out.y * radius);
+        const float head = size * 0.17f;
+        drawList->AddTriangleFilled(ImVec2(base.x + forward.x * head, base.y + forward.y * head), ImVec2(base.x + out.x * head, base.y + out.y * head),
+                                    ImVec2(base.x - out.x * head, base.y - out.y * head), color);
+
+        ImGui::TableSetColumnIndex(1); // The next row starts with TableNextColumn
+        return clicked;
+    }
+
     void EditorUI::TLabel(const char* label, const char* tooltip)
     {
         ImGui::TableNextColumn();
@@ -1016,10 +1145,10 @@ namespace Surge
         return ImGui::DragFloat("##v", value, speed, min, max, format, (min != 0.0f || max != 0.0f) ? ImGuiSliderFlags_AlwaysClamp : 0);
     }
 
-    bool EditorUI::TSliderFloat(const char* label, float* value, float min, float max, const char* format)
+    bool EditorUI::TSliderFloat(const char* label, float* value, float min, float max, const char* format, ImGuiSliderFlags flags)
     {
         ValueScope scope(label);
-        return ImGui::SliderFloat("##v", value, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+        return ImGui::SliderFloat("##v", value, min, max, format, flags | ImGuiSliderFlags_AlwaysClamp);
     }
 
     bool EditorUI::TDragInt(const char* label, int* value, float speed, int min, int max)

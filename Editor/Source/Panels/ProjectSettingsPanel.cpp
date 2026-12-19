@@ -247,6 +247,11 @@ namespace Surge
             changed |= EditorUI::TSlider<int>("Max Bodies", &settings.MaxBodies, PhysicsSettings::MIN_BODIES, PhysicsSettings::MAX_BODIES);
             EditorUI::ItemTooltip("Body slots Jolt allocates up front (about 200 bytes each), character inner bodies included. Creating more fails with an error.\n"
                                   "Applies when no body exists: right away in edit mode, after Play stops otherwise.");
+            changed |= EditorUI::TProperty<int>("Cloth Vertices (Mobile)", &settings.MobileClothVertices, 0, PhysicsSettings::MAX_CLOTH_VERTICES);
+            EditorUI::ItemTooltip("Simulated cloth vertices at once on Android. A cloth over the budget is drawn as its plain mesh.\n"
+                                  "Inspector > Cloth shows how many a mesh needs.");
+            changed |= EditorUI::TProperty<int>("Cloth Vertices (Desktop)", &settings.DesktopClothVertices, 0, PhysicsSettings::MAX_CLOTH_VERTICES);
+            EditorUI::ItemTooltip("The same on Windows, the Editor's Play included");
             EditorUI::TString("Fixed Step", "%.2f ms (Time.GetFixedDeltaTime)", settings.GetFixedTimestep() * 1000.0f);
             ImGui::EndTable();
         }
@@ -258,6 +263,8 @@ namespace Surge
             settings.FixedRate = defaults.FixedRate;
             settings.CollisionSubsteps = defaults.CollisionSubsteps;
             settings.MaxBodies = defaults.MaxBodies;
+            settings.MobileClothVertices = defaults.MobileClothVertices;
+            settings.DesktopClothVertices = defaults.DesktopClothVertices;
             changed = true;
         }
         return changed;
