@@ -397,6 +397,61 @@ namespace Surge
         }
     };
 
+    // (Rid) Mesh LODs: cooked meshes carry simpler copies of their submeshes (SubmeshLod, MeshCooker). Every frame each visible submesh
+    // draws the simplest copy whose difference to full detail covers at most MaxPixelError pixels on screen; shadows draw what the
+    // camera picked. Costs a few multiplies per submesh on the CPU, saves vertex work on the GPU
+    struct LodSettings
+    {
+        static constexpr float MIN_PIXEL_ERROR = 0.25f;
+        static constexpr float MAX_PIXEL_ERROR = 8.0f;
+        static constexpr float MAX_MIN_PIXEL_SIZE = 16.0f;
+
+        bool Enable = true;
+        float MaxPixelError = 1.0f; // Larger = simpler copies sooner. Mobile: 2, its pixels are tiny and the scene renders below full size
+        float MinPixelSize = 1.0f;  // A submesh whose bounding sphere is narrower on screen is not drawn, nor its shadow (Unity's Culled level). 0 = off. Mobile: 2
+        int ForceLod = -1;          // Debug, not saved: -1 = picked by distance, 1..3 every submesh draws that copy (or its simplest), 0 = full detail
+
+        bool operator==(const LodSettings&) const = default;
+        static LodSettings Default(RenderProfile profile)
+        {
+            LodSettings settings;
+            if(profile == RenderProfile::MOBILE)
+            {
+                settings.MaxPixelError = 2.0f;
+                settings.MinPixelSize = 2.0f;
+            }
+            return settings;
+        }
+    };
+
+    // (Rid) Real-time global illumination (DDGI, Graphics/GI): a grid of light probes inside the scene's GIVolumeComponent learns the bounced light
+    // by tracing rays through a simplified copy of the scene, Full PBR reads them instead of the flat sky light. Desktop + Full PBR only.
+    // How many probes and rays is the device's GIQuality (Renderer::SetGIQuality), not the scene's: the same scene scales with the GPU
+    struct GISettings
+    {
+        bool Enable = true;          // The Mobile profile is never lit by it (no Full PBR on phones)
+        bool ShowIrradiance = false; // Debug: surfaces show only their ambient light (probes, or the sky outside the volume), not saved
+        bool ShowProbes = false;     // Debug: the probes as spheres lit by what they learned (GIProbeViewPass), not saved
+
+        bool operator==(const GISettings&) const = default;
+        static GISettings Default(RenderProfile profile)
+        {
+            GISettings settings;
+            settings.Enable = profile == RenderProfile::DESKTOP;
+            return settings;
+        }
+    };
+
+    // The device's GI budget (Renderer::SetGIQuality, picked from the GPU at startup, a game's settings menu can change it). Never saved in a scene
+    enum class GIQuality : uint8_t
+    {
+        OFF,    // Integrated GPUs: the sky light alone
+        LOW,    // GTX 1650 / RX 550 class: 2 m probes, 96 rays, ~1 ms
+        MEDIUM, // 1.5 m probes, 128 rays, ~1.3 ms
+        HIGH,   // 1 m probes, 192 rays, ~2 ms
+        ULTRA   // 0.75 m probes, 256 rays, ~3 ms
+    };
+
     // Everything a scene saves about rendering: RendererSettingsComponent holds one per RenderProfile, Renderer::SubmitRenderSettings applies it
     struct RenderSettings
     {
@@ -413,6 +468,8 @@ namespace Surge
         AntiAliasingSettings AntiAliasing;
         LocalShadowSettings LocalShadows;
         OcclusionSettings Occlusion;
+        GISettings GI;
+        LodSettings Lod;
 
         bool operator==(const RenderSettings&) const = default;
 
@@ -430,6 +487,8 @@ namespace Surge
             settings.AntiAliasing = AntiAliasingSettings::Default(profile);
             settings.LocalShadows = LocalShadowSettings::Default(profile);
             settings.Occlusion = OcclusionSettings::Default(profile);
+            settings.GI = GISettings::Default(profile);
+            settings.Lod = LodSettings::Default(profile);
             return settings;
         }
 
@@ -538,6 +597,12 @@ namespace Surge
             fn("Occlusion", "Enable", settings.Occlusion.Enable);
             fn("Occlusion", "BufferWidth", settings.Occlusion.BufferWidth);
             fn("Occlusion", "MaxOccluders", settings.Occlusion.MaxOccluders);
+
+            fn("GI", "Enable", settings.GI.Enable);
+
+            fn("Lod", "Enable", settings.Lod.Enable);
+            fn("Lod", "MaxPixelError", settings.Lod.MaxPixelError);
+            fn("Lod", "MinPixelSize", settings.Lod.MinPixelSize);
         }
     };
 

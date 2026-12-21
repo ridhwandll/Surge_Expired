@@ -145,6 +145,27 @@ namespace Surge
         } };
         EditorUI::StatGrid("##RenderCounters", rows);
 
+        // Real-time GI (desktop, Full PBR): its GPU time is the "Global Illumination" scope below
+        const Renderer* renderer = Core::GetRenderer();
+        if(const GIStats& gi = renderer->GetGIStats(); gi.Active)
+        {
+            constexpr std::array<const char*, 5> QUALITY_NAMES = { "Off", "Low", "Medium", "High", "Ultra" };
+            EditorUI::SeparatorTitle("GLOBAL ILLUMINATION", 4.0f);
+            const std::array<EditorUI::StatRow, 10> giRows = { {
+                { "Quality", QUALITY_NAMES[static_cast<size_t>(gi.Quality)] },
+                { "Probes", std::format("{}  ({} x {} x {})", gi.ProbeCount, gi.ProbeCounts.x, gi.ProbeCounts.y, gi.ProbeCounts.z) },
+                { "Spacing", std::format("{:.2f} x {:.2f} x {:.2f} m", gi.ProbeSpacing.x, gi.ProbeSpacing.y, gi.ProbeSpacing.z) },
+                { "Refreshed", std::format("{} probes x {} rays", gi.ProbesUpdated, gi.RaysPerProbe) },
+                { "Light", std::format("{}  hysteresis {:.2f}", gi.Changing ? "changing" : "still", gi.Hysteresis) },
+                { "Traced", std::format("{} instances, {} meshes", gi.Instances, gi.Meshes) },
+                { "Lamps", std::format("{} / {}", gi.Lights, GlobalIllumination::MAX_LOCAL_LIGHTS) },
+                { "Glowing", std::format("{} material slots", gi.EmissiveMaterials) },
+                { "Triangles", FormatCount(gi.Triangles) },
+                { "GPU memory", std::format("{:.1f} MB", static_cast<double>(gi.GPUBytes) / (1024.0 * 1024.0)) },
+            } };
+            EditorUI::StatGrid("##GICounters", giRows);
+        }
+
         EditorUI::SeparatorTitle("GPU", 4.0f);
         Diagnostics* diagnostics = Core::GetDiagnostics();
         if(!diagnostics->SupportsGPUTiming())

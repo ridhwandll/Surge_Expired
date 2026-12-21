@@ -90,6 +90,7 @@ namespace Surge
             float DistanceSquared; // Camera to the middle of its bounds, translucent draws sort by it
             Uint ClothVertex = INVALID_CLOTH_VERTEX; // Its vertices in the cloth buffer instead of the mesh's
             bool FirstPerson = false;
+            Uint Lod = 0; // Submesh::GetLodBaseIndex/GetLodIndexCount
         };
 
         struct InstancedDraw
@@ -103,6 +104,7 @@ namespace Surge
             float DistanceSquared;
             Uint ClothVertex = INVALID_CLOTH_VERTEX;
             bool FirstPerson = false;
+            Uint Lod = 0;
         };
 
         struct SkinnedInstance // Mirrored in Renderer3DSkinned.glsl
@@ -125,6 +127,7 @@ namespace Surge
             Uint ShadowAtlasVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::ShadowAtlasVersion each frame's set was written with
             Uint EnvironmentVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // FrameBlackboard::EnvironmentVersion each frame's set was written with
             Uint LocalShadowAtlasVersion[RHISettings::FRAMES_IN_FLIGHT] = {}; // Full PBR only: FrameBlackboard::LocalShadowAtlasVersion
+            Uint GIVersion[RHISettings::FRAMES_IN_FLIGHT] = {};               // Full PBR only: GraphResources::GIVersion
         };
 
         static constexpr Uint SHADING_MODEL_COUNT = 2; // Indexed by ShadingModel
@@ -144,6 +147,7 @@ namespace Surge
         void EnsureInstanceCapacity(Uint frameIndex, Uint instanceCount);
         void UpdateShadowDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         void UpdateEnvironmentDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
+        void UpdateGIDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         void UpdateLocalShadowDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading);
         bool PrepareOcclusion(const FrameBlackboard& blackBoard, const Frustum& frustum); // True when mOcclusion holds this frame's occluders
 
@@ -211,6 +215,8 @@ namespace Surge
         // Stats
         Uint mSubmittedSubmeshes = 0;
         Uint mVisibleSubmeshes = 0;
+        std::array<Uint, SubmeshLods::MAX + 1> mLodCounts = {}; // Visible submeshes (skinned included) per level, stats only
+        Uint mTinySubmeshes = 0; // In view but under LodSettings::MinPixelSize (skinned: their submeshes), stats only
         Uint mSubmittedSkinned = 0;
         Uint mVisibleSkinnedMeshes = 0;
     };

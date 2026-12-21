@@ -49,6 +49,7 @@ namespace Surge
             SPRITE,
             MESH,
             ENVIRONMENT,
+            GI_VOLUME,
             DIRECTIONAL_LIGHT,
             POINT_LIGHT,
             SPOT_LIGHT,

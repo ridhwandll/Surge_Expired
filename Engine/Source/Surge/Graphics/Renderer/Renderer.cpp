@@ -16,6 +16,7 @@
 #include "Surge/Graphics/RenderGraph/Passes/ParticlePass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/SMAAPass.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/LocalShadowPass.hpp"
+#include "Surge/Graphics/RenderGraph/Passes/GIProbeViewPass.hpp"
 #include "Surge/Graphics/Renderer/DFGLut.hpp"
 
 #include "Surge/Graphics/UISystem/UIManager.hpp"
@@ -84,6 +85,9 @@ namespace Surge
             mShaderManager.Load("SMAAEdges.glsl");
             mShaderManager.Load("SMAAWeights.glsl");
             mShaderManager.Load("SMAABlend.glsl");
+            mShaderManager.Load("DDGITrace.glsl", ShaderType::COMPUTE);
+            mShaderManager.Load("DDGIBlend.glsl", ShaderType::COMPUTE);
+            mShaderManager.Load("DDGIProbes.glsl");
         }
 
         mRHI = CreateScope<GraphicsRHI>();
@@ -186,6 +190,10 @@ namespace Surge
         // Before the passes set up: GeometryPass writes the maps into its descriptor sets
         mEnvironmentMap.Initialize(mRHI.get(), mShaderManager, blackBoard.Settings.Reflections.Resolution, "Environment");
         mEnvironmentMap.WriteTo(blackBoard);
+        mGlobalIllumination.Initialize(mRHI.get(), mShaderManager);
+        mDefaultGIQuality = GlobalIllumination::PickQuality(mRHI->GetStats());
+        mGlobalIllumination.SetQuality(mDefaultGIQuality);
+        mGlobalIllumination.WriteTo(blackBoard);
 
         AddScenePasses(mMainRenderGraph, true);
         mMainRenderGraph.AddPass<SwapchainPass>();
@@ -201,6 +209,8 @@ namespace Surge
         if constexpr(FULL_PBR_AVAILABLE)
             graph.AddPass<LocalShadowPass>();  // Desktop only, before GeometryPass: it sets the lights' ShadowIndex and creates the atlas set 2 binds
         GeometryPass* geometry = graph.AddPass<GeometryPass>();
+        if constexpr(FULL_PBR_AVAILABLE)
+            graph.AddPass<GIProbeViewPass>(); // Desktop only debug view, in GeometryPass's render pass before the sky fills the far plane
         graph.AddPass<SkyPass>();
         graph.AddPass<TransparentPass>(*geometry); // Over the sky, under the sprites and the particles
         graph.AddPass<Renderer2DPass>();
@@ -331,6 +341,13 @@ namespace Surge
         FrameBlackboard& mainBlackBoard = mMainRenderGraph.GetBlackboard();
         mEnvironmentMap.Update(mCurrentFrameCtx, mainBlackBoard.Submissions.Env, mainBlackBoard.Settings.Reflections);
         mEnvironmentMap.WriteTo(mainBlackBoard);
+        if constexpr(FULL_PBR_AVAILABLE)
+        {
+            // After the environment (missed rays read its maps), once for every graph. The Editor's overlay meshes block no light
+            const Uint sceneMeshes = static_cast<Uint>(mOverlayMark.Set ? mOverlayMark.Meshes : mainBlackBoard.Submissions.MeshList.size());
+            mGlobalIllumination.Update(mCurrentFrameCtx, mainBlackBoard, sceneMeshes);
+            mGlobalIllumination.WriteTo(mainBlackBoard);
+        }
         UploadFrameUBOs(mainBlackBoard); // After the scene submitted its environment: the fog is in it
 
         UploadClothVertices();
@@ -356,6 +373,7 @@ namespace Surge
                              .UIItems = static_cast<Uint>(blackBoard.Submissions.UISpriteList.size() + blackBoard.Submissions.UITextList.size()) };
         mMainRenderGraph.ClearLists();
         mMainRenderGraph.GetBlackboard().Submissions.HasDirectionalLight = false; // Follows LightList: no sun next frame = no shadow cascades rendered
+        mMainRenderGraph.GetBlackboard().Submissions.GIVolume.Active = false;      // Submitted every frame, like the environment
         mOverlayMark.Set = false;
     }
 
@@ -646,9 +664,13 @@ namespace Surge
             view->Environment = CreateScope<EnvironmentMap>();
             view->Environment->Initialize(mRHI.get(), mShaderManager, blackBoard.Settings.Reflections.Resolution, desc.DebugName + " Environment");
             view->Environment->WriteTo(blackBoard);
+            mGlobalIllumination.WriteDisabledTo(blackBoard);
         }
         else
+        {
             mEnvironmentMap.WriteTo(blackBoard);
+            mGlobalIllumination.WriteTo(blackBoard);
+        }
 
         CreateFrameUBOs(blackBoard, desc.DebugName + " FrameUBO");
         CreateSkinBuffers(blackBoard, desc.DebugName + " SkinMatrices");
@@ -829,9 +851,13 @@ namespace Surge
             {
                 view.Environment->Update(mCurrentFrameCtx, blackBoard.Submissions.Env, blackBoard.Settings.Reflections);
                 view.Environment->WriteTo(blackBoard);
+                mGlobalIllumination.WriteDisabledTo(blackBoard);
             }
             else
+            {
                 mEnvironmentMap.WriteTo(blackBoard);
+                mGlobalIllumination.WriteTo(blackBoard);
+            }
 
             // Isolated views draw only what was submitted to them (previews): no scene lights, sky or environment
             if(!view.Desc.Isolated)
@@ -887,8 +913,9 @@ namespace Surge
 
     String Renderer::GetInitSummary() const
     {
-        return std::format("Vulkan, {}, {} profile{}", mRHI->GetStats().GPUName, mRenderProfile == RenderProfile::MOBILE ? "Mobile" : "Desktop",
-                           mImGuiEnabled ? ", ImGui" : "");
+        constexpr const char* GI_QUALITY_NAMES[] = { "off", "Low", "Medium", "High", "Ultra" };
+        return std::format("Vulkan, {}, {} profile, GI {}{}", mRHI->GetStats().GPUName, mRenderProfile == RenderProfile::MOBILE ? "Mobile" : "Desktop",
+                           GI_QUALITY_NAMES[static_cast<size_t>(mDefaultGIQuality) % std::size(GI_QUALITY_NAMES)], mImGuiEnabled ? ", ImGui" : "");
     }
 
     void Renderer::Shutdown()
@@ -905,6 +932,7 @@ namespace Surge
         mViews.clear();
         mMainRenderGraph.Shutdown();
         mEnvironmentMap.Shutdown();
+        mGlobalIllumination.Shutdown();
 
         mRHI->DestroyImage(blackBoard.Resources.WhiteImage);
         mRHI->DestroyImage(blackBoard.Resources.ParticleDefaultImage);

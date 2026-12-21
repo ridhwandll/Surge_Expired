@@ -31,6 +31,7 @@ namespace Surge
         ShadowVariant Variant;
         Uint ClothVertex; // INVALID_CLOTH_VERTEX unless it is cloth: its vertices in the cloth buffer
         Uint ClothVersion;
+        Uint Lod; // The level the camera draws (MeshLodPicker): the shadow matches the surface receiving it
 
         bool IsSkinned() const { return (Variant & SHADOW_SKINNED) != 0; }
     };
@@ -44,6 +45,7 @@ namespace Surge
         Uint InstanceCount;
         ShadowVariant Variant;
         Uint ClothVertex;
+        Uint Lod;
     };
 
     struct ShadowSkinnedInstance // Mirrored in Include/ShadowVertexSkinned.glsli

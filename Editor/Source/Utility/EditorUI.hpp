@@ -188,6 +188,7 @@ namespace Surge::EditorUI
             constexpr ImVec4 Light = Rgba8(255, 205, 90);
             constexpr ImVec4 Environment = Rgba8(255, 170, 100);
             constexpr ImVec4 RendererSettings = Rgba8(120, 200, 230);
+            constexpr ImVec4 GIVolume = Rgba8(250, 200, 120);
             constexpr ImVec4 Text = Rgba8(225, 225, 225);
             constexpr ImVec4 Physics = Rgba8(255, 125, 120);
             constexpr ImVec4 Collider = Rgba8(120, 215, 130);

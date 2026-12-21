@@ -11,8 +11,9 @@ namespace Rapt0R
 namespace Surge
 {
     // MeshBinary (.rMESH) payload
+    // MobileSize               Uint (v5), bytes from the payload start to the end of VertexColors: the part an Android build ships
     // Vertices, Indices        Uint count + raw Vertex/Index blobs
-    // Submeshes                Uint count + per submesh: offsets/counts, bounds, transforms, NodeName, MeshName
+    // Submeshes                Uint count + per submesh: offsets/counts, bounds, transforms, NodeName, MeshName, raw SubmeshLods (v6)
     // TransientMaterials       Uint count + MaterialBinary entries (the glTF materials, see MaterialFormat.hpp)
     // MaterialOverrides        Uint count + (slot index: Uint, AssetID) per overridden slot. Their source is the model's .import file (Editor)
     // HasSkeleton              bool, false = static mesh, the three animation sections are left out
@@ -23,13 +24,18 @@ namespace Surge
     // OccluderIndices          Uint count + raw uint32 blob, 3 per triangle, every index < OccluderPositions count
     // OccluderMaterials        Uint count + raw Uint material slots (v3), every slot < material count
     // VertexColors             Uint count + raw bytes (v4), one per vertex or none
+    // GIPositions, GIIndices,  Desktop only, absent in Android builds (v5): the GI trace proxy, raw glm::vec3 / uint32 (3 per triangle) /
+    // GIMaterials              uint16 material slot per triangle
     namespace MeshBinary
     {
-        inline constexpr uint16_t VERSION = 4; // 2: occlusion proxy, 3: material surface types + the proxy's materials, 4: vertex colors (cloth)
+        inline constexpr uint16_t VERSION = 6; // 2: occlusion proxy, 3: material surface types + the proxy's materials, 4: vertex colors (cloth), 5: GI proxy, 6: LODs
 
         // overrides: one AssetID per material slot, INVALID = the slot keeps its glTF material
         void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides);
         bool Read(const AssetContext& context, Rapt0R::Reader& reader, MeshSpecification& outSpec); // context creates the transient materials
+
+        // MobileSize of a payload (Android export: the payload cut to this size has no desktop only data). False on a bad size
+        bool ReadMobileSize(Rapt0R::Reader reader, Uint& outSize);
     }
 
     class MeshFormat final : public AssetFormat

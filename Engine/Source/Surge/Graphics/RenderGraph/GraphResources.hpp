@@ -130,5 +130,15 @@ namespace Surge
         float EnvironmentMaxLod = 0.0f;
         Uint EnvironmentVersion = 0;    // Bumped when the maps swap or are recreated, samplers rewrite their descriptors
         bool HasEnvironmentMap = false; // Baked from this frame's environment: false = reflections off, the ambient colors light the scene
+
+        // Real-time GI probes (GlobalIllumination, Full PBR set 2 bindings 11-14), set by the Renderer before the graph executes. Never null:
+        // 1x1 placeholders + a UBO saying "off" while there is no volume (and always in isolated views)
+        BufferHandle GIVolumeUBOs[RHISettings::FRAMES_IN_FLIGHT];
+        ImageHandle GIIrradiance;  // Octahedral irradiance per probe, 8x8 texel tiles with a border
+        ImageHandle GIDistance;    // Mean distance + its square per probe, 16x16 texel tiles with a border
+        ImageHandle GIProbeData;   // One texel per probe: relocation offset + state
+        SamplerHandle GISampler;
+        Uint GIVersion = 0;        // Bumped when any of them is recreated, GeometryPass rewrites its bindings
+        Uint GIProbeCount = 0;     // Probes of the active volume, 0 = none (GIProbeViewPass draws one sphere each)
     };
 }

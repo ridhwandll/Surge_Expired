@@ -21,11 +21,12 @@ namespace Surge
 
         // MESH: material slot -> MATERIAL asset replacing the slot's glTF material
         std::map<Uint, AssetID> MaterialOverrides;
+        bool GenerateLods = true; // Simpler copies for the distance (MeshCooker::BuildLods)
 
         // TEXTURE2D
         ColorSpace TextureColorSpace = ColorSpace::AUTO;
 
-        bool IsDefault() const { return MaterialOverrides.empty() && TextureColorSpace == ColorSpace::AUTO; }
+        bool IsDefault() const { return MaterialOverrides.empty() && GenerateLods && TextureColorSpace == ColorSpace::AUTO; }
 
         // "Models/Knight.glb" -> "Models/Knight.glb.import"
         static Path GetPath(const Path& sourcePath);

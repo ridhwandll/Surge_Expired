@@ -73,7 +73,7 @@ namespace Surge
                 const Path assetsRoot = projectDir / "app/src/main/assets";
                 fs::remove_all(assetsRoot, ec);
                 Filesystem::CreateOrEnsureDirectories(assetsRoot);
-                if(!ExportUtils::StageRuntimeContent(session, assetsRoot, job) || session.IsCancelled())
+                if(!ExportUtils::StageRuntimeContent(session, assetsRoot, job, true) || session.IsCancelled())
                     return false;
 
                 // The custom icon goes into the release resource overlay (gitignored), which overrides the default in src/main/res

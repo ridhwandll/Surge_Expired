@@ -18,7 +18,7 @@
                                 ::Surge::AnimatorComponent, ::Surge::RendererSettingsComponent, ::Surge::PrefabInstanceComponent, \
                                 ::Surge::PrefabLinkComponent, ::Surge::CharacterControllerComponent, ::Surge::JointComponent, \
                                 ::Surge::DontDestroyOnLoadComponent, ::Surge::CameraFollowComponent, ::Surge::CameraPathComponent, ::Surge::CameraDollyComponent, \
-                                ::Surge::CameraZoneComponent, ::Surge::ClothComponent
+                                ::Surge::CameraZoneComponent, ::Surge::ClothComponent, ::Surge::GIVolumeComponent
 
 namespace Surge
 {

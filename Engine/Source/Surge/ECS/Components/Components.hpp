@@ -238,6 +238,17 @@ namespace Surge
         Ref<Asset> MeshAsset = nullptr;
         bool DropShadow = true;
         bool FirstPerson = false; // The player's own hands/weapon: in front of the world in the game's view (FirstPersonCamera), never culled, no shadow
+        bool AffectsGI = true;    // Blocks and bounces the real-time GI's light (static meshes only: skinned ones never do). Off for clutter
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // (Rid) The box real-time global illumination fills with light probes (Graphics/GI): axis aligned around the entity's world position, its
+    // rotation and scale are ignored. The first active one of the scene is used. Desktop + Full PBR only, the probes' density is the device's GIQuality
+    struct GIVolumeComponent
+    {
+        bool Active = true;
+        glm::vec3 Size = { 24.0f, 8.0f, 24.0f }; // Meters
+        float Intensity = 1.0f;                  // Scales the bounced and sky light the probes give
         SURGE_REFLECTION_ENABLE;
     };
 

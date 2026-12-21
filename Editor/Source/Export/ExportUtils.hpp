@@ -28,8 +28,8 @@ namespace Surge
         bool CollectCookedContent(ExportJobInfo& job, Vector<String>& outMissing);
 
         // The collected cooked files (Assets/Internal with Registry.rREG and a Project.rPROJ pointing at the chosen start scene), rooted at root.
-        // No source asset is shipped
-        bool StageRuntimeContent(ExportSession& session, const Path& root, const ExportJobInfo& job);
+        // No source asset is shipped. mobile: meshes without their desktop only data (ExportCookedFile::StripDesktopData)
+        bool StageRuntimeContent(ExportSession& session, const Path& root, const ExportJobInfo& job, bool mobile);
 
         // Sets an environment variable for child processes, removes it again on scope exit
         struct ScopedEnv

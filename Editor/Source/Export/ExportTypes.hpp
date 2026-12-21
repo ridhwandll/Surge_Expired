@@ -67,7 +67,8 @@ namespace Surge
     {
         Path Source;
         Path Destination;
-        bool StripEditorData = false; // Scenes: staged without their editor section (SceneBinary), the Player never reads it
+        bool StripEditorData = false;  // Scenes: staged without their editor section (SceneBinary), the Player never reads it
+        bool StripDesktopData = false; // Meshes: a mobile build stages them without their desktop part (MeshBinary GI proxy), phones never read it
     };
 
     struct ExportJobInfo

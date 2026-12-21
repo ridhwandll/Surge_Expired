@@ -45,6 +45,7 @@ namespace Surge
             Uint CasterIndex;
             ShadowVariant Variant;
             Uint ClothVertex;
+            Uint Lod;
         };
 
         Uint ComputeResolution(Uint requested, Uint cascadeCount) const;

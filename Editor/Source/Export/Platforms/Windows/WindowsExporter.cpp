@@ -47,7 +47,7 @@ namespace Surge
                     return false;
 
                 session.SetStep("Staging content", 0.20f, 0.80f);
-                if(!ExportUtils::StageRuntimeContent(session, out, job) || session.IsCancelled())
+                if(!ExportUtils::StageRuntimeContent(session, out, job, false) || session.IsCancelled())
                     return false;
 
                 session.SetStep("Stamping executable", 0.80f, 0.95f);

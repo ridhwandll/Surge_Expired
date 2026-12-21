@@ -1,0 +1,119 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// (Rid) Probe math of the real-time GI (see DDGIVolume.glsli, included first). The includer declares uDDGI (a uniform block of
+// DDGI_VOLUME_MEMBERS); for DDGIGetIrradiance it also defines DDGI_SAMPLE_PROBES, declares the atlases uDDGIIrradiance + uDDGIDistance
+// (linear, clamped) and DDGI_LOAD_PROBE(texel), which returns a probe's data texel (xyz: offset from its home in units of the spacing,
+// w: 0 = never updated, 1 = active, -1 = inside geometry)
+
+uvec3 DDGIProbeCoords(uint index)
+{
+    uint perLayer = uDDGI.Counts.x * uDDGI.Counts.y;
+    return uvec3(index % uDDGI.Counts.x, (index % perLayer) / uDDGI.Counts.x, index / perLayer);
+}
+
+uint DDGIProbeIndex(uvec3 coords)
+{
+    return coords.x + uDDGI.Counts.x * (coords.y + uDDGI.Counts.y * coords.z);
+}
+
+// The probe's texel in the probe data image, its tile in the atlases
+ivec2 DDGIProbeTexel(uint index)
+{
+    return ivec2(index % uDDGI.Counts.w, index / uDDGI.Counts.w);
+}
+
+vec3 DDGIProbePosition(uvec3 coords, vec4 data)
+{
+    return uDDGI.Origin.xyz + (vec3(coords) + data.xyz) * uDDGI.Spacing.xyz;
+}
+
+// 1 inside the volume's box, fading to 0 over BoxMin.w outside it
+float DDGIVolumeWeight(vec3 worldPos)
+{
+    vec3 outside = max(uDDGI.BoxMin.xyz - worldPos, 0.0) + max(worldPos - uDDGI.BoxMax.xyz, 0.0);
+    float distance = max(outside.x, max(outside.y, outside.z));
+    return clamp(1.0 - distance / max(uDDGI.BoxMin.w, 1e-4), 0.0, 1.0);
+}
+
+// Where a probe's tile shows a direction, in an atlas of 'tile' texel tiles (texelSize: 1 / the atlas size)
+vec2 DDGIAtlasUV(uint index, vec3 direction, uint tile, uint interior, vec2 texelSize)
+{
+    vec2 corner = vec2(DDGIProbeTexel(index)) * float(tile);
+    vec2 octahedral = DDGIOctEncode(direction) * 0.5 + 0.5;
+    return (corner + 1.0 + octahedral * float(interior)) * texelSize;
+}
+
+#ifdef DDGI_SAMPLE_PROBES
+
+// Irradiance / PI at a surface from the 8 probes around it (multiply by the albedo), each weighted by trilinear position, by which side
+// of the surface it is on and by a Chebyshev test against its distance atlas, so probes behind a wall don't light the room. Probes that
+// are new or inside geometry are skipped: weightSum 0 = no probe can see the point (use the sky's light). When every usable probe is
+// behind a wall (the others are under the floor or inside a column), dividing by the weight would bring the light of the room behind
+// the wall back at full strength: it fades to dark instead
+// biasNormal: geometric normal, lookup: shading normal, toViewer: from the point toward the eye (or the ray's origin)
+vec3 DDGIGetIrradiance(vec3 worldPos, vec3 biasNormal, vec3 lookup, vec3 toViewer, out float weightSum)
+{
+    vec3 biased = worldPos + (biasNormal * 0.2 + toViewer * 0.8) * uDDGI.BoxMax.w;
+    vec3 grid = (biased - uDDGI.Origin.xyz) / uDDGI.Spacing.xyz;
+    vec3 base = clamp(floor(grid), vec3(0.0), vec3(uDDGI.Counts.xyz - 2u));
+    vec3 alpha = clamp(grid - base, 0.0, 1.0);
+    uvec3 baseCoords = uvec3(base);
+
+    vec3 sum = vec3(0.0);
+    weightSum = 0.0;
+    float bestVisibility = 0.0; // The best Chebyshev visibility of a usable probe, before it is sharpened
+    for (uint i = 0u; i < 8u; i++)
+    {
+        uvec3 offset = uvec3(i, i >> 1u, i >> 2u) & 1u;
+        uvec3 coords = baseCoords + offset;
+        uint index = DDGIProbeIndex(coords);
+        vec4 data = DDGI_LOAD_PROBE(DDGIProbeTexel(index));
+        if (data.w < 0.5)
+            continue;
+
+        vec3 probePosition = DDGIProbePosition(coords, data);
+        vec3 trilinear = max(mix(1.0 - alpha, alpha, vec3(offset)), vec3(0.001));
+        float weight = 1.0;
+
+        // Probes behind the surface count less, smoothly (wrap shading)
+        vec3 toProbe = normalize(probePosition - worldPos);
+        float wrap = (dot(toProbe, biasNormal) + 1.0) * 0.5;
+        weight *= wrap * wrap + 0.2;
+
+        // Chebyshev: how likely the probe sees the point, from the distances it recorded in that direction
+        vec3 probeToPoint = biased - probePosition;
+        float distanceToPoint = length(probeToPoint);
+        vec2 moments = textureLod(uDDGIDistance, DDGIAtlasUV(index, probeToPoint / max(distanceToPoint, 1e-4), DDGI_DISTANCE_TILE, DDGI_DISTANCE_INTERIOR, uDDGI.Atlas.zw), 0.0).rg;
+        float chebyshev = 1.0;
+        if (distanceToPoint > moments.x)
+        {
+            float variance = abs(moments.x * moments.x - moments.y);
+            float d = distanceToPoint - moments.x;
+            chebyshev = variance / (variance + d * d);
+            weight *= max(chebyshev * chebyshev * chebyshev, 0.05);
+        }
+        bestVisibility = max(bestVisibility, chebyshev);
+
+        // Crush tiny weights so a probe that barely sees the point doesn't leak light into it
+        weight = max(weight, 1e-6);
+        const float CRUSH_THRESHOLD = 0.2;
+        if (weight < CRUSH_THRESHOLD)
+            weight *= weight * weight / (CRUSH_THRESHOLD * CRUSH_THRESHOLD);
+        weight *= trilinear.x * trilinear.y * trilinear.z;
+
+        vec3 irradiance = textureLod(uDDGIIrradiance, DDGIAtlasUV(index, lookup, DDGI_IRRADIANCE_TILE, DDGI_IRRADIANCE_INTERIOR, uDDGI.Atlas.xy), 0.0).rgb;
+        sum += irradiance * weight;
+        weightSum += weight;
+    }
+    if (weightSum <= 0.0)
+        return vec3(0.0);
+
+    // Can any probe see the point? Judged by the best one's visibility before the sharpening: a probe behind a flat wall recorded short,
+    // equal distances there (~0.005), one seeing a corner past an object's edge near and far ones (~0.3). The sharpened weights can't
+    // tell them apart (both crushed to ~0), and neither can an average: in a tight corner the one probe that sees it may be the far one
+    // of the cell, with little trilinear weight. Faded by those, such corners turned black on the grids where no near probe sees them
+    const float BEHIND_WALL_VISIBILITY = 0.01;
+    const float SEEN_VISIBILITY = 0.1;
+    float confidence = smoothstep(BEHIND_WALL_VISIBILITY, SEEN_VISIBILITY, bestVisibility);
+    return sum / weightSum * confidence;
+}
+#endif

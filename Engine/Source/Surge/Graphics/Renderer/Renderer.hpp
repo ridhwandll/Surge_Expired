@@ -7,6 +7,7 @@
 #include "Surge/Graphics/Renderer/Text.hpp"
 #include "Surge/Graphics/Renderer/RenderView.hpp"
 #include "Surge/Graphics/Renderer/EnvironmentMap.hpp"
+#include "Surge/Graphics/GI/GlobalIllumination.hpp"
 #include "Surge/Graphics/UISystem/UIManager.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
 
@@ -101,6 +102,18 @@ namespace Surge
             env.HasEnvironment = true;
             mMainRenderGraph.GetBlackboard().Submissions.Env = std::move(env);
         }
+        // The scene's GI Volume (GIVolumeComponent): an axis aligned box of real-time GI probes, every frame (none = no GI this frame)
+        FORCEINLINE void SubmitGIVolume(const glm::vec3& center, const glm::vec3& size, float intensity)
+        {
+            mMainRenderGraph.GetBlackboard().Submissions.GIVolume = GIVolumeSubmit { true, center, size, intensity };
+        }
+
+        // The device's GI budget: picked from the GPU at startup (GlobalIllumination::PickQuality), a game's options menu can change it
+        void SetGIQuality(GIQuality quality) { mGlobalIllumination.SetQuality(quality); }
+        GIQuality GetGIQuality() const { return mGlobalIllumination.GetQuality(); }
+        GIQuality GetDefaultGIQuality() const { return mDefaultGIQuality; }
+        const GIStats& GetGIStats() const { return mGlobalIllumination.GetStats(); }
+
         void OnWindowResize(Uint width, Uint height);
         void OnSurfaceDestroyed() { mRHI->OnSurfaceDestroyed(); }
         void OnSurfaceCreated(Window* window) { mRHI->OnSurfaceCreated(window); }
@@ -232,6 +245,8 @@ namespace Surge
         BufferHandle mClothBuffers[RHISettings::FRAMES_IN_FLIGHT]; // Created by the first cloth, grown by doubling
         Uint mClothBufferCapacity[RHISettings::FRAMES_IN_FLIGHT] = {}; // In vertices
         EnvironmentMap mEnvironmentMap; // The scene's: the main graph and every non isolated view sample it
+        GlobalIllumination mGlobalIllumination; // The scene's probes, shared like mEnvironmentMap (isolated views get disabled ones)
+        GIQuality mDefaultGIQuality = GIQuality::OFF;
 
         RenderProfile mRenderProfile = PLATFORM_RENDER_PROFILE;
         RenderSettings mAppliedSettings;

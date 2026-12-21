@@ -4,6 +4,7 @@
 
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/ECS/Components/ScriptComponent.hpp"
+#include "Surge/ECS/Scene.hpp"
 
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
@@ -15,6 +16,7 @@
 #include "Surge/Asset/Format/Mesh/MeshFormat.hpp"
 #include "Asset/SourceIO/SceneSourceIO.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
+#include "Surge/Graphics/RenderGraph/MeshLod.hpp"
 
 #include "Editor.hpp"
 #include "MaterialEditorPanel.hpp"
@@ -26,6 +28,8 @@
 #include "Surge/Graphics/UISystem/UILayout.hpp"
 #include "Utility/EditorUI.hpp"
 #include "Gizmos/ClothPreview.hpp"
+#include "Viewport/GameViewport.hpp"
+#include "Viewport/SceneViewport.hpp"
 #include "Gizmos/GizmoIcons.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 #include "Scripting/ScriptFields.hpp"
@@ -40,6 +44,7 @@
 #include "Surge/Audio/AudioEngine.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <cstdio>
 
@@ -74,6 +79,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, LightComponent>)             return { GizmoIcon::POINT_LIGHT, ToU32(Colors::Component::Light) };
             else if constexpr(std::is_same_v<T, EnvironmentComponent>)       return { GizmoIcon::ENVIRONMENT, ToU32(Colors::Component::Environment) };
             else if constexpr(std::is_same_v<T, RendererSettingsComponent>)  return { GizmoIcon::CAMERA, ToU32(Colors::Component::RendererSettings) };
+            else if constexpr(std::is_same_v<T, GIVolumeComponent>)          return { GizmoIcon::ENVIRONMENT, ToU32(Colors::Component::GIVolume) };
             else if constexpr(std::is_same_v<T, TextComponent>)              return { GizmoIcon::TEXT, ToU32(Colors::Component::Text) };
             else if constexpr(std::is_same_v<T, RigidbodyComponent>)         return { GizmoIcon::RIGIDBODY, ToU32(Colors::Component::Physics) };
             else if constexpr(std::is_same_v<T, CharacterControllerComponent>) return { GizmoIcon::RIGIDBODY, ToU32(Colors::Component::Character) };
@@ -103,6 +109,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, LightComponent>)             return "LightC";
             else if constexpr(std::is_same_v<T, EnvironmentComponent>)       return "EnvironmentC";
             else if constexpr(std::is_same_v<T, RendererSettingsComponent>)  return "RendererSettingsC";
+            else if constexpr(std::is_same_v<T, GIVolumeComponent>)          return "GIVolumeC";
             else if constexpr(std::is_same_v<T, RigidbodyComponent>)         return "RigidbodyC";
             else if constexpr(std::is_same_v<T, BoxColliderComponent>)       return "BoxColliderC";
             else if constexpr(std::is_same_v<T, SphereColliderComponent>)    return "SphereColliderC";
@@ -136,7 +143,7 @@ namespace Surge
         int CountVisibleComponents(Entity e)
         {
             return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, RendererSettingsComponent,
-                                   RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
+                                   GIVolumeComponent, RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
                                    ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ClothComponent, ScriptComponent, TextComponent, UICanvasComponent,
                                    AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent, DontDestroyOnLoadComponent,
                                    CameraFollowComponent, CameraPathComponent, CameraDollyComponent, CameraZoneComponent>(e);
@@ -823,6 +830,7 @@ namespace Surge
             { "Light", "RENDERING", StyleOf<LightComponent>(), &HasComponentOf<LightComponent>, &AddDefault<LightComponent>, nullptr },
             { "Environment", "RENDERING", StyleOf<EnvironmentComponent>(), &HasComponentOf<EnvironmentComponent>, &AddDefault<EnvironmentComponent>, nullptr },
             { "Renderer Settings", "RENDERING", StyleOf<RendererSettingsComponent>(), &HasComponentOf<RendererSettingsComponent>, &AddDefault<RendererSettingsComponent>, nullptr },
+            { "GI Volume", "RENDERING", StyleOf<GIVolumeComponent>(), &HasComponentOf<GIVolumeComponent>, &AddDefault<GIVolumeComponent>, nullptr },
             { "Text", "RENDERING", StyleOf<TextComponent>(), &HasComponentOf<TextComponent>, &AddDefault<TextComponent>, nullptr },
             { "Particle System", "RENDERING", StyleOf<ParticleSystemComponent>(), &HasComponentOf<ParticleSystemComponent>, &AddDefault<ParticleSystemComponent>, nullptr },
             { "Animator", "RENDERING", StyleOf<AnimatorComponent>(), &HasComponentOf<AnimatorComponent>, &AddDefault<AnimatorComponent>, &RequiresMesh },
@@ -941,6 +949,181 @@ namespace Surge
             else
                 drawList->AddRectFilled(min, max, tint, 3.0f);
             drawList->AddRect(min, max, ImGui::GetColorU32(Colors::Tone30), 3.0f, 0, 1.0f);
+        }
+
+        // What the entity draws right now: MeshLodPicker with the blackboard of the view it is seen in (the Game view while playing, else the
+        // active Scene view), one frame old, and the bounds GeometryPass culls and picks with, so it can't disagree with the picture
+        void DrawShownLod(const Entity& entity, const MeshComponent& component, const Mesh& mesh)
+        {
+            Editor* editor = static_cast<Editor*>(Core::GetClient());
+            ViewportManager& viewports = editor->GetViewports();
+            EditorViewport* view = editor->IsPlaying() ? viewports.GetGameView() : nullptr;
+            if(!view)
+                view = viewports.GetActiveSceneView();
+            const RenderGraph* graph = view ? Core::GetRenderer()->GetViewGraph(view->GetViewID()) : nullptr;
+            if(!graph || graph->GetBlackboard().Camera.ScreenHeight < 1.0f)
+            {
+                EditorUI::TString("Showing", "%s", "no view open");
+                return;
+            }
+
+            const FrameBlackboard& blackBoard = graph->GetBlackboard();
+            const String& windowName = view->GetWindowName(); // "Scene (2)###SceneView2"
+            const String viewName = windowName.substr(0, windowName.find("###"));
+            const char* SHOWN_HELP = "What this entity draws right now, seen from the view named here: the Game view while playing, otherwise the Scene view "
+                                     "last hovered. Every part of the model picks on its own, by its distance (Renderer Settings > Level of Detail); parts "
+                                     "narrower than Hide Smaller Than are not drawn at all. "
+                                     "The picture can be a frame ahead of this row.";
+
+            if(!blackBoard.Settings.Lod.Enable)
+            {
+                EditorUI::TString("Showing", "%s", "full detail (LODs off in Renderer Settings)");
+                EditorUI::ItemTooltip(SHOWN_HELP);
+                return;
+            }
+            if(component.FirstPerson && blackBoard.Camera.FirstPerson.Enabled) // As GeometryPass decides it
+            {
+                EditorUI::TString("Showing", "%s", "full detail (first person meshes always are)");
+                EditorUI::ItemTooltip(SHOWN_HELP);
+                return;
+            }
+
+            const MeshLodPicker picker(blackBoard);
+            const Frustum frustum(blackBoard.Camera.ViewProjection);
+            const glm::mat4& world = entity.GetComponent<TransformComponent>().GetTransform();
+
+            // Skinned meshes are culled and picked with their pose's box (the rest pose without an animator), see SceneRendering
+            const AnimatorComponent* animator = mesh.IsSkinned() ? entity.TryGetComponent<AnimatorComponent>() : nullptr;
+            const bool posed = animator && animator->Active && animator->Runtime.HasPose() && animator->Runtime.GetMesh() == &mesh;
+            const AABB& skinBounds = posed ? animator->Runtime.GetBounds() : mesh.GetRestBounds();
+
+            // A simulated cloth slot draws its own vertices with full detail triangles
+            const ClothComponent* cloth = entity.TryGetComponent<ClothComponent>();
+            const bool hasCloth = cloth && cloth->Active && cloth->Runtime.IsValid();
+
+            std::array<Uint, SubmeshLods::MAX + 1> parts = {};
+            Uint offScreen = 0;
+            Uint tooSmall = 0; // LodSettings::MinPixelSize: not drawn, like off screen
+            for(const Submesh& submesh : mesh.GetSubmeshes())
+            {
+                const glm::mat4 transform = mesh.IsSkinned() ? world : world * submesh.Transform;
+                const AABB& bounds = mesh.IsSkinned() ? skinBounds : submesh.BoundingBox;
+                if(!frustum.IntersectsAABB(bounds, transform))
+                {
+                    offScreen++;
+                    continue;
+                }
+                if(!(component.FirstPerson && blackBoard.Camera.FirstPerson.Enabled) && picker.IsTooSmall(bounds, transform))
+                {
+                    tooSmall++;
+                    continue;
+                }
+                const bool clothPart = hasCloth && (cloth->MaterialSlot < 0 || static_cast<Uint>(cloth->MaterialSlot) == submesh.MaterialIndex);
+                parts[clothPart ? 0 : picker.Pick(submesh, bounds, transform)]++;
+            }
+
+            constexpr std::array<const char*, SubmeshLods::MAX + 1> NAMES = { "full detail", "level 1 (1/2)", "level 2 (1/4)", "level 3 (1/8)" };
+            String text;
+            const Uint shownParts = parts[0] + parts[1] + parts[2] + parts[3];
+            if(shownParts == 0 && tooSmall > 0)
+                text = std::format("too small to draw in {} (under {:.1f} px)", viewName, blackBoard.Settings.Lod.MinPixelSize);
+            else if(shownParts == 0)
+                text = std::format("off screen in {}", viewName);
+            else
+            {
+                const bool oneLevel = std::count(parts.begin(), parts.end(), 0u) == static_cast<std::ptrdiff_t>(parts.size() - 1);
+                for(Uint lod = 0; lod <= SubmeshLods::MAX; lod++)
+                {
+                    if(parts[lod] == 0)
+                        continue;
+                    if(!text.empty())
+                        text += ", ";
+                    text += oneLevel ? String(NAMES[lod]) : std::format("{}: {} part{}", NAMES[lod], parts[lod], parts[lod] == 1 ? "" : "s");
+                }
+                text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(text[0])));
+                if(tooSmall > 0)
+                    text += std::format(", {} too small", tooSmall);
+                if(offScreen > 0)
+                    text += std::format(", {} off screen", offScreen);
+                text += std::format(" in {}", viewName);
+                if(blackBoard.Settings.Lod.ForceLod >= 0)
+                    text += " (forced in Debug Views)";
+            }
+            EditorUI::TString("Showing", "%s", text.c_str());
+            EditorUI::ItemTooltip(SHOWN_HELP);
+        }
+
+        // The model's simpler copies (MeshCooker::BuildLods): triangles drawn per level, its Generate LODs import setting and the level drawn now
+        void DrawMeshLods(const Entity& entity, const MeshComponent& component)
+        {
+            const Ref<Mesh> mesh = component.MeshAsset.As<Mesh>();
+            AssetManager* am = Core::GetAssetManager();
+            const AssetID id = mesh->GetID();
+            if(HasFlag(am->GetMetadata(id).Flags, AssetFlags::MEMORY))
+                return; // Built-in shapes are a few hundred triangles at most: none
+
+            // The setting is the model's .import file: read again only when another mesh shows (or this one was reloaded), never per frame
+            static uint64_t sCachedSerial = 0;
+            static bool sGenerate = true;
+            if(sCachedSerial != mesh->GetSerial())
+            {
+                sCachedSerial = mesh->GetSerial();
+                sGenerate = AssetDatabase::Get().GetImportSettings(id).GenerateLods;
+            }
+
+            Uint levels = 0;
+            std::array<uint64_t, SubmeshLods::MAX + 1> triangles = {}; // A part without a level draws its simplest one there
+            for(const Submesh& submesh : mesh->GetSubmeshes())
+            {
+                levels = std::max(levels, submesh.Lods.Count);
+                for(Uint lod = 0; lod <= SubmeshLods::MAX; lod++)
+                    triangles[lod] += submesh.GetLodIndexCount(std::min(lod, submesh.Lods.Count)) / 3;
+            }
+
+            bool generate = sGenerate;
+            const bool playing = static_cast<Editor*>(Core::GetClient())->IsPlaying();
+            ImGui::BeginDisabled(playing);
+            const bool changed = EditorUI::TCheckbox("Generate LODs", &generate);
+            ImGui::EndDisabled();
+            EditorUI::TRowHelp("Simpler copies of this model that far away entities draw instead (Renderer Settings > Level of Detail). Made when the model "
+                               "is imported: half, a quarter and an eighth of the triangles of every part with at least 512. Turn it off for a model whose "
+                               "copies look wrong from afar, it then always draws in full detail.\n\nChanging it imports the model again, for every entity "
+                               "using it. Not while playing.",
+                               generate, true);
+            if(changed)
+            {
+                ImportSettings settings = AssetDatabase::Get().GetImportSettings(id);
+                settings.GenerateLods = generate;
+                if(AssetDatabase::Get().SetImportSettings(id, settings)) // Re-cooks it
+                {
+                    // Holders of the old mesh keep it until they load it again: the scene's Mesh components move to the new one
+                    if(Ref<Mesh> reloaded = am->Load<Mesh>(id))
+                    {
+                        if(Scene* scene = Core::GetSceneManager()->GetActiveScene())
+                        {
+                            for(auto [entity, meshComponent] : scene->GetRegistry().view<MeshComponent>().each())
+                            {
+                                if(meshComponent.MeshAsset && meshComponent.MeshAsset->GetID() == id)
+                                    meshComponent.MeshAsset = reloaded;
+                            }
+                        }
+                    }
+                }
+                sCachedSerial = 0;
+                return; // The rows below would show the old mesh
+            }
+
+            if(levels == 0)
+                EditorUI::TString("Triangles", "%llu (%s)", static_cast<unsigned long long>(triangles[0]), sGenerate ? "no part is large enough for LODs" : "LODs off");
+            else
+            {
+                String text = std::format("{}", triangles[0]);
+                for(Uint lod = 1; lod <= levels; lod++)
+                    text += std::format(" > {}", triangles[lod]);
+                EditorUI::TString("Triangles", "%s", text.c_str());
+                EditorUI::ItemTooltip("Full detail, then every simpler copy (Renderer Settings > Debug Views > Force LOD shows them)");
+                DrawShownLod(entity, component, *mesh);
+            }
         }
 
         void DrawMaterialSlots(Ref<Mesh> mesh)
@@ -1503,7 +1686,7 @@ namespace Surge
         if(entity.HasComponent<MeshComponent>())
         {
             MeshComponent& component = entity.GetComponent<MeshComponent>();
-            DrawComponent<MeshComponent>(entity, "Mesh", [&component]() {
+            DrawComponent<MeshComponent>(entity, "Mesh", [&component, &entity]() {
                 DrawAssetDropSlot<Mesh>("Mesh", component.MeshAsset, AssetType::MESH, "None (Mesh)");
                 if(!component.MeshAsset)
                     return;
@@ -1515,6 +1698,18 @@ namespace Surge
                 EditorUI::THint("For the player's own hands and weapon. The Game view draws them in front of the world with the camera's First Person FOV, steady while it shakes, "
                                 "never culled and without a shadow. Scene views show them like any mesh. Turn them off (MeshC.Active) while another camera is on screen",
                                 Colors::TextMuted, 14.0f, "Hint");
+                const Mesh* mesh = component.MeshAsset.As<Mesh>().Raw();
+                const bool tracedByGI = mesh && !mesh->IsSkinned() && !component.FirstPerson;
+                ImGui::BeginDisabled(!tracedByGI);
+                EditorUI::TProperty<bool>("Affects GI", &component.AffectsGI);
+                ImGui::EndDisabled();
+                EditorUI::TRowHelp("Whether this mesh blocks and bounces the real-time GI light inside a GI Volume (desktop). Walls, floors, doors and big props should; "
+                                   "turn it off for small clutter, it saves tracing time. Moving it is fine: doors block light as soon as they move. "
+                                   "With Drop Shadow off it still bounces light but lets the sun's and the lamps' light through, like its shadow: "
+                                   "turn Drop Shadow off on a lamp's glass or shade, or it keeps that lamp's light out of the GI. "
+                                   "Animated (skinned) meshes, cloth and first person meshes never take part, they are only lit. Lua: MeshC.AffectsGI",
+                                   component.AffectsGI, true);
+                DrawMeshLods(entity, component);
                 DrawMaterialSlots(component.MeshAsset.As<Mesh>());
             });
         }
@@ -1569,6 +1764,60 @@ namespace Surge
             RendererSettingsComponent& component = entity.GetComponent<RendererSettingsComponent>();
             DrawComponent<RendererSettingsComponent>(entity, "Renderer Settings", [&component, &entity, this]() {
                 mRendererSettings.Draw(entity, component);
+            });
+        }
+
+        if(entity.HasComponent<GIVolumeComponent>())
+        {
+            GIVolumeComponent& component = entity.GetComponent<GIVolumeComponent>();
+            DrawComponent<GIVolumeComponent>(entity, "GI Volume", [&component, &entity]() {
+                EditorUI::TDragVec("Size", component.Size, 0.1f, 0.1f, 10000.0f, "%.1f m");
+                EditorUI::TRowHelp("The box the light probes fill, in meters, centered on this entity (its rotation and scale are ignored). Fit it around the level, "
+                                   "a little bigger than where the player can go: outside it surfaces get the sky's flat light again. A bigger box at the same "
+                                   "quality spreads the probes further apart. Lua: GIVolumeC.Size",
+                                   component.Size, glm::vec3(24.0f, 8.0f, 24.0f));
+                component.Size = glm::max(component.Size, glm::vec3(0.1f));
+                EditorUI::TDragFloat("Intensity", &component.Intensity, 0.01f, 0.0f, 8.0f);
+                EditorUI::TRowHelp("How strong the bounced light is on surfaces. 1 is physically right, more gives a brighter, stylized look. "
+                                   "Direct light and shadows don't change. Lua: GIVolumeC.Intensity",
+                                   component.Intensity, 1.0f);
+
+                // Why the probes don't run, or what they are
+                const Renderer* renderer = Core::GetRenderer();
+                const RenderSettings& settings = renderer->GetRenderGraphBlackBoard().Settings;
+                const GIStats& stats = renderer->GetGIStats();
+                if(renderer->GetRenderProfile() == RenderProfile::MOBILE)
+                    EditorUI::THint("The Mobile profile has no GI: phones keep the sky's light. Preview the Desktop profile (Renderer Settings) to see it", Colors::TextMuted, 14.0f, "Hint");
+                else if(ResolveShadingModel(settings.Lighting.Shading) != ShadingModel::FULL_PBR)
+                    EditorUI::THint("GI needs Full PBR shading (Renderer Settings > Lighting)", Colors::Warning, 14.0f, "Hint");
+                else if(!settings.GI.Enable)
+                    EditorUI::THint("Global Illumination is off in this scene's Renderer Settings", Colors::Warning, 14.0f, "Hint");
+                else if(renderer->GetGIQuality() == GIQuality::OFF)
+                    EditorUI::THint("This computer's GI quality is Off (an integrated GPU). Pick one in Renderer Settings > Global Illumination to preview it", Colors::Warning, 14.0f, "Hint");
+                else if(stats.Active && component.Active)
+                {
+                    const String text = std::format("{} x {} x {} probes ({}), {:.2f} m apart. One volume at a time: the scene's first active one. Turning another on "
+                                                    "(Lua: GIVolumeC.Active) moves the GI there, its probes start over and settle in a second or two",
+                                                    stats.ProbeCounts.x, stats.ProbeCounts.y, stats.ProbeCounts.z, stats.ProbeCount,
+                                                    std::min(stats.ProbeSpacing.x, std::min(stats.ProbeSpacing.y, stats.ProbeSpacing.z)));
+                    EditorUI::THint(text.c_str(), Colors::TextMuted, 14.0f, "Probes");
+                }
+
+                // The scene's Renderer Settings debug view (never saved), here too: the volume is where one looks for its probes
+                Scene* scene = entity.GetScene();
+                auto settingsView = scene->GetRegistry().view<RendererSettingsComponent>();
+                const entt::entity settingsEntity = scene->FindSceneWide(settingsView, [&settingsView](entt::entity e) { return settingsView.get<RendererSettingsComponent>(e).Active; });
+                if(settingsEntity != entt::null)
+                {
+                    RenderSettings& profile = settingsView.get<RendererSettingsComponent>(settingsEntity).GetProfileSettings(renderer->GetRenderProfile());
+                    ImGui::BeginDisabled(!stats.Active);
+                    EditorUI::TCheckbox("Show Probes", &profile.GI.ShowProbes);
+                    EditorUI::TRowHelp("Draws the light probes as small balls. Each side of a ball shows the light its probe learned arrives from that direction: "
+                                       "a probe next to a red wall is red on that side, one in a dark room is black. Pink balls are inside walls or floors "
+                                       "(surfaces ignore them), black ones haven't been traced yet.\n\nThe same switch as Renderer Settings > Debug Views > "
+                                       "Show GI Probes, never saved. Lua: GI.ShowProbes");
+                    ImGui::EndDisabled();
+                }
             });
         }
 

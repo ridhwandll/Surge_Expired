@@ -141,7 +141,8 @@ namespace Surge
     {
         NONE = 0,
         OCCLUDER = BIT(0),            // Rasterized into the occlusion buffer (its mesh has a cooked occluder proxy)
-        FIRST_PERSON = BIT(1)         // Drawn through FrameCamera::FirstPerson, in front of the world
+        FIRST_PERSON = BIT(1),        // Drawn through FrameCamera::FirstPerson, in front of the world
+        SKIP_GI = BIT(2)              // Left out of the GI trace scene (MeshComponent::AffectsGI off): lit by the probes, never blocks or bounces light
     };
     MAKE_BIT_ENUM(MeshSubmitFlags, uint8_t);
 
@@ -163,6 +164,15 @@ namespace Surge
         bool IsCloth() const { return ClothVertex != INVALID_CLOTH_VERTEX; }
         bool IsFirstPerson() const { return Flags & MeshSubmitFlags::FIRST_PERSON; }
         bool Draws(Uint materialIndex) const { return MaterialSlot == NO_MATERIAL_SLOT || (static_cast<Uint>(MaterialSlot) == materialIndex) == IsCloth(); }
+    };
+
+    // Pushed by Renderer::SubmitGIVolume() (the scene's first active GIVolumeComponent): the box the GI probes fill, axis aligned
+    struct GIVolumeSubmit
+    {
+        bool Active = false;
+        glm::vec3 Center = glm::vec3(0.0f);
+        glm::vec3 Size = glm::vec3(0.0f);
+        float Intensity = 1.0f;
     };
 
     struct ClothVertexRange // Pushed by Renderer::SubmitCloth(), the component's cloth owns the vertices
@@ -268,6 +278,7 @@ namespace Surge
     struct FrameSubmissions
     {
         Environnment Env;
+        GIVolumeSubmit GIVolume; // Main graph only, reset by BeginFrame
         bool HasDirectionalLight = false;
         glm::vec3 DirectionalLightDir = { 0.0f, -1.0f, 0.0f };
 

@@ -15,6 +15,7 @@
 #include "Surge/Utility/Platform.hpp"
 #include "Surge/Core/Raptor/Reader.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <chrono>
 
@@ -1381,6 +1382,17 @@ namespace Surge
         mStats.RHIVersion = std::format("Vulkan Version: {}.{}.{}", major, minor, patch);
         
         mStats.VendorName = GetVendorName(props.vendorID);
+        mStats.IntegratedGPU = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+
+        VkPhysicalDeviceMemoryProperties memoryProps;
+        vkGetPhysicalDeviceMemoryProperties(mDevice.GetGPU(), &memoryProps);
+        VkDeviceSize largestHeap = 0;
+        for(Uint i = 0; i < memoryProps.memoryHeapCount; i++)
+        {
+            if(memoryProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                largestHeap = std::max(largestHeap, memoryProps.memoryHeaps[i].size);
+        }
+        mStats.DedicatedMemoryMB = static_cast<Uint>(largestHeap / (1024ull * 1024ull));
         mIsTileBasedGPU = props.vendorID == 0x13B5 || props.vendorID == 0x5143 || props.vendorID == 0x1010; // Mali, Adreno, PowerVR
     }
 

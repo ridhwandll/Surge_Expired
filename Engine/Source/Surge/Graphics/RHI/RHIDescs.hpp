@@ -22,6 +22,9 @@ namespace Surge
         uint64_t UsedGPUMemory;
         uint64_t TotalAllowedGPUMemory;
 
+        bool IntegratedGPU = false; // Shares the system's memory (laptops' iGPUs, every phone)
+        Uint DedicatedMemoryMB = 0; // Largest device local heap, what quality presets pick from (GlobalIllumination::PickQuality)
+
         void Reset()
         {
             DrawCalls = 0;

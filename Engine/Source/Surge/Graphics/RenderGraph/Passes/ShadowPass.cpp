@@ -314,7 +314,7 @@ namespace Surge
                 if(!IntersectsBox(casterFrustum, caster.Center, caster.Extents))
                     continue;
 
-                mDrawItems.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, i, caster.Variant, caster.ClothVertex });
+                mDrawItems.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, i, caster.Variant, caster.ClothVertex, caster.Lod });
                 const float casterNear = glm::dot(depthAxis, caster.Center) + depthOffset - glm::dot(glm::abs(depthAxis), caster.Extents);
                 nearestCaster = std::min(nearestCaster, casterNear);
             }
@@ -345,6 +345,7 @@ namespace Surge
                 if(a.Cutout != b.Cutout) return a.Cutout < b.Cutout;
                 if(a.Mesh_ != b.Mesh_) return a.Mesh_ < b.Mesh_;
                 if(a.SubmeshIndex != b.SubmeshIndex) return a.SubmeshIndex < b.SubmeshIndex;
+                if(a.Lod != b.Lod) return a.Lod < b.Lod;
                 return a.ClothVertex < b.ClothVertex;
             });
 
@@ -365,11 +366,11 @@ namespace Surge
                     mInstanceData.push_back(caster.Transform);
                 }
 
-                if(!draws.empty() && draws.back().Mesh_ == item.Mesh_ && draws.back().SubmeshIndex == item.SubmeshIndex && draws.back().Cutout == item.Cutout && draws.back().Variant == item.Variant &&
-                   draws.back().ClothVertex == item.ClothVertex)
+                if(!draws.empty() && draws.back().Mesh_ == item.Mesh_ && draws.back().SubmeshIndex == item.SubmeshIndex && draws.back().Lod == item.Lod && draws.back().Cutout == item.Cutout &&
+                   draws.back().Variant == item.Variant && draws.back().ClothVertex == item.ClothVertex)
                     draws.back().InstanceCount++;
                 else
-                    draws.push_back({ item.Mesh_, item.Cutout, item.SubmeshIndex, instanceIndex, 1, item.Variant, item.ClothVertex });
+                    draws.push_back({ item.Mesh_, item.Cutout, item.SubmeshIndex, instanceIndex, 1, item.Variant, item.ClothVertex, item.Lod });
             }
             mCascadeVisible[cascade] = static_cast<Uint>(mDrawItems.size());
         }

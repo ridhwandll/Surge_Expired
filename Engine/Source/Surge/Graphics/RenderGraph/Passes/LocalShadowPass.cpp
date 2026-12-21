@@ -267,6 +267,7 @@ namespace Surge
             // An animated caster moves in place: its pose isn't in the hash, so a skinned mesh in range redraws the light every frame
             HashBytes(hash, &caster.Mesh_, sizeof(caster.Mesh_));
             HashBytes(hash, &caster.SubmeshIndex, sizeof(caster.SubmeshIndex));
+            HashBytes(hash, &caster.Lod, sizeof(caster.Lod)); // A level switch as the camera moves redraws the light once
             HashBytes(hash, &caster.Transform, sizeof(caster.Transform));
             HashBytes(hash, &caster.Variant, sizeof(caster.Variant));
             HashBytes(hash, &caster.ClothVersion, sizeof(caster.ClothVersion)); // Stays the same while a cloth rests
@@ -334,7 +335,7 @@ namespace Surge
                     mSkinnedInstanceData.push_back({ caster.Transform, caster.SkinOffset, {} });
                 else
                     mInstanceData.push_back(caster.Transform);
-                mDraws.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, instance, 1, caster.Variant, caster.ClothVertex });
+                mDraws.push_back({ caster.Mesh_, caster.Cutout, caster.SubmeshIndex, instance, 1, caster.Variant, caster.ClothVertex, caster.Lod });
             }
             tile.DrawCount = static_cast<Uint>(mDraws.size()) - tile.FirstDraw;
             mTileDraws.push_back(tile);

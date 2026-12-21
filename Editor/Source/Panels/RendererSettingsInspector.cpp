@@ -111,12 +111,14 @@ namespace Surge
         section("LocalShadows", &RendererSettingsInspector::DrawLocalShadows);
         section("AmbientOcclusion", &RendererSettingsInspector::DrawAmbientOcclusion);
         section("Reflections", &RendererSettingsInspector::DrawReflections);
+        section("GlobalIllumination", &RendererSettingsInspector::DrawGlobalIllumination);
         section("Bloom", &RendererSettingsInspector::DrawBloom);
         section("PostProcess", &RendererSettingsInspector::DrawPostProcess);
         section("ColorGrading", &RendererSettingsInspector::DrawColorGrading);
         section("AntiAliasing", &RendererSettingsInspector::DrawAntiAliasing);
         section("ParticlesAnimation", &RendererSettingsInspector::DrawParticlesAnimation);
         section("Occlusion", &RendererSettingsInspector::DrawOcclusion);
+        section("Lod", &RendererSettingsInspector::DrawLod);
         section("DebugViews", &RendererSettingsInspector::DrawDebugViews);
     }
 
@@ -579,10 +581,96 @@ namespace Surge
         ImGui::EndDisabled();
     }
 
+    void RendererSettingsInspector::DrawLod(RenderSettings& settings, const RenderSettings& defaults)
+    {
+        LodSettings& lod = settings.Lod;
+        if(!EditorUI::TSection({ .Title = "Level of Detail",
+                                 .Help = "Far away objects draw simpler copies of themselves: fewer triangles for the graphics card, no visible change. "
+                                         "The copies are made when a model is imported (its Generate LODs switch, under the Mesh component, turns them off). "
+                                         "Shadows use the same copy as the object.\n\n"
+                                         "Costs almost nothing on the CPU and saves GPU time in big levels: forests, cities, crowds.",
+                                 .Enabled = &lod.Enable }))
+            return;
+
+        ImGui::BeginDisabled(!lod.Enable);
+        EditorUI::TSliderFloat("Max Pixel Error", &lod.MaxPixelError, LodSettings::MIN_PIXEL_ERROR, LodSettings::MAX_PIXEL_ERROR, "%.2f px", ImGuiSliderFlags_Logarithmic);
+        EditorUI::TRowHelp("How many pixels on screen a simpler copy may differ from the full model before it is used. Smaller keeps full detail "
+                           "longer, larger switches sooner and saves more.\n\n1 is invisible in practice. Raise it on weak devices, lower it if you "
+                           "see objects change shape as you walk.\n\nIn scripts: Lod.MaxPixelError",
+                           lod.MaxPixelError, defaults.Lod.MaxPixelError);
+        EditorUI::TSliderFloat("Hide Smaller Than", &lod.MinPixelSize, 0.0f, LodSettings::MAX_MIN_PIXEL_SIZE, lod.MinPixelSize > 0.0f ? "%.1f px" : "Off");
+        EditorUI::TRowHelp("Parts of models that cover fewer pixels than this on screen are not drawn at all, nor their shadows: far pebbles, "
+                           "bolts, leaves. They would only flicker as single pixels. Measured across the part's bounding sphere, so a long thin "
+                           "pole stays.\n\n0 turns it off. Raise it for cluttered outdoor levels.\n\nIn scripts: Lod.MinPixelSize",
+                           lod.MinPixelSize, defaults.Lod.MinPixelSize);
+        ImGui::EndDisabled();
+    }
+
+    void RendererSettingsInspector::DrawGlobalIllumination(RenderSettings& settings, const RenderSettings&)
+    {
+        GISettings& gi = settings.GI;
+        Renderer* renderer = Core::GetRenderer();
+        const bool fullPBR = UsesFullPBR(settings);
+        const GIStats& stats = renderer->GetGIStats();
+        constexpr std::array<const char*, 5> qualityNames = { "Off", "Low", "Medium", "High", "Ultra" };
+        constexpr std::array<GIQuality, 5> qualities = { GIQuality::OFF, GIQuality::LOW, GIQuality::MEDIUM, GIQuality::HIGH, GIQuality::ULTRA };
+        const GIQuality quality = renderer->GetGIQuality();
+
+        String summary = "Not available";
+        if(fullPBR)
+        {
+            if(!gi.Enable)
+                summary = "Off";
+            else if(quality == GIQuality::OFF)
+                summary = "Off on this computer";
+            else
+                summary = stats.Active ? std::format("{}, {} probes", qualityNames[static_cast<size_t>(quality)], stats.ProbeCount) : String("No GI Volume");
+        }
+        if(!EditorUI::TSection({ .Title = "Global Illumination",
+                                 .Help = "Real-time bounced light. Light probes inside the scene's GI Volume learn how sunlight, sky light and lamps (Point and Spot lights) "
+                                         "bounce off walls and floors: rooms the sky can't see go dark, sunlit floors and lamps light the walls around them, and doors "
+                                         "block light as soon as they move. Up to 64 lamps reaching the volume count, the brightest first. Glowing materials (Emission) "
+                                         "light their surroundings too: a screen, a sign, lava.\n\n"
+                                         "Cost: a fraction of a millisecond to a few on the GPU, set per computer by Quality below (never saved in the scene). "
+                                         "Changes in the light take a moment to settle.\n\nDesktop with Full PBR only.",
+                                 .Summary = summary.c_str(),
+                                 .Enabled = &gi.Enable,
+                                 .Available = fullPBR }))
+            return;
+
+        if(!fullPBR)
+            EditorUI::THint(IsDesktopProfile() ? "Needs General > Shading: Full PBR" : "Desktop only: phones keep the sky's flat light", EditorUI::Colors::Warning);
+        else if(gi.Enable && quality != GIQuality::OFF && !stats.Active)
+            EditorUI::THint("No active GI Volume in this scene: add one (Create > GI Volume) and fit it around the level", EditorUI::Colors::Warning);
+
+        ImGui::BeginDisabled(!fullPBR || !gi.Enable);
+        GIQuality edited = quality;
+        if(EditorUI::TComboValues("Quality", edited, qualityNames, qualities))
+            renderer->SetGIQuality(edited);
+        const GIQuality defaultQuality = renderer->GetDefaultGIQuality();
+        if(EditorUI::TRowHelp("How dense the probes are and how many rays each casts: more is finer bounced light that reacts faster, for more GPU time. "
+                              "This is a setting of this computer, not of the scene: the game picks one from the graphics card at startup (Off on integrated GPUs) "
+                              "and a settings menu can change it with Renderer.SetGIQuality.\n\n"
+                              "Low: 2 m apart, 96 rays. Medium: 1.5 m, 128. High: 1 m, 192. Ultra: 0.75 m, 256.",
+                              edited, defaultQuality))
+            renderer->SetGIQuality(defaultQuality);
+
+        if(stats.Active)
+        {
+            const String emissive = stats.EmissiveMaterials > 0 ? std::format(", {} glowing material{}", stats.EmissiveMaterials, stats.EmissiveMaterials == 1 ? "" : "s") : String();
+            const String text = std::format("{} x {} x {} probes {:.2f} m apart, {} rays each, {} refreshed this frame{}{}", stats.ProbeCounts.x, stats.ProbeCounts.y, stats.ProbeCounts.z,
+                                            std::min(stats.ProbeSpacing.x, std::min(stats.ProbeSpacing.y, stats.ProbeSpacing.z)), stats.RaysPerProbe, stats.ProbesUpdated,
+                                            emissive, stats.Changing ? " (light changing)" : "");
+            EditorUI::THint(text.c_str());
+        }
+        ImGui::EndDisabled();
+    }
+
     void RendererSettingsInspector::DrawDebugViews(RenderSettings& settings, const RenderSettings&)
     {
         const bool fullPBR = UsesFullPBR(settings);
-        const bool anyOn = settings.Shadows.ShowCascades || settings.PostProcess.ShowAOOnly || settings.Occlusion.ShowBuffer || (fullPBR && settings.Lighting.ShowClusters);
+        const bool anyOn = settings.Shadows.ShowCascades || settings.PostProcess.ShowAOOnly || settings.Occlusion.ShowBuffer || settings.Lod.ForceLod >= 0 || (fullPBR && settings.Lighting.ShowClusters) ||
+                           (fullPBR && (settings.GI.ShowIrradiance || settings.GI.ShowProbes));
         if(!EditorUI::TSection({ .Title = "Debug Views",
                                  .Help = "Pictures that show how the renderer works, to find out why something looks wrong or runs slowly. They are never saved with the scene.",
                                  .Summary = anyOn ? "On" : nullptr }))
@@ -607,6 +695,30 @@ namespace Surge
         ImGui::BeginDisabled(!settings.Occlusion.Enable);
         EditorUI::TCheckbox("Show Occlusion", &settings.Occlusion.ShowBuffer);
         EditorUI::TRowHelp("Shows what Occlusion Culling sees, in the Diagnostics panel: Rendering > Stats.");
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!settings.Lod.Enable);
+        constexpr std::array<const char*, 5> lodNames = { "By Distance", "Full Detail", "Level 1 (1/2)", "Level 2 (1/4)", "Level 3 (1/8)" };
+        constexpr std::array<int, 5> lods = { -1, 0, 1, 2, 3 };
+        static_assert(SubmeshLods::MAX == 3, "Force LOD lists every level");
+        EditorUI::TComboValues("Force LOD", settings.Lod.ForceLod, lodNames, lods);
+        EditorUI::TRowHelp("Draws every object with one copy, wherever it is, to see what the simpler copies look like up close. Level 1 has about half "
+                           "the triangles, 2 a quarter, 3 an eighth; a part that has fewer copies shows its simplest. Small parts have none.\n\n"
+                           "The Diagnostics panel (Rendering > Stats) counts the parts drawn with each level. In scripts: Lod.ForceLod");
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!fullPBR);
+        EditorUI::TCheckbox("Show Indirect Light", &settings.GI.ShowIrradiance);
+        EditorUI::TRowHelp("Paints every surface white and lit only by its ambient light: the GI probes inside the GI Volume, the sky outside it. "
+                           "Shows where bounced light reaches, where it leaks and how the probes settle.\n\nNeeds Full PBR. In scripts: GI.ShowIrradiance");
+        ImGui::EndDisabled();
+
+        ImGui::BeginDisabled(!fullPBR);
+        EditorUI::TCheckbox("Show GI Probes", &settings.GI.ShowProbes);
+        EditorUI::TRowHelp("Draws the GI Volume's light probes as small balls. Each side of a ball shows the light its probe learned arrives from that direction: "
+                           "a probe next to a red wall is red on that side, one in a dark room is black. Pink balls are inside walls or floors (surfaces ignore "
+                           "them), black ones haven't been traced yet. Shows where the probes moved to get out of walls and why a corner is too dark or too bright.\n\n"
+                           "Needs Full PBR. In scripts: GI.ShowProbes");
         ImGui::EndDisabled();
     }
 

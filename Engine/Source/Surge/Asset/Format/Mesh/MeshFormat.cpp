@@ -3,11 +3,14 @@
 #include "Surge/Asset/AssetContext.hpp"
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Material/MaterialFormat.hpp"
+#include "Surge/Graphics/RenderGraph/RenderSettings.hpp"
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 
 namespace Surge
 {
-    SURGE_RAPTOR_FIELDS(Submesh, v.BaseVertex, v.BaseIndex, v.MaterialIndex, v.IndexCount, v.VertexCount, v.BoundingBox, v.Transform, v.LocalTransform, v.NodeName, v.MeshName)
+    SURGE_RAPTOR_FIELDS(Submesh, v.BaseVertex, v.BaseIndex, v.MaterialIndex, v.IndexCount, v.VertexCount, v.BoundingBox, v.Transform, v.LocalTransform, v.NodeName, v.MeshName, v.Lods)
     SURGE_RAPTOR_FIELDS(Skeleton, v.NodeNames, v.Parents, v.RestPose, v.PaletteNodes, v.InverseBind, v.PaletteBounds)
     SURGE_RAPTOR_FIELDS(AnimationClip, v.Name, v.Duration, v.SampleRate, v.FrameCount, v.Tracks, v.Translations, v.Rotations, v.Scales)
 }
@@ -17,6 +20,7 @@ namespace Surge::MeshBinary
     SURGE_RAPTOR_RAW(Vertex, 56);
     SURGE_RAPTOR_RAW(Index, 12);
     SURGE_RAPTOR_RAW(AABB, 24);
+    SURGE_RAPTOR_RAW(SubmeshLods, 40);
     SURGE_RAPTOR_RAW(JointPose, 40);
     SURGE_RAPTOR_RAW(VertexSkin, 8);
     SURGE_RAPTOR_RAW(AnimationTrack, 12);
@@ -79,11 +83,37 @@ namespace Surge::MeshBinary
         return true;
     }
 
+    // The draws trust these ranges: whole triangles inside the index buffer, coarser levels never more precise than finer ones
+    static bool IsValidLods(const MeshSpecification& spec)
+    {
+        const uint64_t indexCount = static_cast<uint64_t>(spec.Indices.size()) * 3;
+        for(const Submesh& submesh : spec.Submeshes)
+        {
+            const SubmeshLods& lods = submesh.Lods;
+            if(lods.Count > SubmeshLods::MAX)
+                return false;
+            float previousError = 0.0f;
+            for(Uint i = 0; i < lods.Count; i++)
+            {
+                const SubmeshLod& lod = lods.Levels[i];
+                if(lod.IndexCount == 0 || lod.IndexCount % 3 != 0 || lod.BaseIndex % 3 != 0 || static_cast<uint64_t>(lod.BaseIndex) + lod.IndexCount > indexCount ||
+                   !(lod.Error >= previousError) || !std::isfinite(lod.Error))
+                    return false;
+                previousError = lod.Error;
+            }
+        }
+        return true;
+    }
+
     void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides)
     {
         Uint overrideCount = 0;
         for(const AssetID& id : overrides)
             overrideCount += id.IsValid() ? 1 : 0;
+
+        // MobileSize is only known once the shared part is written: a placeholder, patched below (raw little-endian Uint, see Rapt0R)
+        const size_t start = writer.Size();
+        writer.Write(Uint(0));
 
         writer.Write(spec.Vertices, spec.Indices, spec.Submeshes, static_cast<Uint>(spec.Materials.size()));
         for(const Ref<Material>& mat : spec.Materials)
@@ -101,16 +131,38 @@ namespace Surge::MeshBinary
         if(hasSkeleton)
             writer.Write(spec.Skeleton_, spec.Skin, spec.Clips);
         writer.Write(spec.OccluderPositions, spec.OccluderIndices, spec.OccluderMaterials, spec.VertexColors);
+
+        if(!writer.HasError())
+        {
+            const Uint mobileSize = static_cast<Uint>(writer.Size() - start);
+            std::memcpy(writer.Data() + start, &mobileSize, sizeof(mobileSize));
+        }
+        writer.Write(spec.GIPositions, spec.GIIndices, spec.GIMaterials);
+    }
+
+    bool ReadMobileSize(Rapt0R::Reader reader, Uint& outSize)
+    {
+        return reader.Read(outSize) && outSize >= sizeof(Uint) && outSize <= reader.RemainingBytes() + sizeof(Uint);
     }
 
     bool Read(const AssetContext& context, Rapt0R::Reader& reader, MeshSpecification& outSpec)
     {
+        Uint mobileSize = 0; // Only an Android export reads it (ReadMobileSize)
+        if(!reader.Read(mobileSize))
+            return false;
+
         Uint materialCount = 0;
         if(reader.Read(outSpec.Vertices, outSpec.Indices, outSpec.Submeshes, materialCount) && reader.EnsureElements(materialCount))
         {
             outSpec.Materials.resize(materialCount);
             for(Uint i = 0; i < materialCount && !reader.HasError(); i++)
                 outSpec.Materials[i] = MaterialBinary::Read(context, reader);
+        }
+
+        if(!reader.HasError() && !IsValidLods(outSpec))
+        {
+            Log<Severity::Error>("[MeshBinary] Corrupted LOD ranges!");
+            return false;
         }
 
         Uint overrideCount = 0;
@@ -151,6 +203,23 @@ namespace Surge::MeshBinary
         {
             Log<Severity::Error>("[MeshBinary] Corrupted vertex color section!");
             return false;
+        }
+
+        // (Rid) Desktop only, and cut off by an Android export: phones never read it. GIScene's BVH builder trusts these, checked once here
+        if constexpr(FULL_PBR_AVAILABLE)
+        {
+            if(!reader.HasError() && reader.RemainingBytes() > 0 && reader.Read(outSpec.GIPositions, outSpec.GIIndices, outSpec.GIMaterials))
+            {
+                const size_t positionCount = outSpec.GIPositions.size();
+                const bool valid = outSpec.GIIndices.size() % 3 == 0 && outSpec.GIMaterials.size() == outSpec.GIIndices.size() / 3 &&
+                                   std::all_of(outSpec.GIIndices.begin(), outSpec.GIIndices.end(), [positionCount](uint32_t i) { return i < positionCount; }) &&
+                                   std::all_of(outSpec.GIMaterials.begin(), outSpec.GIMaterials.end(), [materialCount](uint16_t slot) { return slot < materialCount; });
+                if(!valid)
+                {
+                    Log<Severity::Error>("[MeshBinary] Corrupted GI proxy section!");
+                    return false;
+                }
+            }
         }
         return !reader.HasError();
     }
@@ -203,6 +272,19 @@ namespace Surge
             for(const Index& index : outSpec.Indices)
                 outSpec.OccluderIndices.insert(outSpec.OccluderIndices.end(), { index.V1, index.V2, index.V3 });
             outSpec.OccluderMaterials.push_back(0);
+        }
+
+        // Their GI proxy too (a sphere has 2k triangles, still cheap to trace)
+        constexpr size_t MAX_BUILTIN_GI_TRIANGLES = 4096;
+        if(FULL_PBR_AVAILABLE && outSpec.Indices.size() <= MAX_BUILTIN_GI_TRIANGLES)
+        {
+            outSpec.GIPositions.reserve(outSpec.Vertices.size());
+            for(const Vertex& v : outSpec.Vertices)
+                outSpec.GIPositions.push_back(v.Position);
+            outSpec.GIIndices.reserve(outSpec.Indices.size() * 3);
+            for(const Index& index : outSpec.Indices)
+                outSpec.GIIndices.insert(outSpec.GIIndices.end(), { index.V1, index.V2, index.V3 });
+            outSpec.GIMaterials.assign(outSpec.Indices.size(), 0);
         }
 
         outSpec.Materials.emplace_back(Material::Create(renderer, "DefaultMaterial"));

@@ -42,6 +42,8 @@ namespace Surge
                         settings.MaterialOverrides[static_cast<Uint>(index)] = AssetID(id.get<uint64_t>());
                 }
             }
+            if(const auto lods = mesh->find("GenerateLODs"); lods != mesh->end() && lods->is_boolean())
+                settings.GenerateLods = lods->get<bool>();
         }
 
         if(const auto texture = j.find("Texture"); texture != j.end() && texture->is_object())
@@ -74,6 +76,8 @@ namespace Surge
             for(const auto& [slot, id] : settings.MaterialOverrides)
                 overrides[std::to_string(slot)] = id.Get();
         }
+        if(!settings.GenerateLods)
+            j["Mesh"]["GenerateLODs"] = false;
         if(settings.TextureColorSpace != ColorSpace::AUTO)
             j["Texture"]["ColorSpace"] = COLOR_SPACE_NAMES[static_cast<Uint>(settings.TextureColorSpace)];
 

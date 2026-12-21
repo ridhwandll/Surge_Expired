@@ -1,0 +1,118 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// (Rid) Real-time GI probes (GlobalIllumination.cpp, DDGI: Majercik et al. 2019): what every DDGI shader shares before it declares its
+// resources. The uniform blocks' member lists (C++ mirrors in GlobalIllumination.hpp, std140), the atlas layout, octahedral mapping and the
+// ray pattern. A probe is a tile in two atlases: irradiance (8x8 texels: 6x6 octahedral directions + a 1 texel border copied from across the
+// octahedron's edges, so bilinear filtering wraps around it) and distance (16x16: mean distance and mean squared distance to the nearest
+// surface in that direction, for the visibility test). Probe p's tile is (p % tiles per row, p / tiles per row) in both, its data texel too
+
+const uint DDGI_IRRADIANCE_TILE = 8u;
+const uint DDGI_IRRADIANCE_INTERIOR = 6u;
+const uint DDGI_DISTANCE_TILE = 16u;
+const uint DDGI_DISTANCE_INTERIOR = 14u;
+const uint DDGI_MAX_RAYS = 256u;
+const uint DDGI_FIXED_RAYS = 32u; // Per probe after its turned rays: never turned, distance only, for relocation and the inside test
+const float DDGI_MISS_DISTANCE = 65000.0; // A ray that hit nothing (fits the ray image's fp16)
+
+// DDGIVolumeUBO: the volume, read by the trace, the blend and the Full PBR fragment
+//   Origin  xyz: home of probe (0, 0, 0), w: Intensity (scales the probes' light on surfaces, not the bounces)
+//   Spacing xyz: between probes, w: 1 = active
+//   Counts  xyz: probes per axis, w: tiles per atlas row
+//   BoxMin  xyz: the GI Volume's box, w: distance outside it over which the probes fade into the sky's light
+//   BoxMax  xyz, w: self shadow bias (world units)
+//   Atlas   xy: 1 / irradiance atlas size, zw: 1 / distance atlas size
+//   Debug   x: 1 = surfaces show only the ambient light (GISettings::ShowIrradiance)
+#define DDGI_VOLUME_MEMBERS \
+    vec4 Origin;            \
+    vec4 Spacing;           \
+    uvec4 Counts;           \
+    vec4 BoxMin;            \
+    vec4 BoxMax;            \
+    vec4 Atlas;             \
+    vec4 Debug;
+
+// DDGIUpdateUBO: one frame's probe update, read by the trace and the blend
+//   RayRotation0..2 xyz: rows of this frame's random rotation of the ray pattern
+//   Sun             xyz: toward the sun, w: longest ray
+//   SunColor        rgb: color x intensity (0 = no sun), w: environment map mip for missed rays
+//   SkyAmbient      rgb: ambient colors (sky), w: >= 0 = missed rays read the environment map scaled by it (Sky Light), < 0 = the ambient colors
+//   HorizonAmbient  rgb, w: hysteresis (how much of its old value a probe keeps)
+//   GroundAmbient   rgb, w: bounce (scales the light hits receive from the probes)
+//   Rays            x: turned rays per probe (DDGI_FIXED_RAYS follow them in the ray image), y: first probe of this frame, z: probes this frame,
+//                   w: probe count
+//   Params          x: frame (random seed), y: instance count
+//   Relocation      x: closest a surface may come to a probe, y: share of backface hits that puts a probe inside geometry
+#define DDGI_UPDATE_MEMBERS \
+    vec4 RayRotation0;      \
+    vec4 RayRotation1;      \
+    vec4 RayRotation2;      \
+    vec4 Sun;               \
+    vec4 SunColor;          \
+    vec4 SkyAmbient;        \
+    vec4 HorizonAmbient;    \
+    vec4 GroundAmbient;     \
+    uvec4 Rays;             \
+    uvec4 Params;           \
+    vec4 Relocation;
+
+vec2 DDGISignNotZero(vec2 v)
+{
+    return vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+}
+
+// Unit direction -> [-1, 1]^2, the lower hemisphere folded over the corners
+vec2 DDGIOctEncode(vec3 n)
+{
+    vec2 p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z < 0.0)
+        p = (1.0 - abs(p.yx)) * DDGISignNotZero(p);
+    return p;
+}
+
+vec3 DDGIOctDecode(vec2 p)
+{
+    vec3 n = vec3(p, 1.0 - abs(p.x) - abs(p.y));
+    if (n.z < 0.0)
+        n.xy = (1.0 - abs(n.yx)) * DDGISignNotZero(n.xy);
+    return normalize(n);
+}
+
+// Direction at the center of interior texel 'texel' (0 .. interior - 1) of a tile
+vec3 DDGITexelDirection(uvec2 texel, uint interior)
+{
+    return DDGIOctDecode((vec2(texel) + 0.5) / float(interior) * 2.0 - 1.0);
+}
+
+// The interior texel (1 .. tile - 2) a tile texel shows: itself, or for a border texel its neighbor across the octahedron's edge
+uvec2 DDGIBorderSource(uvec2 texel, uint tile)
+{
+    uint last = tile - 1u;
+    bool left = texel.x == 0u;
+    bool right = texel.x == last;
+    bool top = texel.y == 0u;
+    bool bottom = texel.y == last;
+    if ((left || right) && (top || bottom))
+        return uvec2(left ? tile - 2u : 1u, top ? tile - 2u : 1u);
+    if (top || bottom)
+        return uvec2(last - texel.x, top ? 1u : tile - 2u);
+    if (left || right)
+        return uvec2(left ? 1u : tile - 2u, last - texel.y);
+    return texel;
+}
+
+// Ray 'ray' of 'rayCount' spread evenly over the sphere (spherical Fibonacci). The fixed rays use it as is
+vec3 DDGIFibonacciDirection(uint ray, uint rayCount)
+{
+    const float GOLDEN_RATIO = 1.61803398875;
+    float index = float(ray);
+    float phi = 6.28318530718 * fract(index * (GOLDEN_RATIO - 1.0));
+    float cosTheta = 1.0 - (2.0 * index + 1.0) / float(rayCount);
+    float sinTheta = sqrt(clamp(1.0 - cosTheta * cosTheta, 0.0, 1.0));
+    return vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+}
+
+// The same, turned by this frame's rotation so the probes see new directions every update. The trace and the blend compute the same directions
+vec3 DDGIRayDirection(uint ray, uint rayCount, vec3 row0, vec3 row1, vec3 row2)
+{
+    vec3 direction = DDGIFibonacciDirection(ray, rayCount);
+    return normalize(vec3(dot(row0, direction), dot(row1, direction), dot(row2, direction)));
+}

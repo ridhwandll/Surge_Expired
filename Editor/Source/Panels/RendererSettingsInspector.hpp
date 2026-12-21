@@ -29,6 +29,8 @@ namespace Surge
         void DrawAntiAliasing(RenderSettings& settings, const RenderSettings& defaults);
         void DrawParticlesAnimation(RenderSettings& settings, const RenderSettings& defaults);
         void DrawOcclusion(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawLod(RenderSettings& settings, const RenderSettings& defaults);
+        void DrawGlobalIllumination(RenderSettings& settings, const RenderSettings& defaults);
         void DrawDebugViews(RenderSettings& settings, const RenderSettings& defaults);
 
     private:

@@ -8,12 +8,30 @@
 #include "Surge/Graphics/Animation/AnimationClip.hpp"
 #include "Material.hpp"
 #include "DefaultMeshes.hpp"
+#include <array>
 
 namespace Surge
 {
     class Renderer;
     class GraphicsRHI;
     class AssetManager;
+
+    // (Rid) A simpler copy of a submesh (level of detail aka LOD), made by MeshCooker: its own triangles over the submesh's vertices, stored in the
+    // index buffer after every submesh's full detail triangles, so GetIndices() and everything reading submesh ranges (physics, picking,
+    // cloth, the proxies) only ever see full detail
+    struct SubmeshLod
+    {
+        Uint BaseIndex = 0;
+        Uint IndexCount = 0;
+        float Error = 0.0f; // How far it strays from full detail at most, in the submesh's vertex units (its surface, plus its normals' turn x 0.5 x size)
+    };
+
+    struct SubmeshLods
+    {
+        static constexpr Uint MAX = 3;
+        Uint Count = 0;
+        std::array<SubmeshLod, MAX> Levels = {}; // Coarser and with a larger Error with every level
+    };
 
     struct Submesh
     {
@@ -28,6 +46,19 @@ namespace Surge
         glm::mat4 Transform;
         glm::mat4 LocalTransform;
         String NodeName, MeshName;
+        SubmeshLods Lods;
+
+        // lod 0 = full detail, 1 to Lods.Count = the simpler copies
+        Uint GetLodBaseIndex(Uint lod) const
+        {
+            SG_ASSERT(lod <= Lods.Count, "LOD out of range!");
+            return lod == 0 ? BaseIndex : Lods.Levels[lod - 1].BaseIndex;
+        }
+        Uint GetLodIndexCount(Uint lod) const
+        {
+            SG_ASSERT(lod <= Lods.Count, "LOD out of range!");
+            return lod == 0 ? IndexCount : Lods.Levels[lod - 1].IndexCount;
+        }
     };
 
     struct MeshSpecification
@@ -50,6 +81,12 @@ namespace Surge
         Vector<glm::vec3> OccluderPositions;
         Vector<uint32_t> OccluderIndices; // 3 per triangle
         Vector<Uint> OccluderMaterials;   // Material slots of the submeshes it was made from, all SOLID when it was
+
+        // (Rid) Real-time GI trace proxy (Graphics/GI, desktop only): every submesh in model space, simplified by MeshCooker, the material slot of
+        // each triangle. Empty for skinned meshes, Mesh drops it where !FULL_PBR_AVAILABLE
+        Vector<glm::vec3> GIPositions;
+        Vector<uint32_t> GIIndices;    // 3 per triangle, every index < GIPositions count
+        Vector<uint16_t> GIMaterials;  // One per triangle, every slot < material count
     };
 
     class Mesh : public Asset
@@ -84,6 +121,13 @@ namespace Surge
         const Vector<glm::vec3>& GetOccluderPositions() const { return mOccluderPositions; }
         const Vector<uint32_t>& GetOccluderIndices() const { return mOccluderIndices; }
         const AABB& GetOccluderBounds() const { return mOccluderBounds; } // Model space, valid with a proxy
+
+        // GI trace proxy (GIScene builds its BVH once per mesh). Empty on Android, for skinned meshes and meshes cooked before it existed
+        bool HasGIProxy() const { return !mGIIndices.empty(); }
+        uint64_t GetSerial() const { return mSerial; } // Unique per Mesh object ever created: caches keyed by the pointer check it (a reload can reuse the address)
+        const Vector<glm::vec3>& GetGIPositions() const { return mGIPositions; }
+        const Vector<uint32_t>& GetGIIndices() const { return mGIIndices; }
+        const Vector<uint16_t>& GetGIMaterials() const { return mGIMaterials; }
 
         // Model space position of a vertex as drawn without an animator: skinned with the rest palette, or through its submesh node
         glm::vec3 GetRestPosition(const Submesh& submesh, Uint vertexIndex) const;
@@ -130,6 +174,11 @@ namespace Surge
         Vector<uint32_t> mOccluderIndices;
         Vector<Uint> mOccluderMaterials;
         AABB mOccluderBounds;
+
+        Vector<glm::vec3> mGIPositions;
+        Vector<uint32_t> mGIIndices;
+        Vector<uint16_t> mGIMaterials;
+        uint64_t mSerial;
 
         Vector<Submesh> mSubmeshes;
         Skeleton mSkeleton;

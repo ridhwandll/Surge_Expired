@@ -47,6 +47,20 @@ layout(std140, set = 2, binding = 10) uniform ClusterUBO
     uvec4 Grid;       // xyz: tiles x, tiles y, slices. w: 1 = heat map of the lights per cluster
 } uCluster;
 
+// (Rid) Real-time GI (GlobalIllumination.cpp): the probes of the scene's GI Volume. Inside it they replace the sky's diffuse light, outside
+// they fade back to it. Inactive (Spacing.w = 0, 1x1 placeholders) without a volume, on isolated views and while GI is off
+#include "Include/DDGIVolume.glsli"
+layout(std140, set = 2, binding = 11) uniform DDGIVolumeUBO
+{
+    DDGI_VOLUME_MEMBERS
+} uDDGI;
+layout(set = 2, binding = 12) uniform sampler2D uDDGIIrradiance;
+layout(set = 2, binding = 13) uniform sampler2D uDDGIDistance;
+layout(set = 2, binding = 14) uniform sampler2D uDDGIProbeData;
+#define DDGI_SAMPLE_PROBES
+#define DDGI_LOAD_PROBE(texel) texelFetch(uDDGIProbeData, texel, 0)
+#include "Include/DDGI.glsli"
+
 const float PI = 3.14159265;
 const float MIN_PERCEPTUAL_ROUGHNESS = 0.045; // GGX alpha 0.002: a perfect mirror would make D infinite
 const float SPECULAR_AA_VARIANCE = 0.15;     // Screen space filter width (sigma^2) of the normal variance, Filament's defaults
@@ -139,7 +153,14 @@ float SpecularOcclusion()
     return clamp(pow(gPixel.NdotV + gPixel.Occlusion, exp2(-16.0 * alpha - 1.0)) - 1.0 + gPixel.Occlusion, 0.0, 1.0);
 }
 
-// Ambient light: diffuse from the irradiance map (or the ambient colors), reflections from the prefiltered environment map
+vec3 gAmbientIrradiance; // What EvaluateIBL lit the diffuse with (GISettings::ShowIrradiance shows it)
+
+float Luminance(vec3 color)
+{
+    return dot(color, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// Ambient light: diffuse from the GI probes, the irradiance map or the ambient colors; reflections from the prefiltered environment map
 vec3 EvaluateIBL()
 {
     vec3 N = gPixel.N;
@@ -150,6 +171,27 @@ vec3 EvaluateIBL()
         irradiance = textureLod(uIrradianceMap, N, 0.0).rgb * uLights.DiffuseFromEnvironment;
     else
         irradiance = HemisphereAmbient(N);
+
+    // The probes know where the sky is hidden and what the light bounced off. Where they are darker than the sky, its reflections dim
+    // by as much (a brass lamp in a cave doesn't mirror daylight)
+    float reflectionScale = 1.0;
+    if (uDDGI.Spacing.w > 0.5)
+    {
+        float volumeWeight = DDGIVolumeWeight(vInput.WorldPos);
+        if (volumeWeight > 0.0)
+        {
+            float weightSum;
+            vec3 probes = DDGIGetIrradiance(vInput.WorldPos, gPixel.GeometricNormal, N, gPixel.V, weightSum) * uDDGI.Origin.w;
+            if (weightSum > 0.0)
+            {
+                float skyLuminance = Luminance(irradiance);
+                float dim = skyLuminance > 1e-4 ? clamp(Luminance(probes) / skyLuminance, 0.0, 1.0) : 1.0;
+                reflectionScale = mix(1.0, dim, volumeWeight);
+                irradiance = mix(irradiance, probes, volumeWeight);
+            }
+        }
+    }
+    gAmbientIrradiance = irradiance;
 
     // What the specular lobe reflects does not enter the surface (1 - E), metals have no diffuse at all
     vec3 diffuse = irradiance * gPixel.DiffuseColor * (1.0 - gPixel.SpecularColor) * gPixel.Occlusion;
@@ -172,7 +214,7 @@ vec3 EvaluateIBL()
         float horizon = min(1.0 + dot(R, gPixel.GeometricNormal), 1.0);
         reflected *= horizon * horizon;
     }
-    vec3 specular = reflected * gPixel.SpecularColor * gPixel.EnergyCompensation * SpecularOcclusion();
+    vec3 specular = reflected * gPixel.SpecularColor * gPixel.EnergyCompensation * SpecularOcclusion() * reflectionScale;
     return diffuse + specular;
 }
 
@@ -344,6 +386,8 @@ void main()
 
     if (uCluster.Grid.w != 0u)
         HDRColor = HDRColor * 0.25 + ClusterHeat(cell.y);
+    if (uDDGI.Debug.x > 0.5)
+        HDRColor = gAmbientIrradiance;
 
     FinalColor = ComposeOutput(HDRColor, baseColor.a);
 }

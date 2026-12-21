@@ -154,6 +154,30 @@ namespace Surge
         if(mSettings.ShowCameraTools)
             DrawCameraTools(scene, selectedHandle, wireForAll);
 
+        // GI volumes: the axis aligned box the probes fill (the runtime ignores the entity's rotation and scale)
+        if(mSettings.ShowLightGizmos)
+        {
+            for(const auto& [entity, volume] : registry.view<GIVolumeComponent>().each())
+            {
+                const bool isSelected = entity == selectedHandle;
+                if(!isSelected && !wireForAll)
+                    continue;
+
+                const glm::vec3 center = glm::vec3(scene.GetWorldMatrix(entity)[3]);
+                const glm::vec3 half = glm::max(volume.Size, glm::vec3(0.1f)) * 0.5f;
+                const auto corner = [&](float x, float y, float z) { return center + half * glm::vec3(x, y, z); };
+                const ImU32 color = EditorUI::ScaleAlpha(EditorUI::ToU32(EditorUI::Colors::Component::GIVolume), (isSelected ? 0.9f : 0.45f) * (volume.Active ? 1.0f : 0.5f));
+                const float thickness = isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS;
+                for(int i = 0; i < 4; i++)
+                {
+                    const float a = (i & 1) ? 1.0f : -1.0f, b = (i >> 1) ? 1.0f : -1.0f;
+                    mCanvas.DrawLine3D(corner(-1.0f, a, b), corner(1.0f, a, b), color, thickness);
+                    mCanvas.DrawLine3D(corner(a, -1.0f, b), corner(a, 1.0f, b), color, thickness);
+                    mCanvas.DrawLine3D(corner(a, b, -1.0f), corner(a, b, 1.0f), color, thickness);
+                }
+            }
+        }
+
         if(mSettings.ShowLightGizmos)
         {
             // FollowSun lights point away from the first active environment's sun (or moon), like Scene::UpdateRendering submits them

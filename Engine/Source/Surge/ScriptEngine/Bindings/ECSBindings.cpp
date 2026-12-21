@@ -190,6 +190,7 @@ namespace Surge::ScriptBinding
         BindComponentToEntity<CameraPathComponent>(entityType, "CameraPathC");
         BindComponentToEntity<CameraDollyComponent>(entityType, "CameraDollyC");
         BindComponentToEntity<CameraZoneComponent>(entityType, "CameraZoneC");
+        BindComponentToEntity<GIVolumeComponent>(entityType, "GIVolumeC");
 
         // Collision callbacks, FindEntity, GetParent... push a new Entity each time: a handle, nothing to destroy
         RemoveTrivialFinalizer<Entity>(lua.lua_state());
@@ -236,6 +237,14 @@ namespace Surge::ScriptBinding
                      "MEDIUM", BloomQuality::MEDIUM,
                      "HIGH", BloomQuality::HIGH,
                      "ULTRA", BloomQuality::ULTRA
+        );
+
+        lua.new_enum("GIQuality",
+                     "OFF", GIQuality::OFF,
+                     "LOW", GIQuality::LOW,
+                     "MEDIUM", GIQuality::MEDIUM,
+                     "HIGH", GIQuality::HIGH,
+                     "ULTRA", GIQuality::ULTRA
         );
 
         lua.new_enum("ShadingModel",
@@ -367,6 +376,7 @@ namespace Surge::ScriptBinding
                                         "Active", BIND_PROP(MeshComponent, Active),
                                         "DropShadow", BIND_PROP(MeshComponent, DropShadow),
                                         "FirstPerson", BIND_PROP(MeshComponent, FirstPerson),
+                                        "AffectsGI", BIND_PROP(MeshComponent, AffectsGI),
                                         "SetMesh", [](MeshComponent& mc, const String& meshAssetPath)
                                         {
                                             AssetManager* am = Core::GetAssetManager();
@@ -604,6 +614,21 @@ namespace Surge::ScriptBinding
                                             "ShowBuffer", BIND_PROP(OcclusionSettings, ShowBuffer),
                                             STRICT_READ(OcclusionSettings));
 
+        lua.new_usertype<LodSettings>("LodSettings", sol::no_constructor,
+                                      "Enable", BIND_PROP(LodSettings, Enable),
+                                      "MaxPixelError", sol::property([](LodSettings& s) { return s.MaxPixelError; },
+                                                                     [](LodSettings& s, float v) { s.MaxPixelError = std::clamp(v, LodSettings::MIN_PIXEL_ERROR, LodSettings::MAX_PIXEL_ERROR); }),
+                                      "MinPixelSize", sol::property([](LodSettings& s) { return s.MinPixelSize; },
+                                                                    [](LodSettings& s, float v) { s.MinPixelSize = std::clamp(v, 0.0f, LodSettings::MAX_MIN_PIXEL_SIZE); }),
+                                      "ForceLod", sol::property([](LodSettings& s) { return s.ForceLod; }, [](LodSettings& s, int v) { s.ForceLod = std::clamp(v, -1, static_cast<int>(SubmeshLods::MAX)); }),
+                                      STRICT_READ(LodSettings));
+
+        lua.new_usertype<GISettings>("GISettings", sol::no_constructor,
+                                     "Enable", BIND_PROP(GISettings, Enable),
+                                     "ShowIrradiance", BIND_PROP(GISettings, ShowIrradiance),
+                                     "ShowProbes", BIND_PROP(GISettings, ShowProbes),
+                                     STRICT_READ(GISettings));
+
         lua.new_usertype<RenderSettings>("RenderSettings", sol::no_constructor,
                                          "RenderScale", BIND_PROP(RenderSettings, RenderScale),
                                          "MaxLights", sol::property([](RenderSettings& s) { return s.Lighting.MaxLights; }, [](RenderSettings& s, Uint v) { s.Lighting.MaxLights = v; }),
@@ -622,6 +647,8 @@ namespace Surge::ScriptBinding
                                          "AntiAliasing", sol::readonly_property([](RenderSettings& s) -> AntiAliasingSettings* { return &s.AntiAliasing; }),
                                          "LocalShadows", sol::readonly_property([](RenderSettings& s) -> LocalShadowSettings* { return &s.LocalShadows; }),
                                          "Occlusion", sol::readonly_property([](RenderSettings& s) -> OcclusionSettings* { return &s.Occlusion; }),
+                                         "GI", sol::readonly_property([](RenderSettings& s) -> GISettings* { return &s.GI; }),
+                                         "Lod", sol::readonly_property([](RenderSettings& s) -> LodSettings* { return &s.Lod; }),
                                          STRICT_READ(RenderSettings));
 
         lua.new_usertype<RendererSettingsComponent>("RendererSettingsComponent", sol::no_constructor,
@@ -632,6 +659,12 @@ namespace Surge::ScriptBinding
                                                     "GetCurrentProfile", [](RendererSettingsComponent& c) -> RenderSettings* { return &c.GetProfileSettings(Core::GetRenderer()->GetRenderProfile()); },
                                                     "ResetProfile", [](RendererSettingsComponent& c, RenderProfile profile) { c.GetProfileSettings(profile) = RenderSettings::Default(profile); },
                                                     STRICT_READ(RendererSettingsComponent));
+
+        lua.new_usertype<GIVolumeComponent>("GIVolumeComponent", sol::no_constructor,
+                                            "Active", BIND_PROP(GIVolumeComponent, Active),
+                                            "Size", BIND_PROP(GIVolumeComponent, Size),
+                                            "Intensity", BIND_PROP(GIVolumeComponent, Intensity),
+                                            STRICT_READ(GIVolumeComponent));
 
         // Adds a script asset to the entity. It is instantiated at the start of the next frame (OnCreate, OnEnable)
         auto addScript = [](ScriptComponent& sc, const String& scriptAssetPath) -> bool {
@@ -703,6 +736,23 @@ namespace Surge::ScriptBinding
                                   glm::mat4 transform = glm::translate(glm::mat4(1.0f), pos) * glm::mat4_cast(glm::quat(glm::radians(rot))) * glm::scale(glm::mat4(1.0f), scale);
                                   Core::GetRenderer()->SubmitQuad(transform, color);
                               });
+
+        // Device settings for a game's options menu, never saved in a scene. GI: picked from the GPU at startup, OFF on phones whatever is set
+        renderer.set_function("SetGIQuality", [](GIQuality quality)
+                              {
+                                  if(static_cast<uint8_t>(quality) <= static_cast<uint8_t>(GIQuality::ULTRA))
+                                      Core::GetRenderer()->SetGIQuality(quality);
+                              });
+        renderer.set_function("GetGIQuality", []() { return Core::GetRenderer()->GetGIQuality(); });
+        renderer.set_function("GetDefaultGIQuality", []() { return Core::GetRenderer()->GetDefaultGIQuality(); });
+        renderer.set_function("IsIntegratedGPU", []() { return Core::GetRenderer()->GetRHI()->GetStats().IntegratedGPU; });
+        // Which of the scene's RendererSettings profiles renders: a Windows game on an integrated GPU can switch to MOBILE. Phones stay MOBILE
+        renderer.set_function("SetRenderProfile", [](RenderProfile profile)
+                              {
+                                  if(profile == RenderProfile::MOBILE || (profile == RenderProfile::DESKTOP && FULL_PBR_AVAILABLE))
+                                      Core::GetRenderer()->SetRenderProfile(profile);
+                              });
+        renderer.set_function("GetRenderProfile", []() { return Core::GetRenderer()->GetRenderProfile(); });
 
         // TODO: MOVE to Application Binding
         sol::table application = lua["Application"].get_or_create<sol::table>();

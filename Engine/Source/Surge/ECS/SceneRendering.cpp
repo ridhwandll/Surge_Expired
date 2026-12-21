@@ -111,6 +111,18 @@ namespace Surge
             renderer.SubmitEnvironment(env.ToEnvironment());
         }
 
+        // The first active one (the loaded scene's before a carried one): the box the GI probes fill, axis aligned at the entity's world position
+        void SubmitGIVolume(Scene& scene, Renderer& renderer)
+        {
+            auto view = scene.GetRegistry().view<GIVolumeComponent, TransformComponent>();
+            const entt::entity entity = scene.FindSceneWide(view, [&view](entt::entity e) { return view.get<GIVolumeComponent>(e).Active; });
+            if(entity == entt::null)
+                return;
+
+            const auto& [volume, transform] = view.get<GIVolumeComponent, TransformComponent>(entity);
+            renderer.SubmitGIVolume(glm::vec3(transform.GetTransform()[3]), volume.Size, volume.Intensity);
+        }
+
         void SubmitMeshes(entt::registry& registry, Renderer& renderer, bool hasCloth)
         {
             auto meshGroup = registry.group<MeshComponent>(entt::get<TransformComponent>);
@@ -121,7 +133,9 @@ namespace Surge
 
                 const Mesh* mesh = static_cast<const Mesh*>(meshComponent.MeshAsset.Raw());
                 const bool dropShadow = meshComponent.DropShadow && !meshComponent.FirstPerson; // Hands without a body would throw it
-                const MeshSubmitFlags flags = meshComponent.FirstPerson ? MeshSubmitFlags::FIRST_PERSON : MeshSubmitFlags::NONE;
+                MeshSubmitFlags flags = meshComponent.FirstPerson ? MeshSubmitFlags::FIRST_PERSON : MeshSubmitFlags::NONE;
+                if(!meshComponent.AffectsGI)
+                    flags |= MeshSubmitFlags::SKIP_GI;
 
                 // The simulated part is drawn from its own vertices, the mesh draws what is left
                 int clothSlot = NO_MATERIAL_SLOT;
@@ -231,6 +245,8 @@ namespace Surge
             SubmitEnvironment(renderer, *activeEnv);
 
         SubmitMeshes(mRegistry, renderer, mPhysicsRunning && mContext.Physics_->GetClothCount() > 0);
+        if constexpr(FULL_PBR_AVAILABLE) // Phones have no real-time GI
+            SubmitGIVolume(*this, renderer);
 
         // Editor-only debug geometry (colliders)
         if(editorDraw && *editorDraw)

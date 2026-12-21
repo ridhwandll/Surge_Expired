@@ -15,6 +15,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
+#include <array>
 
 namespace Surge
 {
@@ -1074,6 +1075,162 @@ namespace Surge
         spec.OccluderMaterials = std::move(slots);
     }
 
+    // (Rid) Real-time GI trace proxy (GIScene): every static submesh in model space whatever its surface (the tracer lets light through cutout and
+    // translucent materials at runtime, by what the slot is drawn with then). Simplified per material slot, so every triangle keeps its slot, with
+    // the open borders locked: door and window openings stay where they are, the seams between slots stay closed. Within 1% of the model's size
+    // first, a dense model still over budget is simplified harder instead of dropped: every mesh has to block light
+    static void BuildGIProxy(MeshSpecification& spec)
+    {
+        constexpr size_t MAX_GI_TRIANGLES = 16384;
+        constexpr std::array<float, 2> MAX_ERRORS = { 0.01f, 0.04f };
+        if(!spec.Skin.empty() || spec.Indices.empty())
+            return;
+
+        // Welded triangles of each slot, model space
+        struct SlotGeometry
+        {
+            Uint Slot = 0;
+            Vector<glm::vec3> Positions;
+            Vector<uint32_t> Indices;
+        };
+        Vector<SlotGeometry> slots;
+        size_t totalTriangles = 0;
+        for(const Submesh& sm : spec.Submeshes)
+        {
+            if(sm.MaterialIndex > UINT16_MAX)
+                continue;
+            auto it = std::find_if(slots.begin(), slots.end(), [&sm](const SlotGeometry& g) { return g.Slot == sm.MaterialIndex; });
+            SlotGeometry& geometry = it != slots.end() ? *it : slots.emplace_back(SlotGeometry { sm.MaterialIndex, {}, {} });
+
+            const uint32_t base = static_cast<uint32_t>(geometry.Positions.size());
+            for(Uint v = 0; v < sm.VertexCount && sm.BaseVertex + v < spec.Vertices.size(); v++)
+                geometry.Positions.push_back(glm::vec3(sm.Transform * glm::vec4(spec.Vertices[sm.BaseVertex + v].Position, 1.0f)));
+            const Uint firstTriangle = sm.BaseIndex / 3;
+            for(Uint t = firstTriangle; t < firstTriangle + sm.IndexCount / 3 && t < spec.Indices.size(); t++)
+            {
+                const Index& index = spec.Indices[t];
+                if(base + index.V1 >= geometry.Positions.size() || base + index.V2 >= geometry.Positions.size() || base + index.V3 >= geometry.Positions.size())
+                    continue;
+                geometry.Indices.insert(geometry.Indices.end(), { base + index.V1, base + index.V2, base + index.V3 });
+                totalTriangles++;
+            }
+        }
+        if(totalTriangles == 0)
+            return;
+
+        for(SlotGeometry& geometry : slots)
+        {
+            if(geometry.Indices.empty())
+                continue;
+            Vector<uint32_t> remap(geometry.Positions.size());
+            const size_t uniqueCount = meshopt_generateVertexRemap(remap.data(), geometry.Indices.data(), geometry.Indices.size(), geometry.Positions.data(), geometry.Positions.size(), sizeof(glm::vec3));
+            meshopt_remapIndexBuffer(geometry.Indices.data(), geometry.Indices.data(), geometry.Indices.size(), remap.data());
+            meshopt_remapVertexBuffer(geometry.Positions.data(), geometry.Positions.data(), geometry.Positions.size(), sizeof(glm::vec3), remap.data());
+            geometry.Positions.resize(uniqueCount);
+        }
+
+        // Each slot keeps its share of the budget
+        const double budgetScale = std::min(1.0, static_cast<double>(MAX_GI_TRIANGLES) / static_cast<double>(totalTriangles));
+        Vector<Vector<uint32_t>> simplified(slots.size());
+        for(const float maxError : MAX_ERRORS)
+        {
+            size_t resultTriangles = 0;
+            for(size_t i = 0; i < slots.size(); i++)
+            {
+                const SlotGeometry& geometry = slots[i];
+                simplified[i].clear();
+                if(geometry.Indices.empty())
+                    continue;
+                const size_t target = std::max<size_t>(3, static_cast<size_t>(static_cast<double>(geometry.Indices.size() / 3) * budgetScale) * 3);
+                simplified[i].resize(geometry.Indices.size());
+                float resultError = 0.0f;
+                simplified[i].resize(meshopt_simplify(simplified[i].data(), geometry.Indices.data(), geometry.Indices.size(), &geometry.Positions[0].x, geometry.Positions.size(), sizeof(glm::vec3), target, maxError, meshopt_SimplifyLockBorder, &resultError));
+                resultTriangles += simplified[i].size() / 3;
+            }
+            if(resultTriangles <= MAX_GI_TRIANGLES)
+                break;
+        }
+
+        for(size_t i = 0; i < slots.size(); i++)
+        {
+            const SlotGeometry& geometry = slots[i];
+            Vector<uint32_t>& indices = simplified[i];
+            if(indices.empty())
+                continue;
+
+            // Only the positions the proxy still uses
+            Vector<uint32_t> compact(geometry.Positions.size());
+            const size_t usedCount = meshopt_optimizeVertexFetchRemap(compact.data(), indices.data(), indices.size(), geometry.Positions.size());
+            meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), compact.data());
+            const uint32_t base = static_cast<uint32_t>(spec.GIPositions.size());
+            spec.GIPositions.resize(base + usedCount);
+            meshopt_remapVertexBuffer(spec.GIPositions.data() + base, geometry.Positions.data(), geometry.Positions.size(), sizeof(glm::vec3), compact.data());
+            for(const uint32_t index : indices)
+                spec.GIIndices.push_back(base + index);
+            spec.GIMaterials.insert(spec.GIMaterials.end(), indices.size() / 3, static_cast<uint16_t>(geometry.Slot));
+        }
+    }
+
+    // (Rid) Mesh LODs (SubmeshLod): up to SubmeshLods::MAX simpler copies of every submesh with at least MIN_LOD_TRIANGLES triangles, at half, a quarter and
+    // an eighth of its triangles, each made from full detail (not from the level before). They reuse the submesh's vertices: only triangles are added, after
+    // every full detail range, so this runs after the proxies were built from those ranges. Open borders are locked: submeshes meeting on one surface
+    // (two materials) never crack apart, whatever level each one draws. A level saving under 15% over the previous one ends the chain (locked borders, already simple).
+    // The renderer turns Error into pixels
+    static void BuildLods(MeshSpecification& spec)
+    {
+        constexpr Uint MIN_LOD_TRIANGLES = 512;
+        constexpr float MIN_SAVING = 0.85f;      // A level keeps at most this share of the previous level's triangles
+        constexpr float MAX_RELATIVE_ERROR = 0.25f; // Of the submesh's size: far away even a large error stays under a pixel
+        constexpr std::array<float, SubmeshLods::MAX> TARGET_SHARES = { 0.5f, 0.25f, 0.125f };
+        // The normals count too, or a copy within a pixel at its outline could still move a highlight or a lit side: a normal turned by 0.1
+        // costs like moving the surface by 5% of the submesh's size. The Error stays one number, so MaxPixelError covers the shading as well
+        constexpr float NORMAL_WEIGHT = 0.5f;
+        constexpr std::array<float, 3> NORMAL_WEIGHTS = { NORMAL_WEIGHT, NORMAL_WEIGHT, NORMAL_WEIGHT };
+
+        Vector<Uint> source;
+        Vector<Uint> simplified;
+        for(Submesh& submesh : spec.Submeshes)
+        {
+            submesh.Lods = {};
+            if(submesh.IndexCount / 3 < MIN_LOD_TRIANGLES || submesh.VertexCount == 0 || submesh.BaseIndex % 3 != 0 ||
+               static_cast<size_t>(submesh.BaseIndex) + submesh.IndexCount > spec.Indices.size() * 3 ||
+               static_cast<size_t>(submesh.BaseVertex) + submesh.VertexCount > spec.Vertices.size())
+                continue;
+
+            // A copy: spec.Indices grows below
+            const Uint* first = reinterpret_cast<const Uint*>(spec.Indices.data()) + submesh.BaseIndex;
+            source.assign(first, first + submesh.IndexCount);
+            simplified.resize(submesh.IndexCount);
+
+            const float* positions = &spec.Vertices[submesh.BaseVertex].Position.x;
+            const float* normals = &spec.Vertices[submesh.BaseVertex].Normal.x;
+            const float scale = meshopt_simplifyScale(positions, submesh.VertexCount, sizeof(Vertex));
+            Uint previousCount = submesh.IndexCount;
+            float previousError = 0.0f;
+            for(const float share : TARGET_SHARES)
+            {
+                const size_t target = static_cast<size_t>(static_cast<float>(submesh.IndexCount) * share) / 3 * 3;
+                float error = 0.0f;
+                const size_t count = meshopt_simplifyWithAttributes(simplified.data(), source.data(), source.size(), positions, submesh.VertexCount, sizeof(Vertex), normals, sizeof(Vertex),
+                                                                    NORMAL_WEIGHTS.data(), NORMAL_WEIGHTS.size(), nullptr, target, MAX_RELATIVE_ERROR, meshopt_SimplifyLockBorder, &error);
+                if(count == 0 || static_cast<float>(count) > static_cast<float>(previousCount) * MIN_SAVING)
+                    break;
+
+                meshopt_optimizeVertexCache(simplified.data(), simplified.data(), count, submesh.VertexCount);
+
+                SubmeshLod& lod = submesh.Lods.Levels[submesh.Lods.Count++];
+                lod.BaseIndex = static_cast<Uint>(spec.Indices.size() * 3);
+                lod.IndexCount = static_cast<Uint>(count);
+                lod.Error = std::max(error * scale, previousError); // Coarser levels never claim to be more precise
+                for(size_t i = 0; i < count; i += 3)
+                    spec.Indices.push_back({ simplified[i], simplified[i + 1], simplified[i + 2] });
+
+                previousCount = lod.IndexCount;
+                previousError = lod.Error;
+            }
+        }
+    }
+
     bool MeshCooker::Cook(const CookContext& context) const
     {
         const String sourceAbsPath = context.SourcePath.generic_string();
@@ -1112,6 +1269,9 @@ namespace Surge
         }
 
         BuildOccluder(spec, materials);
+        BuildGIProxy(spec);
+        if(context.Settings.GenerateLods)
+            BuildLods(spec); // Last: appends triangles the proxies must not see
 
         Rapt0R::Writer payload(spec.Vertices.size() * (sizeof(Vertex) + sizeof(VertexSkin)) + spec.Indices.size() * sizeof(Index) + 4096);
         MeshBinary::Write(payload, spec, overrides);

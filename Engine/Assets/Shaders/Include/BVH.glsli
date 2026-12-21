@@ -1,0 +1,308 @@
+// Copyright (c) - SurgeTechnologies - All rights reserved
+// (Rid) Software ray tracing of the GI scene (GIScene.hpp mirrors the structs, std430). Two levels like hardware ray tracing: a BVH over the
+// instances (TLAS, rebuilt on the CPU when one moves) whose leaves point into a BVH per mesh over its GI proxy triangles (BLAS, built once
+// per mesh, traversed in the instance's object space). Ordered traversal with a short stack, Moller-Trumbore triangles. Phase 3 replaces
+// this file with ray queries on GPUs with hardware ray tracing. Set 0 bindings 6-10
+
+struct GINode
+{
+    vec3 Min;
+    uint LeftFirst; // Inner node: the left child (the right one follows). Leaf: the first primitive
+    vec3 Max;
+    uint Count;     // 0 = inner node
+};
+
+struct GITriangle
+{
+    vec3 V0;   // Object space
+    uint Slot; // Material slot
+    vec4 Edge1;
+    vec4 Edge2;
+};
+
+struct GIInstance
+{
+    vec4 WorldToObject[3]; // Rows
+    uint RootNode;
+    uint MaterialBase;
+    int HiddenSlot;        // A cloth's slot the mesh is drawn without, -1 = none
+    uint Flags;            // GI_INSTANCE_*
+};
+const uint GI_INSTANCE_CASTS_SHADOW = 1u; // GIScene.hpp: meshes without DropShadow let shadow rays (anyHit) through
+
+struct GIMaterial
+{
+    vec4 Color;    // rgb: linear albedo, a: how much of the surface blocks light (0..1), + 2 when double sided
+    vec4 Emission; // rgb: the light the surface gives off
+};
+
+layout(std430, set = 0, binding = 6) readonly buffer GIBLASNodeBuffer
+{
+    GINode Nodes[];
+} uBLASNodes;
+layout(std430, set = 0, binding = 7) readonly buffer GITriangleBuffer
+{
+    GITriangle Triangles[];
+} uTriangles;
+layout(std430, set = 0, binding = 8) readonly buffer GITLASNodeBuffer
+{
+    GINode Nodes[];
+} uTLASNodes;
+layout(std430, set = 0, binding = 9) readonly buffer GIInstanceBuffer
+{
+    GIInstance Instances[];
+} uInstances;
+layout(std430, set = 0, binding = 10) readonly buffer GIMaterialBuffer
+{
+    GIMaterial Materials[]; // A mesh's slots from its instance's MaterialBase
+} uMaterials;
+
+const uint GI_STACK_SIZE = 32u; // BVH::MAX_DEPTH is 30
+const float GI_NO_HIT = 1e30;
+
+struct GIHit
+{
+    float T;        // Along the ray, world units
+    vec3 Normal;    // World space geometric normal, not normalized, facing the hit side
+    vec4 Color;     // The slot's color
+    uint Material;  // The slot in uMaterials (its emission)
+    bool FrontFace; // False: the ray hit the back of a single sided triangle (the probe may be inside geometry)
+};
+
+uint GIHash(uint x)
+{
+    uint state = x * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+vec3 GISafeInverse(vec3 d)
+{
+    const float EPSILON = 1e-8;
+    vec3 safe = vec3(abs(d.x) > EPSILON ? d.x : (d.x >= 0.0 ? EPSILON : -EPSILON),
+                     abs(d.y) > EPSILON ? d.y : (d.y >= 0.0 ? EPSILON : -EPSILON),
+                     abs(d.z) > EPSILON ? d.z : (d.z >= 0.0 ? EPSILON : -EPSILON));
+    return 1.0 / safe;
+}
+
+// Entry distance of the ray into the box, GI_NO_HIT when it misses it before tMax
+float GIIntersectBox(vec3 origin, vec3 inverseDirection, vec3 boxMin, vec3 boxMax, float tMax)
+{
+    vec3 t0 = (boxMin - origin) * inverseDirection;
+    vec3 t1 = (boxMax - origin) * inverseDirection;
+    vec3 entry = min(t0, t1);
+    vec3 leave = max(t0, t1);
+    float enter = max(max(entry.x, entry.y), max(entry.z, 0.0));
+    float exit = min(min(leave.x, leave.y), min(leave.z, tMax));
+    return enter <= exit ? enter : GI_NO_HIT;
+}
+
+// Moller-Trumbore. det > 0: the ray hits the counter clockwise (front) side
+bool GIIntersectTriangle(vec3 origin, vec3 direction, GITriangle triangle, float tMax, out float t, out float det)
+{
+    t = 0.0;
+    vec3 p = cross(direction, triangle.Edge2.xyz);
+    det = dot(triangle.Edge1.xyz, p);
+    if (abs(det) < 1e-20)
+        return false;
+    float inverseDet = 1.0 / det;
+    vec3 s = origin - triangle.V0;
+    float u = dot(s, p) * inverseDet;
+    if (u < 0.0 || u > 1.0)
+        return false;
+    vec3 q = cross(s, triangle.Edge1.xyz);
+    float v = dot(direction, q) * inverseDet;
+    if (v < 0.0 || u + v > 1.0)
+        return false;
+    t = dot(triangle.Edge2.xyz, q) * inverseDet;
+    return t > 0.0 && t < tMax;
+}
+
+// A slot that blocks only part of the light (cutout leaves) lets rays through at random, the same way for one ray and triangle
+bool GIBlocks(float coverage, uint seed, uint triangle)
+{
+    if (coverage >= 1.0)
+        return true;
+    return float(GIHash(seed ^ (triangle * 2654435761u)) & 0xFFFFu) < coverage * 65535.0;
+}
+
+// The ray against one instance's mesh, in its object space (the direction is not normalized there, so t stays in world units).
+// Shrinks tMax to the closest hit and fills 'hit'; anyHit: stop at the first one (shadow rays)
+bool GITraceInstance(uint instanceIndex, vec3 origin, vec3 direction, bool anyHit, uint seed, inout float tMax, inout GIHit hit)
+{
+    if (anyHit && (uInstances.Instances[instanceIndex].Flags & GI_INSTANCE_CASTS_SHADOW) == 0u)
+        return false;
+    vec4 row0 = uInstances.Instances[instanceIndex].WorldToObject[0];
+    vec4 row1 = uInstances.Instances[instanceIndex].WorldToObject[1];
+    vec4 row2 = uInstances.Instances[instanceIndex].WorldToObject[2];
+    uint materialBase = uInstances.Instances[instanceIndex].MaterialBase;
+    int hiddenSlot = uInstances.Instances[instanceIndex].HiddenSlot;
+
+    vec3 o = vec3(dot(row0, vec4(origin, 1.0)), dot(row1, vec4(origin, 1.0)), dot(row2, vec4(origin, 1.0)));
+    vec3 d = vec3(dot(row0.xyz, direction), dot(row1.xyz, direction), dot(row2.xyz, direction));
+    vec3 inverseD = GISafeInverse(d);
+
+    uint stack[GI_STACK_SIZE];
+    float stackT[GI_STACK_SIZE];
+    uint stackSize = 0u;
+    uint node = uInstances.Instances[instanceIndex].RootNode;
+    bool found = false;
+    while (true)
+    {
+        uint count = uBLASNodes.Nodes[node].Count;
+        uint leftFirst = uBLASNodes.Nodes[node].LeftFirst;
+        if (count > 0u)
+        {
+            for (uint i = leftFirst; i < leftFirst + count; i++)
+            {
+                GITriangle triangle = uTriangles.Triangles[i];
+                if (int(triangle.Slot) == hiddenSlot)
+                    continue;
+                float t;
+                float det;
+                if (!GIIntersectTriangle(o, d, triangle, tMax, t, det))
+                    continue;
+                uint material = materialBase + triangle.Slot;
+                vec4 color = uMaterials.Materials[material].Color;
+                bool doubleSided = color.a >= 2.0;
+                if (!GIBlocks(doubleSided ? color.a - 2.0 : color.a, seed, i))
+                    continue;
+
+                tMax = t;
+                found = true;
+                hit.T = t;
+                hit.Color = color;
+                hit.Material = material;
+                hit.FrontFace = det > 0.0 || doubleSided;
+                vec3 n = cross(triangle.Edge1.xyz, triangle.Edge2.xyz);
+                hit.Normal = row0.xyz * n.x + row1.xyz * n.y + row2.xyz * n.z; // Inverse transpose of the object -> world matrix
+                if (anyHit)
+                    return true;
+            }
+        }
+        else
+        {
+            uint nearNode = leftFirst;
+            uint farNode = leftFirst + 1u;
+            float tNear = GIIntersectBox(o, inverseD, uBLASNodes.Nodes[nearNode].Min, uBLASNodes.Nodes[nearNode].Max, tMax);
+            float tFar = GIIntersectBox(o, inverseD, uBLASNodes.Nodes[farNode].Min, uBLASNodes.Nodes[farNode].Max, tMax);
+            if (tFar < tNear)
+            {
+                uint swapNode = nearNode;
+                nearNode = farNode;
+                farNode = swapNode;
+                float swapT = tNear;
+                tNear = tFar;
+                tFar = swapT;
+            }
+            if (tNear < GI_NO_HIT)
+            {
+                if (tFar < GI_NO_HIT && stackSize < GI_STACK_SIZE)
+                {
+                    stack[stackSize] = farNode;
+                    stackT[stackSize] = tFar;
+                    stackSize++;
+                }
+                node = nearNode;
+                continue;
+            }
+        }
+
+        // Next node from the stack, skipping the ones a closer hit has made pointless
+        bool popped = false;
+        while (stackSize > 0u)
+        {
+            stackSize--;
+            if (stackT[stackSize] < tMax)
+            {
+                node = stack[stackSize];
+                popped = true;
+                break;
+            }
+        }
+        if (!popped)
+            break;
+    }
+    return found;
+}
+
+// Closest hit (or any hit) of a world space ray (direction normalized) before tMax. instanceCount 0 = an empty scene
+bool GITraceRay(vec3 origin, vec3 direction, float tMax, bool anyHit, uint seed, uint instanceCount, out GIHit hit)
+{
+    hit.T = tMax;
+    hit.Normal = -direction;
+    hit.Color = vec4(0.0);
+    hit.Material = 0u;
+    hit.FrontFace = true;
+    if (instanceCount == 0u)
+        return false;
+
+    vec3 inverseDirection = GISafeInverse(direction);
+    if (GIIntersectBox(origin, inverseDirection, uTLASNodes.Nodes[0].Min, uTLASNodes.Nodes[0].Max, tMax) >= GI_NO_HIT)
+        return false;
+
+    uint stack[GI_STACK_SIZE];
+    float stackT[GI_STACK_SIZE];
+    uint stackSize = 0u;
+    uint node = 0u;
+    bool found = false;
+    while (true)
+    {
+        uint count = uTLASNodes.Nodes[node].Count;
+        uint leftFirst = uTLASNodes.Nodes[node].LeftFirst;
+        if (count > 0u)
+        {
+            for (uint i = leftFirst; i < leftFirst + count; i++)
+            {
+                if (GITraceInstance(i, origin, direction, anyHit, seed, tMax, hit))
+                {
+                    found = true;
+                    if (anyHit)
+                        return true;
+                }
+            }
+        }
+        else
+        {
+            uint nearNode = leftFirst;
+            uint farNode = leftFirst + 1u;
+            float tNear = GIIntersectBox(origin, inverseDirection, uTLASNodes.Nodes[nearNode].Min, uTLASNodes.Nodes[nearNode].Max, tMax);
+            float tFar = GIIntersectBox(origin, inverseDirection, uTLASNodes.Nodes[farNode].Min, uTLASNodes.Nodes[farNode].Max, tMax);
+            if (tFar < tNear)
+            {
+                uint swapNode = nearNode;
+                nearNode = farNode;
+                farNode = swapNode;
+                float swapT = tNear;
+                tNear = tFar;
+                tFar = swapT;
+            }
+            if (tNear < GI_NO_HIT)
+            {
+                if (tFar < GI_NO_HIT && stackSize < GI_STACK_SIZE)
+                {
+                    stack[stackSize] = farNode;
+                    stackT[stackSize] = tFar;
+                    stackSize++;
+                }
+                node = nearNode;
+                continue;
+            }
+        }
+
+        bool popped = false;
+        while (stackSize > 0u)
+        {
+            stackSize--;
+            if (stackT[stackSize] < tMax)
+            {
+                node = stack[stackSize];
+                popped = true;
+                break;
+            }
+        }
+        if (!popped)
+            break;
+    }
+    return found;
+}

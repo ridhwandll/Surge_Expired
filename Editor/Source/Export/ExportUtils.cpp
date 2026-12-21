@@ -10,6 +10,7 @@
 #include "Surge/Asset/Format/Registry/RegistryFormat.hpp"
 #include "Surge/Asset/Format/CookedFile.hpp"
 #include "Surge/Asset/Format/Scene/SceneFormat.hpp"
+#include "Surge/Asset/Format/Mesh/MeshFormat.hpp"
 #include "Surge/Core/Project.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Utility/Filesystem.hpp"
@@ -171,7 +172,7 @@ namespace Surge::ExportUtils
                 outMissing.push_back(meta.RelativePath);
                 continue;
             }
-            job.CookedFiles.emplace_back(sidecar, fs::relative(sidecar, assetsDir, ec), meta.Type == AssetType::SCENE);
+            job.CookedFiles.emplace_back(sidecar, fs::relative(sidecar, assetsDir, ec), meta.Type == AssetType::SCENE, meta.Type == AssetType::MESH);
         }
 
         // The cooked registry and project: the Player reads them instead of AssetRegistry.surge and the .surgeproj (main thread, the registry can change)
@@ -229,7 +230,20 @@ namespace Surge::ExportUtils
         return CookedFileIO::Write(destination, file.Header, SceneBinary::VERSION, std::span<const Byte>(file.Bytes.data() + sizeof(CookedHeader), runtimeSize));
     }
 
-    bool StageRuntimeContent(ExportSession& session, const Path& root, const ExportJobInfo& job)
+    // A cooked mesh cut to what phones read: the payload's desktop part (the GI proxy) follows the mobile part. Worker thread: file IO only
+    static bool CopyMeshWithoutDesktopData(const Path& source, const Path& destination)
+    {
+        CookedFile file;
+        if(CookedFileIO::Read(source, AssetType::MESH, MeshBinary::VERSION, file) != CookedFileError::NONE)
+            return false;
+
+        Uint mobileSize = 0;
+        if(!MeshBinary::ReadMobileSize(file.GetPayload(), mobileSize))
+            return false;
+        return CookedFileIO::Write(destination, file.Header, MeshBinary::VERSION, std::span<const Byte>(file.Bytes.data() + sizeof(CookedHeader), mobileSize));
+    }
+
+    bool StageRuntimeContent(ExportSession& session, const Path& root, const ExportJobInfo& job, bool mobile)
     {
         // Cooked project content only: Internal/ (assets, Registry.rREG, Project.rPROJ), nothing else of the project's Assets folder
         const Path assetsPath = root / "Engine/Assets";
@@ -242,7 +256,13 @@ namespace Surge::ExportUtils
 
             const Path destination = assetsPath / file.Destination;
             Filesystem::CreateOrEnsureDirectories(destination.parent_path());
-            const bool copied = file.StripEditorData ? CopySceneWithoutEditorData(file.Source, destination) : Filesystem::CopyFile(file.Source, destination);
+            bool copied = false;
+            if(file.StripEditorData)
+                copied = CopySceneWithoutEditorData(file.Source, destination);
+            else if(file.StripDesktopData && mobile)
+                copied = CopyMeshWithoutDesktopData(file.Source, destination);
+            else
+                copied = Filesystem::CopyFile(file.Source, destination);
             if(!copied)
             {
                 session.Error("Could not copy " + file.Source.string() + " to " + destination.string());

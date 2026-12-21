@@ -2,6 +2,7 @@
 #include "Surge/Core/Profiler.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Graphics/RenderGraph/Passes/GeometryPass.hpp"
+#include "Surge/Graphics/RenderGraph/MeshLod.hpp"
 #include "SurgeMath/Frustum.hpp"
 #include <bit>
 #include <imgui.h>
@@ -12,6 +13,24 @@ namespace Surge
     static constexpr Uint INITIAL_SKINNED_INSTANCE_CAPACITY = 64;
     static constexpr Uint INITIAL_CLUSTER_INDEX_CAPACITY = 16384; // 16 bit light indices: 32 KB per frame in flight, grows on demand
     static_assert(sizeof(LightUBOData::Lights) / sizeof(Light) == GeometryPass::MAX_LIGHTS, "LightUBOData::Lights must hold GeometryPass::MAX_LIGHTS lights");
+
+    // Set 2 bindings 11-14 of the Full PBR lighting set: the GI volume's UBO, irradiance + distance atlases, probe data (Renderer3DFragmentPBR.glsli)
+    static void FillGIWrites(const GraphResources& resources, Uint frameIndex, DescriptorWrite* writes)
+    {
+        writes[0] = {};
+        writes[0].Binding = 11;
+        writes[0].Type = DescriptorType::UNIFORM_BUFFER;
+        writes[0].Buffer = resources.GIVolumeUBOs[frameIndex];
+        const std::array<ImageHandle, 3> images = { resources.GIIrradiance, resources.GIDistance, resources.GIProbeData };
+        for(Uint i = 0; i < 3; i++)
+        {
+            writes[i + 1] = {};
+            writes[i + 1].Binding = 12 + i;
+            writes[i + 1].Type = DescriptorType::TEXTURE;
+            writes[i + 1].Sampler = resources.GISampler;
+            writes[i + 1].Texture = images[i];
+        }
+    }
 
     static float GetDistanceSquared(const FrameBlackboard& blackBoard, const AABB& bounds, const glm::mat4& transform)
     {
@@ -201,7 +220,7 @@ namespace Surge
         SG_ASSERT(!pbr || (!blackBoard.Resources.Get(GraphImage::LOCAL_SHADOW_ATLAS).IsNull() && !blackBoard.Resources.LocalShadowUBOs[0].IsNull()), "[GeometryPass] Full PBR samples local shadows: LocalShadowPass sets up before this pass");
         for(Uint i = 0; i < RHISettings::FRAMES_IN_FLIGHT; i++)
         {
-            std::array<DescriptorWrite, 11> writes = {};
+            std::array<DescriptorWrite, 15> writes = {};
             writes[0].Binding = 0;
             writes[0].Type = DescriptorType::TEXTURE;
             writes[0].Sampler = mShadowSampler;
@@ -249,10 +268,13 @@ namespace Surge
             writes[10].Type = DescriptorType::UNIFORM_BUFFER;
             writes[10].Buffer = mClusterUBOs[i];
             writes[10].BufferRange = sizeof(ClusterUBO);
-            mRHI->UpdateDescriptorSet(shading.LightingSet, writes.data(), pbr ? 11u : 4u, i);
+            // (Rid) Full PBR: the real-time GI probes (GlobalIllumination), placeholders + an inactive volume when there are none
+            FillGIWrites(blackBoard.Resources, i, &writes[11]);
+            mRHI->UpdateDescriptorSet(shading.LightingSet, writes.data(), pbr ? 15u : 4u, i);
             shading.ShadowAtlasVersion[i] = blackBoard.Resources.ShadowAtlasVersion;
             shading.EnvironmentVersion[i] = blackBoard.Resources.EnvironmentVersion;
             shading.LocalShadowAtlasVersion[i] = blackBoard.Resources.LocalShadowAtlasVersion;
+            shading.GIVersion[i] = blackBoard.Resources.GIVersion;
         }
     }
 
@@ -403,6 +425,18 @@ namespace Surge
         write.Texture = blackBoard.Resources.Get(GraphImage::SHADOW_ATLAS);
         mRHI->UpdateDescriptorSet(shading.LightingSet, &write, 1, ctx.FrameIndex);
         shading.ShadowAtlasVersion[ctx.FrameIndex] = blackBoard.Resources.ShadowAtlasVersion;
+    }
+
+    void GeometryPass::UpdateGIDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading)
+    {
+        // The probes' images were created, recreated (a new grid) or released (no volume)
+        if(mShadingModel != ShadingModel::FULL_PBR || shading.GIVersion[ctx.FrameIndex] == blackBoard.Resources.GIVersion)
+            return;
+
+        std::array<DescriptorWrite, 4> writes = {};
+        FillGIWrites(blackBoard.Resources, ctx.FrameIndex, writes.data());
+        mRHI->UpdateDescriptorSet(shading.LightingSet, writes.data(), static_cast<Uint>(writes.size()), ctx.FrameIndex);
+        shading.GIVersion[ctx.FrameIndex] = blackBoard.Resources.GIVersion;
     }
 
     void GeometryPass::UpdateEnvironmentDescriptors(const FrameContext& ctx, const FrameBlackboard& blackBoard, ShadingPipelines& shading)
@@ -620,7 +654,10 @@ namespace Surge
         mDraws.clear();
         mSubmittedSubmeshes = 0;
         mOccludedSubmeshes = 0;
+        mLodCounts = {};
+        mTinySubmeshes = 0;
         mOcclusionActive = PrepareOcclusion(blackBoard, frustum);
+        const MeshLodPicker lodPicker(blackBoard);
 
         for(const MeshSubmitCmd& cmd : blackBoard.Submissions.MeshList)
         {
@@ -655,14 +692,22 @@ namespace Surge
                 const AABB& bounds = cmd.IsCloth() ? cmd.SkinBounds : submesh.BoundingBox;
                 if(!firstPerson && !frustum.IntersectsAABB(bounds, transform))
                     continue;
+                if(!firstPerson && lodPicker.IsTooSmall(bounds, transform))
+                {
+                    mTinySubmeshes++;
+                    continue;
+                }
                 if(!firstPerson && mOcclusionActive && !mOcclusion.IsVisible(bounds, transform))
                 {
                     mOccludedSubmeshes++;
                     continue;
                 }
 
+                // Cloth draws its own vertices with full detail triangles, first person meshes are always close
+                const Uint lod = firstPerson || cmd.IsCloth() ? 0 : lodPicker.Pick(submesh, bounds, transform);
+                mLodCounts[lod]++;
                 mDrawItems.push_back({ material, &mesh, i, static_cast<Uint>(mVisibleTransforms.size()), variant,
-                                       GetSurface(variant) == SurfaceType::TRANSLUCENT ? GetDistanceSquared(blackBoard, bounds, transform) : 0.0f, clothVertex, firstPerson });
+                                       GetSurface(variant) == SurfaceType::TRANSLUCENT ? GetDistanceSquared(blackBoard, bounds, transform) : 0.0f, clothVertex, firstPerson, lod });
                 mVisibleTransforms.push_back(transform);
             }
         }
@@ -696,6 +741,7 @@ namespace Surge
         mSubmittedSkinned = 0;
         mVisibleSkinnedMeshes = 0;
         mOccludedSkinned = 0;
+        const MeshLodPicker lodPicker(blackBoard);
 
         for(const MeshSubmitCmd& cmd : blackBoard.Submissions.MeshList)
         {
@@ -714,6 +760,11 @@ namespace Surge
             const bool firstPerson = cmd.IsFirstPerson() && blackBoard.Camera.FirstPerson.Enabled;
             if(!firstPerson && !frustum.IntersectsAABB(cmd.SkinBounds, cmd.Transform))
                 continue;
+            if(!firstPerson && lodPicker.IsTooSmall(cmd.SkinBounds, cmd.Transform))
+            {
+                mTinySubmeshes += static_cast<Uint>(mesh.GetSubmeshes().size());
+                continue;
+            }
             if(!firstPerson && mOcclusionActive && !mOcclusion.IsVisible(cmd.SkinBounds, cmd.Transform))
             {
                 mOccludedSkinned++;
@@ -725,11 +776,13 @@ namespace Surge
             const Uint submeshCount = static_cast<Uint>(mesh.GetSubmeshes().size());
             for(Uint i = 0; i < submeshCount; i++)
             {
-                const Uint materialIndex = mesh.GetSubmeshes()[i].MaterialIndex;
-                if(!cmd.Draws(materialIndex))
+                const Submesh& submesh = mesh.GetSubmeshes()[i];
+                if(!cmd.Draws(submesh.MaterialIndex))
                     continue;
-                const Material* material = mesh.GetMaterialPtrAtIndex(materialIndex);
-                mSkinnedDrawItems.push_back({ material, &mesh, i, static_cast<Uint>(mVisibleSkinned.size()), GetVariant(*material, true), distanceSquared, INVALID_CLOTH_VERTEX, firstPerson });
+                const Material* material = mesh.GetMaterialPtrAtIndex(submesh.MaterialIndex);
+                const Uint lod = firstPerson ? 0 : lodPicker.Pick(submesh, cmd.SkinBounds, cmd.Transform);
+                mLodCounts[lod]++;
+                mSkinnedDrawItems.push_back({ material, &mesh, i, static_cast<Uint>(mVisibleSkinned.size()), GetVariant(*material, true), distanceSquared, INVALID_CLOTH_VERTEX, firstPerson, lod });
                 mVisibleSkinned.push_back({ cmd.Transform, cmd.SkinOffset, {} });
             }
         }
@@ -766,6 +819,8 @@ namespace Surge
                 return a.Mesh_ < b.Mesh_;
             if(a.SubmeshIndex != b.SubmeshIndex)
                 return a.SubmeshIndex < b.SubmeshIndex;
+            if(a.Lod != b.Lod)
+                return a.Lod < b.Lod;
             return a.ClothVertex < b.ClothVertex; // Keeps the plain instances of the submesh together
         });
     }
@@ -775,7 +830,7 @@ namespace Surge
         for(Uint i = 0; i < static_cast<Uint>(sortedItems.size()); i++)
         {
             const DrawItem& item = sortedItems[i];
-            const InstancedDraw draw = { item.Material_, item.Mesh_, item.SubmeshIndex, i, 1, item.Variant_, item.DistanceSquared, item.ClothVertex, item.FirstPerson };
+            const InstancedDraw draw = { item.Material_, item.Mesh_, item.SubmeshIndex, i, 1, item.Variant_, item.DistanceSquared, item.ClothVertex, item.FirstPerson, item.Lod };
             if(GetSurface(item.Variant_) == SurfaceType::TRANSLUCENT)
             {
                 mTranslucentDraws.push_back(draw); // Its place in the blend order is its own
@@ -785,8 +840,8 @@ namespace Surge
             if(!draws.empty())
             {
                 InstancedDraw& last = draws.back();
-                if(last.Material_ == item.Material_ && last.Mesh_ == item.Mesh_ && last.SubmeshIndex == item.SubmeshIndex && last.ClothVertex == item.ClothVertex &&
-                   last.FirstPerson == item.FirstPerson)
+                if(last.Material_ == item.Material_ && last.Mesh_ == item.Mesh_ && last.SubmeshIndex == item.SubmeshIndex && last.Lod == item.Lod &&
+                   last.ClothVertex == item.ClothVertex && last.FirstPerson == item.FirstPerson)
                 {
                     last.InstanceCount++; // Same material, so the same variant
                     continue;
@@ -807,6 +862,7 @@ namespace Surge
         UpdateShadowDescriptors(ctx, blackBoard, shading);
         UpdateEnvironmentDescriptors(ctx, blackBoard, shading);
         UpdateLocalShadowDescriptors(ctx, blackBoard, shading);
+        UpdateGIDescriptors(ctx, blackBoard, shading);
         UpdateSkinDescriptors(ctx, blackBoard);
         UploadLights(ctx, blackBoard);
 
@@ -895,7 +951,7 @@ namespace Surge
             }
 
             const Submesh& submesh = draw.Mesh_->GetSubmeshes()[draw.SubmeshIndex];
-            mRHI->CmdDrawIndexed(ctx, submesh.IndexCount, draw.InstanceCount, submesh.BaseIndex, cloth ? draw.ClothVertex : submesh.BaseVertex, draw.FirstInstance);
+            mRHI->CmdDrawIndexed(ctx, submesh.GetLodIndexCount(draw.Lod), draw.InstanceCount, submesh.GetLodBaseIndex(draw.Lod), cloth ? draw.ClothVertex : submesh.BaseVertex, draw.FirstInstance);
         }
 
         if(boundFirstPerson)
@@ -918,6 +974,9 @@ namespace Surge
         ImGui::SeparatorText("Geometry");
         ImGui::Text("Shading: %s", mShadingModel == ShadingModel::FULL_PBR ? "Full PBR" : "Mobile");
         ImGui::Text("Submeshes: %u visible / %u submitted", mVisibleSubmeshes, mSubmittedSubmeshes);
+        ImGui::Text("LODs: %u full detail, %u / %u / %u simpler (levels 1 / 2 / 3)", mLodCounts[0], mLodCounts[1], mLodCounts[2], mLodCounts[3]);
+        if(blackBoard.Settings.Lod.Enable && blackBoard.Settings.Lod.MinPixelSize > 0.0f)
+            ImGui::Text("Too small to draw: %u (under %.1f px)", mTinySubmeshes, blackBoard.Settings.Lod.MinPixelSize);
         ImGui::Text("Draw calls: %u (instanced)", static_cast<Uint>(mDraws.size() + mSkinnedDraws.size()));
         if(!mTranslucentDraws.empty())
             ImGui::Text("Translucent draws: %u (sorted)", static_cast<Uint>(mTranslucentDraws.size()));

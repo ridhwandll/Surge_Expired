@@ -1102,6 +1102,15 @@ BloomQuality = {
     ULTRA = 3
 }
 
+--- Renderer.SetGIQuality values: the device's real-time GI budget (probe spacing, rays per probe, probes refreshed per frame).
+GIQuality = {
+    OFF = 0,    -- No probes: the sky light alone (integrated GPUs, phones)
+    LOW = 1,    -- 2 m probes, 96 rays (GTX 1650 / RX 550 class)
+    MEDIUM = 2, -- 1.5 m probes, 128 rays
+    HIGH = 3,   -- 1 m probes, 192 rays
+    ULTRA = 4   -- 0.75 m probes, 256 rays
+}
+
 --- RenderSettings.Shading values. Full PBR exists only on desktop: the Mobile profile and Android always render MOBILE.
 ShadingModel = {
     MOBILE = 0,
@@ -2629,6 +2638,33 @@ function Renderer.DrawLine(point0, point1, color) end
 ---@param color Vec4 r, g, b, a
 function Renderer.DrawQuad(Position, Rotation, Scale, color) end
 
+--- Sets the device's real-time GI budget (a settings menu's choice: store it with Storage and set it again on start). Not saved in scenes.
+--- Phones never run GI, whatever is set.
+---   Renderer.SetGIQuality(GIQuality.HIGH)
+---@param quality GIQuality
+function Renderer.SetGIQuality(quality) end
+
+--- The GI budget in use.
+---@return GIQuality
+function Renderer.GetGIQuality() end
+
+--- The GI budget picked from the GPU at startup (OFF on integrated GPUs, then by video memory): a settings menu's "Default".
+---@return GIQuality
+function Renderer.GetDefaultGIQuality() end
+
+--- True on a GPU that shares the system's memory (laptops' integrated graphics): a good reason for RenderProfile.MOBILE.
+---@return boolean
+function Renderer.IsIntegratedGPU() end
+
+--- Which profile of the scene's RendererSettingsC renders. A Windows game on a weak GPU can switch to MOBILE (Mobile shading, no GI,
+--- the Mobile profile's settings). Phones always render MOBILE. In the Editor it switches the previewed profile.
+---   if Renderer.IsIntegratedGPU() then Renderer.SetRenderProfile(RenderProfile.MOBILE) end
+---@param profile RenderProfile
+function Renderer.SetRenderProfile(profile) end
+
+---@return RenderProfile
+function Renderer.GetRenderProfile() end
+
 ---@class Application
 Application = {}
 
@@ -2998,6 +3034,17 @@ function CameraDollyComponent:GetProgress() end
 ---@param progress number
 function CameraDollyComponent:SetProgress(progress) end
 
+--- Real-time GI (desktop, Full PBR): a box of light probes centered on the entity, axis aligned (its rotation and scale are ignored).
+--- Inside it, surfaces get the light that bounced off walls and floors instead of the flat sky light, and rooms the sky can't see go dark.
+--- One at a time: the scene's first active one. Fit it to the level, a little bigger than the playable space. To move the GI along with
+--- the player area by area, give each area a volume and turn on only the one the player is in: the new box's probes start over and
+--- settle in a second or two (do it behind a door or a Screen.FadeOut).
+---@class GIVolumeComponent
+---@field Active boolean
+---@field Size Vec3 Meters, the box the probes fill. Probe spacing comes from the device's GIQuality
+---@field Intensity number Scales the probes' light on surfaces (1 = physically right)
+local GIVolumeComponent = {}
+
 --- A box (Size, in the entity's local space, scaled by it) that switches the game to its Camera while the activator is inside,
 --- and back to the previous camera when it leaves. Overlapping zones: the highest Priority wins.
 ---@class CameraZoneComponent
@@ -3022,6 +3069,7 @@ function CameraZoneComponent:IsCurrent() end
 ---@field Active boolean Inactive meshes are not drawn
 ---@field DropShadow boolean Casts shadows from directional lights
 ---@field FirstPerson boolean The player's own hands and weapon: drawn in front of the world with the camera's FirstPersonFieldOfView, steady during a camera shake, never culled, no shadow. Set Active = false while another camera is on screen
+---@field AffectsGI boolean Blocks and bounces real-time GI light (true by default). Turn it off for small clutter. Skinned, cloth and first person meshes never do
 local MeshComponent = {}
 --- Loads and assigns a mesh asset from an Assets-relative path ("Meshes/Rock.glb"). Logs a warning and keeps the old mesh on a bad path.
 --- It loads synchronously: preload meshes with a Property.Asset or swap between a few, do not call it every frame.
@@ -3222,6 +3270,23 @@ local LocalShadowSettings = {}
 ---@field ShowBuffer boolean Debug: shows the buffer in the Editor's Diagnostics panel (not saved)
 local OcclusionSettings = {}
 
+--- Real-time global illumination (desktop, Full PBR): the scene's GIVolumeC fills with light probes that learn the bounced light.
+--- How many probes and rays is the device's budget, Renderer.SetGIQuality.
+---@class GISettings
+---@field Enable boolean
+---@field ShowIrradiance boolean Debug: surfaces show only their ambient light (probes, or the sky outside the volume), not saved
+---@field ShowProbes boolean Debug: draws the probes as balls lit by what they learned (pink = inside geometry), not saved
+local GISettings = {}
+
+--- Mesh LODs: cooked meshes carry simpler copies of their parts, each part draws the simplest one whose difference to full detail
+--- covers at most MaxPixelError pixels on screen (shadows draw the same one).
+---@class LodSettings
+---@field Enable boolean
+---@field MaxPixelError number 0.25 - 8 pixels (Desktop 1, Mobile 2): larger switches to simpler copies sooner
+---@field MinPixelSize number 0 - 16 pixels (Desktop 1, Mobile 2): parts narrower than this on screen are not drawn, nor their shadows. 0 = off
+---@field ForceLod integer Debug: -1 = picked by distance, 0 = always full detail, 1 - 3 = always that copy (or the simplest a part has), not saved
+local LodSettings = {}
+
 --- One profile of a RendererSettingsComponent. Nested settings are references: profile.Bloom.Intensity = 2 edits the component,
 --- the Renderer applies the change the next frame
 ---@class RenderSettings
@@ -3242,6 +3307,8 @@ local OcclusionSettings = {}
 ---@field LocalShadows LocalShadowSettings
 ---@field Occlusion OcclusionSettings
 ---@field Reflections ReflectionSettings
+---@field GI GISettings
+---@field Lod LodSettings
 local RenderSettings = {}
 
 --- Render settings of the scene, one profile per platform (Android: Mobile, Windows: Desktop). The first active one in the scene is used
@@ -3854,6 +3921,7 @@ function Particles.Play(effectAssetPath, position, rotation) end
 ---@field CameraPathC CameraPathComponent|nil
 ---@field CameraDollyC CameraDollyComponent|nil
 ---@field CameraZoneC CameraZoneComponent|nil
+---@field GIVolumeC GIVolumeComponent|nil
 ---@field ScriptC ScriptComponent|nil
 ---@field TextC TextComponent|nil
 ---@field UICanvasC UICanvasComponent|nil
@@ -4057,6 +4125,12 @@ function Entity:HasCameraZoneC() end
 ---@return CameraZoneComponent
 function Entity:AddCameraZoneC() end
 function Entity:RemoveCameraZoneC() end
+
+---@return boolean
+function Entity:HasGIVolumeC() end
+---@return GIVolumeComponent
+function Entity:AddGIVolumeC() end
+function Entity:RemoveGIVolumeC() end
 
 ---@return boolean
 function Entity:HasScriptC() end

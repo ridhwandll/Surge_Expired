@@ -5,9 +5,11 @@
 #include "Surge/Graphics/RHI/RHIDescs.hpp"
 #include "Surge/Asset/AssetContext.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
+#include "Surge/Graphics/RenderGraph/RenderSettings.hpp"
 #include "SurgeReflect/Enum.hpp"
 
 #include <basisu/transcoder/basisu_transcoder.h>
+#include <array>
 
 namespace Surge
 {
@@ -80,6 +82,32 @@ namespace Surge
         return sTarget;
     }
 
+    // (Rid) The GI tracer colors a surface with its material's average albedo: the smallest level (1x1 for a full mip chain, basisu filters it
+    // in linear space) decoded to RGBA8 on the CPU, one block. Textures without a small level keep white
+    static glm::vec4 ComputeAverageColor(basist::ktx2_transcoder& ktx2, bool isSRGB)
+    {
+        constexpr Uint MAX_PIXELS = 16 * 16;
+        const Uint level = ktx2.get_levels() - 1;
+        basist::ktx2_image_level_info info = {};
+        if(!ktx2.get_image_level_info(info, level, 0, 0) || info.m_orig_width * info.m_orig_height > MAX_PIXELS)
+            return glm::vec4(1.0f);
+
+        std::array<uint32_t, MAX_PIXELS> pixels = {};
+        const Uint pixelCount = info.m_orig_width * info.m_orig_height;
+        if(!ktx2.transcode_image_level(level, 0, 0, pixels.data(), pixelCount, basist::transcoder_texture_format::cTFRGBA32))
+            return glm::vec4(1.0f);
+
+        glm::vec4 sum(0.0f);
+        for(Uint i = 0; i < pixelCount; i++)
+        {
+            glm::vec4 color = glm::vec4(pixels[i] & 0xFF, (pixels[i] >> 8) & 0xFF, (pixels[i] >> 16) & 0xFF, pixels[i] >> 24) / 255.0f;
+            if(isSRGB)
+                color = glm::vec4(glm::pow(glm::vec3(color), glm::vec3(2.2f)), color.a);
+            sum += color;
+        }
+        return sum / static_cast<float>(pixelCount);
+    }
+
     TextureSpecification Texture2DFormat::LoadFromKTX2(GraphicsRHI* rhi, std::span<const Byte> ktx2Data, const String& debugStr)
     {
         basist::ktx2_transcoder ktx2;
@@ -125,6 +153,8 @@ namespace Surge
 
             spec.Mips.push_back({ std::move(levelData), info.m_orig_width, info.m_orig_height });
         }
+        if constexpr(FULL_PBR_AVAILABLE) // Only desktop traces GI rays
+            spec.AverageColor = ComputeAverageColor(ktx2, isSRGB);
         Log<Severity::Trace>("[Texture2DFormat] Created Texture2D form KTX2 {}", Filesystem::GetFilenameWithExt(debugStr));
         return spec;
     }

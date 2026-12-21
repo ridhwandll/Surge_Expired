@@ -5,7 +5,7 @@
 namespace Surge
 {
     Texture2D::Texture2D(Renderer& renderer, const TextureSpecification& spec)
-        : mRHI(renderer.GetRHI().get())
+        : mAverageColor(spec.AverageColor), mRHI(renderer.GetRHI().get())
     {
         const bool isCompressed = spec.Format == ImageFormat::ASTC4x4_SRGB || spec.Format == ImageFormat::ASTC4x4_UNORM ||
                                   spec.Format == ImageFormat::BC7_SRGB || spec.Format == ImageFormat::BC7_UNORM ||

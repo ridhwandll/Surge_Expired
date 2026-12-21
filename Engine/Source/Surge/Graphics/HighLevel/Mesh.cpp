@@ -2,12 +2,16 @@
 #include "Mesh.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "Surge/Asset/AssetManager.hpp"
+#include "Surge/Graphics/RenderGraph/RenderSettings.hpp"
 #include "Material.hpp"
+#include <atomic>
 
 namespace Surge
 {
+    static std::atomic<uint64_t> sNextMeshSerial = 1;
+
     Mesh::Mesh(Renderer& renderer, AssetManager& assetManager, MeshSpecification&& spec)
-        : mRHI(renderer.GetRHI().get())
+        : mSerial(sNextMeshSerial.fetch_add(1, std::memory_order_relaxed)), mRHI(renderer.GetRHI().get())
     {
         // Culling relies on per-submesh bounds, rebuild them from the vertices (meshes created in code never fill them)
         for(Submesh& submesh : spec.Submeshes)
@@ -73,6 +77,13 @@ namespace Surge
                 mOccluderBounds.Min = glm::min(mOccluderBounds.Min, p);
                 mOccluderBounds.Max = glm::max(mOccluderBounds.Max, p);
             }
+
+            if constexpr(FULL_PBR_AVAILABLE) // Only desktop traces GI rays
+            {
+                mGIPositions = std::move(spec.GIPositions);
+                mGIIndices = std::move(spec.GIIndices);
+                mGIMaterials = std::move(spec.GIMaterials);
+            }
         }
         if(mSkeleton.IsValid())
         {
@@ -105,6 +116,20 @@ namespace Surge
         //TODO: Remove
         mVertices = std::move(spec.Vertices);
         mIndices = std::move(spec.Indices);
+
+        // LOD triangles come after every full detail range (SubmeshLod) and only the GPU draws them: the CPU copy ends with full detail
+        Uint fullDetailEnd = 0; // In indices, like Submesh::BaseIndex
+        bool hasLods = false;
+        for(const Submesh& submesh : mSubmeshes)
+        {
+            fullDetailEnd = std::max(fullDetailEnd, submesh.BaseIndex + submesh.IndexCount);
+            hasLods |= submesh.Lods.Count > 0;
+        }
+        if(hasLods && fullDetailEnd / 3 < mIndices.size())
+        {
+            mIndices.resize(fullDetailEnd / 3);
+            mIndices.shrink_to_fit();
+        }
         mVertexColors = std::move(spec.VertexColors);
         if(mSkeleton.IsValid())
             mSkin = std::move(spec.Skin);

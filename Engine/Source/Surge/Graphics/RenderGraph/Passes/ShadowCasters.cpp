@@ -4,6 +4,7 @@
 #include "Surge/Graphics/HighLevel/Material.hpp"
 #include "Surge/Graphics/RHI/RHI.hpp"
 #include "Surge/Graphics/Shader/ShaderManager.hpp"
+#include "Surge/Graphics/RenderGraph/MeshLod.hpp"
 #include "SurgeMath/Frustum.hpp"
 
 namespace Surge
@@ -75,6 +76,7 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("GatherShadowCasters");
         casters.clear();
+        const MeshLodPicker lodPicker(blackBoard);
         for(const MeshSubmitCmd& cmd : blackBoard.Submissions.MeshList)
         {
             if(!cmd.DropShadow)
@@ -103,6 +105,8 @@ namespace Surge
                 // Skinned: the skin already brings the vertices to model space, one box (the pose's) for every submesh. Cloth: world space, one box
                 const glm::mat4 transform = skinned || cloth ? cmd.Transform : cmd.Transform * submesh.Transform;
                 const AABB& bounds = skinned || cloth ? cmd.SkinBounds : submesh.BoundingBox;
+                if(!cmd.IsFirstPerson() && lodPicker.IsTooSmall(bounds, transform))
+                    continue; // Hidden from the camera too (GeometryPass): its shadow would be as small
 
                 // Arvo's method, like Frustum::IntersectsAABB
                 const glm::vec3 localCenter = (bounds.Min + bounds.Max) * 0.5f;
@@ -111,7 +115,8 @@ namespace Surge
                 const glm::vec3 center = glm::vec3(transform * glm::vec4(localCenter, 1.0f));
                 const glm::vec3 extents = glm::abs(basis[0]) * localExtents.x + glm::abs(basis[1]) * localExtents.y + glm::abs(basis[2]) * localExtents.z;
 
-                casters.push_back({ transform, center, extents, cmd.Mesh_, (variant & SHADOW_CUTOUT) != 0 ? &material : nullptr, i, cmd.SkinOffset, variant, clothVertex, cmd.ClothVersion });
+                const Uint lod = cloth || cmd.IsFirstPerson() ? 0 : lodPicker.Pick(submesh, bounds, transform);
+                casters.push_back({ transform, center, extents, cmd.Mesh_, (variant & SHADOW_CUTOUT) != 0 ? &material : nullptr, i, cmd.SkinOffset, variant, clothVertex, cmd.ClothVersion, lod });
             }
         }
     }
@@ -164,7 +169,7 @@ namespace Surge
             }
 
             const Submesh& submesh = draw.Mesh_->GetSubmeshes()[draw.SubmeshIndex];
-            mRHI->CmdDrawIndexed(mCtx, submesh.IndexCount, draw.InstanceCount, submesh.BaseIndex, cloth ? draw.ClothVertex : submesh.BaseVertex, draw.FirstInstance);
+            mRHI->CmdDrawIndexed(mCtx, submesh.GetLodIndexCount(draw.Lod), draw.InstanceCount, submesh.GetLodBaseIndex(draw.Lod), cloth ? draw.ClothVertex : submesh.BaseVertex, draw.FirstInstance);
         }
     }
 

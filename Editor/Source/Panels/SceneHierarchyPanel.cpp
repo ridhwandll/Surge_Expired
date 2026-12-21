@@ -382,6 +382,7 @@ namespace Surge
         EditorUI::StyledSeparator();
         EditorUI::MenuHeader("WORLD & UI");
         item("Environment", CreateKind::ENVIRONMENT);
+        item("GI Volume", CreateKind::GI_VOLUME);
         item("Directional Light", CreateKind::DIRECTIONAL_LIGHT);
         item("Point Light", CreateKind::POINT_LIGHT);
         item("Spot Light", CreateKind::SPOT_LIGHT);
@@ -836,6 +837,10 @@ namespace Surge
             case CreateKind::ENVIRONMENT:
                 mSceneContext->CreateEntity(entity, "Environment");
                 entity.AddComponent<EnvironmentComponent>();
+                break;
+            case CreateKind::GI_VOLUME:
+                mSceneContext->CreateEntity(entity, "GI Volume");
+                entity.AddComponent<GIVolumeComponent>();
                 break;
             case CreateKind::DIRECTIONAL_LIGHT:
                 mSceneContext->CreateEntity(entity, "Directional Light");
