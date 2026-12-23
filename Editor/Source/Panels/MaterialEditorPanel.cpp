@@ -10,6 +10,7 @@
 #include "Editor.hpp"
 #include "Asset/AssetFileOps.hpp"
 #include "Asset/AssetExtensions.hpp"
+#include "Asset/SourceIO/MaterialSourceWriter.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 #include "Utility/EditorUI.hpp"
 
@@ -183,34 +184,43 @@ namespace Surge
             ResetDocument();
         };
 
-        if(mMaterial && mUnsaved)
-            EditorUI::ShowConfirmationBox("Unsaved Material", "The open material has unsaved changes.\nDiscard them and open the other material?", open);
-        else
-            open();
+        Vector<UnsavedDocument> unsaved;
+        CollectUnsaved(unsaved);
+        Editor::AskToSave(std::move(unsaved), "Open the other material", open);
     }
 
     void MaterialEditorPanel::CloseMaterial()
     {
         Core::AddFrameEndCallback([this]() {
-
-            auto close = [this]() {
-                if(mUnsaved)
-                    Revert();
-                if(mPreviewMesh)
-                    mPreviewMesh->ClearMaterialOverride(0); // Doesn't keep the closed material alive
-                mMaterial = nullptr;
-                mOwnerMesh = nullptr;
-                mUndoStack.clear();
-                mRedoStack.clear();
-                mUnsaved = false;
-                mDocumentChanged = false;
-            };
-
-            if(mMaterial && mUnsaved)
-                EditorUI::ShowConfirmationBox("Unsaved Material", "Discard the changes of the open material?", close);
-            else
-                close();
+            Vector<UnsavedDocument> unsaved;
+            CollectUnsaved(unsaved);
+            Editor::AskToSave(std::move(unsaved), "Close the material", [this]() { CloseWithoutAsking(); });
         });
+    }
+
+    void MaterialEditorPanel::CloseWithoutAsking()
+    {
+        if(mUnsaved)
+            Revert();
+        if(mPreviewMesh)
+            mPreviewMesh->ClearMaterialOverride(0); // Doesn't keep the closed material alive
+        mMaterial = nullptr;
+        mOwnerMesh = nullptr;
+        mUndoStack.clear();
+        mRedoStack.clear();
+        mUnsaved = false;
+        mDocumentChanged = false;
+    }
+
+    void MaterialEditorPanel::CollectUnsaved(Vector<UnsavedDocument>& out)
+    {
+        if(!mMaterial || !mUnsaved || IsReadOnly())
+            return;
+
+        out.push_back({ .Kind = "Material",
+                        .RelativePath = Core::GetAssetManager()->GetMetadata(mMaterial->GetID()).RelativePath,
+                        .Save = [this]() { return Save(); },
+                        .GetSourceText = [this]() { return MaterialSourceWriter::ToJson(mMaterial); } });
     }
 
     MaterialEditorPanel::Snapshot MaterialEditorPanel::TakeSnapshot() const
@@ -261,22 +271,23 @@ namespace Surge
         }
     }
 
-    void MaterialEditorPanel::Save()
+    bool MaterialEditorPanel::Save()
     {
         if(!mMaterial || IsReadOnly())
-            return;
+            return false;
 
         const String relativePath = Core::GetAssetManager()->GetMetadata(mMaterial->GetID()).RelativePath;
         if(!AssetDatabase::Get().Save(mMaterial->GetID())) // The .smat source + the cooked material
         {
             EditorStatusBar::Get().Notify(Severity::Error, std::format("Failed to save {}", Filesystem::GetFilenameWithExt(relativePath)));
-            return;
+            return false;
         }
 
         mSaved = TakeSnapshot();
         mUnsaved = false;
         Log<Severity::Info>("[MaterialEditor] Saved {}", relativePath);
         EditorStatusBar::Get().Notify(Severity::Info, std::format("Saved {}", Filesystem::GetFilenameWithExt(relativePath)), 2.0f);
+        return true;
     }
 
     void MaterialEditorPanel::Revert()

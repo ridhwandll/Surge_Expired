@@ -10,6 +10,7 @@
 #include "Panels/UIEditorPanel.hpp"
 #include "Panels/ParticleEditorPanel.hpp"
 #include "Prefab/PrefabEditing.hpp"
+#include "Picking/ScenePlacement.hpp"
 #include "Utility/EditorUI.hpp"
 
 #include <format>
@@ -179,14 +180,39 @@ namespace Surge
         if(!ImGui::BeginDragDropTarget())
             return;
 
-        if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(CONTENT_BROWSER_PAYLOAD))
+        // Accepted before the drop too: a mesh, prefab or particle effect shows where it would land while it is dragged over the image
+        if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(CONTENT_BROWSER_PAYLOAD, ImGuiDragDropFlags_AcceptBeforeDelivery))
         {
             SG_ASSERT(payload->DataSize == sizeof(AssetID), "Payload size mismatch!");
             const AssetID droppedAssetID = *static_cast<const AssetID*>(payload->Data);
             AssetManager* assetManager = Core::GetAssetManager();
             Editor* editor = static_cast<Editor*>(Core::GetClient());
+            const AssetMetadata& metadata = assetManager->GetMetadata(droppedAssetID);
+            if(!payload->IsDelivery())
+            {
+                const bool placeable = metadata.Type == AssetType::MESH || metadata.Type == AssetType::PREFAB || metadata.Type == AssetType::PARTICLE_EFFECT;
+                if(placeable && !editor->IsPlaying())
+                    DrawDropPreview(imageMin, imageSize);
+                ImGui::EndDragDropTarget();
+                return;
+            }
 
-            switch(assetManager->GetMetadata(droppedAssetID).Type)
+            // Where the cursor points (the Scene view): the new tree's geometry rests on the surface there. In Prefab Mode it goes under the
+            // prefab's root first (OnEntityCreated then leaves it there), so the surface point becomes a pose in the root's space
+            auto place = [&](Entity entity) {
+                if(Entity rootLevel = editor->GetRootLevelParent())
+                    entity.GetScene()->SetParent(entity, rootLevel);
+
+                DropTarget target;
+                if(!GetDropTarget(imageMin, imageSize, target))
+                    return;
+                if(target.OnSurface)
+                    ScenePlacement::RestOnSurface(entity, target.Point, target.Normal);
+                else
+                    ScenePlacement::MoveTo(entity, target.Point);
+            };
+
+            switch(metadata.Type)
             {
                 case AssetType::UI_LAYOUT:
                     editor->GetPanelManager().GetPanel<UIEditorPanel>()->OpenLayout(droppedAssetID);
@@ -200,8 +226,9 @@ namespace Surge
                     if(droppedMesh && !editor->IsPlaying())
                     {
                         Entity newEntity;
-                        editor->GetCurrentScene()->CreateEntity(newEntity, "Mesh");
+                        editor->GetCurrentScene()->CreateEntity(newEntity, Path(metadata.RelativePath).stem().string());
                         newEntity.AddComponent<MeshComponent>().MeshAsset = droppedMesh;
+                        place(newEntity);
                         editor->OnEntityCreated(newEntity);
                     }
                     break;
@@ -211,15 +238,11 @@ namespace Surge
                     if(editor->IsPlaying())
                         break;
                     Entity instance = PrefabEditing::Place(*editor->GetCurrentScene(), droppedAssetID, Entity {});
-                    glm::vec3 position(0.0f);
-                    if(instance && GetDropPosition(imageMin, imageSize, position))
-                    {
-                        TransformComponent& transform = instance.GetComponent<TransformComponent>();
-                        transform.Position = position;
-                        transform.MarkDirty();
-                    }
                     if(instance)
+                    {
+                        place(instance);
                         editor->OnEntityCreated(instance);
+                    }
                     break;
                 }
                 case AssetType::PARTICLE_EFFECT:
@@ -228,8 +251,9 @@ namespace Surge
                     if(effect && !editor->IsPlaying())
                     {
                         Entity newEntity;
-                        editor->GetCurrentScene()->CreateEntity(newEntity, Path(assetManager->GetMetadata(droppedAssetID).RelativePath).stem().string());
+                        editor->GetCurrentScene()->CreateEntity(newEntity, Path(metadata.RelativePath).stem().string());
                         newEntity.AddComponent<ParticleSystemComponent>().Effect = effect;
+                        place(newEntity);
                         editor->OnEntityCreated(newEntity);
                     }
                     break;

@@ -15,6 +15,8 @@
 #include "Asset/SourceIO/PrefabSourceIO.hpp"
 #include "Asset/SourceIO/SceneSourceIO.hpp"
 #include "Asset/SourceIO/UILayoutSourceIO.hpp"
+#include "Backup/ProjectBackups.hpp"
+#include "Export/ExportUtils.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
 
 #include "Surge/Asset/Format/BinarySerialization.hpp"
@@ -29,7 +31,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <thread>
 
@@ -73,7 +77,7 @@ namespace Surge
 
         // Half the cores at most: basisu and the mesh optimizer use whole cores, the Editor keeps the rest. Below normal priority, so the
         // frame always comes first
-        const Uint workers = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+        const Uint workers = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
         mQueue.Start(workers);
         mInitialized = true;
     }
@@ -125,18 +129,15 @@ namespace Surge
     void AssetDatabase::SaveRegistry() const
     {
         const String registryPath = GetAbsolutePath(REGISTRY_FILENAME);
-        std::ofstream file(registryPath, std::ios::out | std::ios::trunc);
-        if(!file.is_open())
+        String text = "// Surge Asset Registry v1\n// Format: UUID|Type|RelativePath\n";
+        for(const auto& [id, meta] : mAssetManager->GetRegistryMap())
+            std::format_to(std::back_inserter(text), "{}{}{}{}{}\n", id.Get(), REGISTRY_DELIMITER, SurgeReflect::EnumToString(meta.Type), REGISTRY_DELIMITER, meta.RelativePath);
+
+        if(!Filesystem::WriteTextFile(registryPath, text)) // Losing this file would lose every asset's ID
         {
-            Log<Severity::Error>("[AssetDatabase] SaveRegistry: Failed to open '{}'.", registryPath);
+            Log<Severity::Error>("[AssetDatabase] SaveRegistry: Failed to write '{}'.", registryPath);
             return;
         }
-
-        file << "// Surge Asset Registry v1\n";
-        file << "// Format: UUID|Type|RelativePath\n";
-        for(const auto& [id, meta] : mAssetManager->GetRegistryMap())
-            file << id.Get() << REGISTRY_DELIMITER << SurgeReflect::EnumToString(meta.Type).data() << REGISTRY_DELIMITER << meta.RelativePath << '\n';
-
         Log<Severity::Info>("[AssetDatabase] Registry saved ({} entries) -> '{}'.", mAssetManager->GetRegistryMap().size(), registryPath);
     }
 
@@ -272,6 +273,7 @@ namespace Surge
             case AssetType::SCENE:
             {
                 Ref<Scene> scene = mAssetManager->GetLoaded<Scene>(id);
+                ProjectBackups::KeepVersion(ExportUtils::GetProjectDir(), metadata.RelativePath);
                 return SceneSourceIO::Write(*scene, sourcePath) && WriteCookedFromMemory(id, metadata, *scene);
             }
             case AssetType::PARTICLE_EFFECT:

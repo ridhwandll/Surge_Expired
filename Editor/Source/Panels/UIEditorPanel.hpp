@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Panels/IPanel.hpp"
+#include "Backup/UnsavedDocument.hpp"
 #include "Surge/Graphics/UISystem/UILayout.hpp"
 #include <imgui.h>
 #include <filesystem>
@@ -26,8 +27,10 @@ namespace Surge
         virtual void Render(bool* show) override;
         virtual void Shutdown() override;
 
-        void OpenLayout(AssetID layoutID); // Asks before discarding unsaved changes
-        void CloseLayout();                // Asks before discarding unsaved changes
+        void OpenLayout(AssetID layoutID); // Asks to save unsaved changes first
+        void CloseLayout();                // Asks to save unsaved changes first
+        void CloseWithoutAsking();         // Unsaved changes are dropped, the project is closing
+        void CollectUnsaved(Vector<UnsavedDocument>& out);
         bool HasOpenLayout() const { return (bool)mLayout; }
         AssetID GetOpenLayoutID() const { return mLayout ? mLayout->GetID() : AssetID(UUID::INVALID); }
 
@@ -41,7 +44,7 @@ namespace Surge
         bool IsViewportEditingEnabled() const { return mLayout && mEditInViewport; }
         bool OwnsShortcuts() const { return mOwnsShortcuts; } // Ctrl+Z & co. belong to the layout history this frame, not the scene's
 
-        void Save();
+        bool Save(); // false when it failed
     public:
         static PanelCode GetStaticCode() { return PanelCode::UIEditor; }
 

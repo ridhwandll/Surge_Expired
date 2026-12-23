@@ -572,9 +572,111 @@ namespace Surge
             }
         }
 
+        // Where a problem is: its scene with the entity selected, its prefab, or the Console for the script problems
+        void ShowProblem(const ProjectProblem& problem)
+        {
+            if(problem.ScriptProblems)
+            {
+                ShowLogInConsole("[Script]");
+                return;
+            }
+
+            AssetManager* assets = Core::GetAssetManager();
+            if(!problem.Document.IsValid() || !assets->IsRegistered(problem.Document))
+                return;
+            Editor* editor = static_cast<Editor*>(Core::GetClient());
+            if(assets->GetMetadata(problem.Document).Type == AssetType::PREFAB)
+                editor->OpenPrefab(problem.Document);
+            else
+                editor->ShowSceneEntity(problem.Document, problem.EntityID);
+        }
+
+        const char* DescribeShowProblem(const ProjectProblem& problem)
+        {
+            if(problem.ScriptProblems)
+                return "Shows the script problems in the Console";
+            AssetManager* assets = Core::GetAssetManager();
+            if(assets->IsRegistered(problem.Document) && assets->GetMetadata(problem.Document).Type == AssetType::PREFAB)
+                return "Opens the prefab";
+            return problem.EntityID.IsValid() ? "Opens the scene and selects the entity" : "Opens the scene";
+        }
+
+        // Every saved scene and prefab checked (ProjectCheck): CHECK PROJECT any time, BUILD checks first and stops on an error
+        void DrawProjectCheck(ExportManager& manager, bool busy)
+        {
+            EditorUI::SectionHeading("PROJECT CHECK");
+            ImGui::BeginDisabled(busy);
+            if(EditorUI::FlatButton("CHECK PROJECT"))
+                manager.CheckProject();
+            ImGui::EndDisabled();
+            EditorUI::ItemHelp("Checks every saved scene and prefab: deleted assets and entities still in use, empty script properties, script problems "
+                               "and more. BUILD runs it first: an error stops the export, warnings don't. Click a problem to see where it is");
+
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            const std::optional<ProjectCheckReport>& report = manager.GetCheckReport();
+            if(!report)
+            {
+                ImGui::TextColored(Colors::Tone67, "Not checked yet");
+                return;
+            }
+
+            const String counts = report->Problems.empty() ? String("No problems")
+                                                           : std::format("{} error{}, {} warning{}", report->Errors, report->Errors == 1 ? "" : "s", report->Warnings, report->Warnings == 1 ? "" : "s");
+            ImGui::TextColored(report->Errors > 0 ? Colors::Error : (report->Warnings > 0 ? Colors::Warning : Colors::Success), "%s", counts.c_str());
+            ImGui::SameLine();
+            ImGui::TextColored(Colors::Tone67, "in %zu scene%s and %zu prefab%s (%.2f s)", report->Scenes, report->Scenes == 1 ? "" : "s", report->Prefabs,
+                               report->Prefabs == 1 ? "" : "s", report->Seconds);
+            if(report->Problems.empty())
+                return;
+
+            // Errors first. The row is a selectable under its texts (a name may hold "##")
+            constexpr float MAX_VISIBLE_ROWS = 14.0f;
+            const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
+            const float height = std::min(static_cast<float>(report->Problems.size()), MAX_VISIBLE_ROWS) * rowHeight + ImGui::GetStyle().WindowPadding.y * 2.0f;
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, Colors::Tone07);
+            if(ImGui::BeginChild("##ProjectProblems", ImVec2(-FLT_MIN, height), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_HorizontalScrollbar))
+            {
+                const float rowX = ImGui::GetCursorPosX();
+                const float textX = rowX + ImGui::CalcTextSize("WARNING").x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+                ImGuiListClipper clipper;
+                clipper.Begin(static_cast<int>(report->Problems.size()), rowHeight);
+                while(clipper.Step())
+                {
+                    for(int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                    {
+                        const ProjectProblem& problem = report->Problems[static_cast<size_t>(i)];
+                        const bool error = problem.Level == Severity::Error;
+                        const bool canShow = problem.ScriptProblems || problem.Document.IsValid();
+
+                        ImGui::PushID(i);
+                        if(ImGui::Selectable("##Problem", false, ImGuiSelectableFlags_AllowOverlap) && canShow)
+                            ShowProblem(problem);
+                        if(canShow && ImGui::IsItemHovered())
+                        {
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                            EditorUI::ItemHelp(DescribeShowProblem(problem));
+                        }
+                        ImGui::SameLine(rowX);
+                        ImGui::TextColored(error ? Colors::Error : Colors::Warning, "%s", error ? "ERROR" : "WARNING");
+                        ImGui::SameLine(textX);
+                        if(!problem.Location.empty())
+                        {
+                            ImGui::TextColored(Colors::Tone67, "%s", problem.Location.c_str());
+                            ImGui::SameLine();
+                        }
+                        ImGui::TextUnformatted(problem.Message.c_str());
+                        ImGui::PopID();
+                    }
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+        }
+
         void RequestBuild(ExportManager& manager, ExportPlatform platform)
         {
-            if(!manager.Preflight(platform))
+            if(!manager.CheckBeforeBuild(platform) || !manager.Preflight(platform))
                 return;
 
             if(manager.WillCleanOutput(platform))
@@ -676,6 +778,8 @@ namespace Surge
                     // The result belongs to the platform it was built for
                     if(busy || manager.GetRunPlatform() == platform)
                         DrawStatus(manager, status, busy ? mDisplayProgress : status.Progress);
+
+                    DrawProjectCheck(manager, busy);
 
                     if(platform == ExportPlatform::ANDROID)
                         DrawAndroidDevice(manager, status, busy);

@@ -259,9 +259,10 @@ namespace Surge
         outEntity.AddComponent<RelationshipComponent>();
     }
 
-    void Scene::CreateEntityWithID(Entity& outEntity, const UUID& id, const String& name)
+    void Scene::CreateEntityWithID(Entity& outEntity, const UUID& id, const String& name, entt::entity slot)
     {
-        entt::entity e = mRegistry.create();
+        const entt::entity e = slot != entt::null ? mRegistry.create(entt::entt_traits<entt::entity>::construct(entt::to_entity(slot), mRegistry.current(slot)))
+                                                  : mRegistry.create();
         outEntity = Entity(e, this);
         outEntity.AddComponent<IDComponent>(id);
         outEntity.AddComponent<NameComponent>(name);

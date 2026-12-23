@@ -15,6 +15,7 @@ namespace Surge
         virtual void Minimize() override;
         virtual void Maximize() override;
         virtual void RestoreFromMaximize() override;
+        virtual void RestoreFromMinimize() override;
         virtual void RegisterEventCallback(std::function<void(Event&)> eventCallback) override { mEventCallback = eventCallback; }
         virtual bool IsWindowMaximized() const override;
         virtual bool IsWindowMinimized() const override;

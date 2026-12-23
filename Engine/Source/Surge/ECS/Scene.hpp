@@ -76,7 +76,9 @@ namespace Surge
 
         // ---- Entities -------------------------------------------------------------------------------------------------------------------
         void CreateEntity(Entity& outEntity, const String& name = "New Entity");
-        void CreateEntityWithID(Entity& outEntity, const UUID& id, const String& name = "New Entity");
+        // 'slot': the handle whose slot to take back while it is free (a fresh version), else any (the Editor's undo puts a deleted entity back
+        // where it was: root entities are listed in handle order)
+        void CreateEntityWithID(Entity& outEntity, const UUID& id, const String& name = "New Entity", entt::entity slot = entt::null);
         void DestroyEntity(Entity entity);
         void DestroyEntityImmediate(Entity entity);
 

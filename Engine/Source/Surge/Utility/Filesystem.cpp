@@ -15,7 +15,8 @@
 
 namespace Surge::Filesystem
 {
-    String SanitizeAndroidPath(const Path& path)
+#ifdef SURGE_PLATFORM_ANDROID
+    static String SanitizeAndroidPath(const Path& path)
     {
         String p = path.generic_string();
         std::replace(p.begin(), p.end(), '\\', '/');
@@ -24,7 +25,6 @@ namespace Surge::Filesystem
 
         return p;
     }
-#ifdef SURGE_PLATFORM_ANDROID
 
     bool Exists(const Path& path)
     {
@@ -237,30 +237,55 @@ namespace Surge::Filesystem
         return true;
     }
 
-    bool WriteBinaryFile(const Path& path, const void* data, size_t size)
+    // Creates or empties the file, true once every byte is on the disk (not only in Windows' cache, which a power cut loses)
+    static bool WriteAndFlush(const Path& path, const void* data, size_t size)
     {
-        HANDLE hFile = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        // Sharing with readers: without it a file somebody has open to read could not be opened at all
+        HANDLE hFile = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if(hFile == INVALID_HANDLE_VALUE)
             return false;
 
         DWORD bytesWritten = 0;
-        bool success = WriteFile(hFile, data, static_cast<DWORD>(size), &bytesWritten, NULL) && (bytesWritten == size);
+        const bool success = WriteFile(hFile, data, static_cast<DWORD>(size), &bytesWritten, NULL) && bytesWritten == size && FlushFileBuffers(hFile);
 
         CloseHandle(hFile);
         return success;
     }
 
+    bool WriteBinaryFile(const Path& path, const void* data, size_t size)
+    {
+        // Into a temporary file next to it, then swapped in: a crash or a power cut leaves the old file or the new one, never an empty or half written one
+        Path temporary = path;
+        temporary += ".tmp";
+        if(!WriteAndFlush(temporary, data, size))
+        {
+            DeleteFileW(temporary.c_str());
+            return false;
+        }
+
+        // Cloud sync (OneDrive) and virus scanners hold a file open for a moment after it changed
+        constexpr int MAX_ATTEMPTS = 10;
+        constexpr DWORD RETRY_MILLISECONDS = 20;
+        for(int attempt = 0; attempt < MAX_ATTEMPTS; attempt++)
+        {
+            if(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                return true;
+
+            const DWORD error = GetLastError();
+            if(error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED)
+                break;
+            Sleep(RETRY_MILLISECONDS);
+        }
+
+        // Kept open by a program that lets others write it but not replace it: written in place, the temporary file has the data until that is done
+        const bool success = WriteAndFlush(path, data, size);
+        DeleteFileW(temporary.c_str());
+        return success;
+    }
+
     bool WriteTextFile(const Path& path, const String& data)
     {
-        HANDLE hFile = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if(hFile == INVALID_HANDLE_VALUE)
-            return false;
-
-        DWORD bytesWritten = 0;
-        bool success = WriteFile(hFile, data.data(), static_cast<DWORD>(data.size()), &bytesWritten, NULL) && (bytesWritten == data.size());
-
-        CloseHandle(hFile);
-        return success;
+        return WriteBinaryFile(path, data.data(), data.size());
     }
 
     bool CreateOrEnsureDirectories(const Path& path)

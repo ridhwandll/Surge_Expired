@@ -286,16 +286,8 @@ namespace Surge
         return true;
     }
 
-    bool ScriptEditorPanel::SaveDocument(Document& document)
+    String ScriptEditorPanel::GetSourceText(const Document& document) const
     {
-        if(document.External)
-            return false;
-        if(document.Missing)
-        {
-            EditorStatusBar::Get().Notify(Severity::Error, std::format("{} is no longer in the project, it can't be saved", document.RelativePath));
-            return false;
-        }
-
         String text = document.Editor->GetText();
         if(document.CRLF)
         {
@@ -311,8 +303,20 @@ namespace Surge
         }
         if(document.BOM)
             text.insert(0, UTF8_BOM);
+        return text;
+    }
 
-        if(!AssetDatabase::Get().SaveScriptSource(document.ID, text))
+    bool ScriptEditorPanel::SaveDocument(Document& document)
+    {
+        if(document.External)
+            return false;
+        if(document.Missing)
+        {
+            EditorStatusBar::Get().Notify(Severity::Error, std::format("{} is no longer in the project, it can't be saved", document.RelativePath));
+            return false;
+        }
+
+        if(!AssetDatabase::Get().SaveScriptSource(document.ID, GetSourceText(document)))
         {
             EditorStatusBar::Get().Notify(Severity::Error, std::format("Failed to save {}, see the Console", document.RelativePath));
             return false;
@@ -340,6 +344,29 @@ namespace Surge
     size_t ScriptEditorPanel::GetUnsavedCount() const
     {
         return static_cast<size_t>(std::count_if(mDocuments.begin(), mDocuments.end(), [](const Scope<Document>& document) { return document->IsDirty(); }));
+    }
+
+    void ScriptEditorPanel::CollectUnsaved(Vector<UnsavedDocument>& out)
+    {
+        for(const Scope<Document>& document : mDocuments)
+        {
+            if(document->External || !document->IsDirty())
+                continue;
+
+            // By ID: the tab may be closed before the question is answered
+            const AssetID id = document->ID;
+            out.push_back({ .Kind = "Script",
+                            .RelativePath = document->RelativePath,
+                            .Revision = document->TextVersion,
+                            .Save = [this, id]() {
+                                Document* script = FindDocument(id);
+                                return script && SaveDocument(*script);
+                            },
+                            .GetSourceText = [this, id]() {
+                                const Document* script = FindDocument(id);
+                                return script ? GetSourceText(*script) : String();
+                            } });
+        }
     }
 
     void ScriptEditorPanel::RequestClose(AssetID id)

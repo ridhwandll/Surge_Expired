@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Panels/IPanel.hpp"
+#include "Backup/UnsavedDocument.hpp"
 #include "Gizmos/GizmoCanvas.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
@@ -32,8 +33,10 @@ namespace Surge
         virtual void Render(bool* show) override;
         virtual void Shutdown() override;
 
-        void OpenEffect(AssetID effectID); // Asks before discarding unsaved changes
-        void CloseEffect();                // Asks before discarding unsaved changes
+        void OpenEffect(AssetID effectID); // Asks to save unsaved changes first
+        void CloseEffect();                // Asks to save unsaved changes first
+        void CloseWithoutAsking();         // Unsaved changes are dropped, the project is closing
+        void CollectUnsaved(Vector<UnsavedDocument>& out);
         bool OwnsShortcuts() const { return mOwnsShortcuts; }
         void SetFullscreen(bool fullscreen);
 
@@ -44,7 +47,7 @@ namespace Surge
 
     private:
         // Document
-        void Save();
+        bool Save();   // false when it failed
         void Revert(); // Reloads the file, drops the unsaved edits (they are live in the loaded asset)
         void MarkChanged(bool layoutChanged = false);
         void CommitUndoIfIdle();

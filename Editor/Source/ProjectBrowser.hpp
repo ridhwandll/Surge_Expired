@@ -56,7 +56,8 @@ namespace Surge
         void ValidateNewProject();
 
         void CreateProject();
-        void OpenProject(const String& filepath);
+        void OpenProject(const String& filepath); // Offers unsaved work left behind by a crash first
+        void EnterProject(const Project& project, const String& filepath);
         void BrowseForProject();
         void LocateProject(size_t index);
         void RemoveRecentProject(size_t index);

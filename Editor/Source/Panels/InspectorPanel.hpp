@@ -18,7 +18,6 @@ namespace Surge
         virtual void Shutdown()  override {};
 
         static PanelCode GetStaticCode() { return PanelCode::Inspector; }
-        void SetHierarchy(SceneHierarchyPanel* hierarchy) { mHierarchy = hierarchy; }
 
     private:
         void DrawEntityHeader(Entity& entity);
@@ -28,7 +27,6 @@ namespace Surge
 
     private:
         PanelCode mCode;
-        SceneHierarchyPanel* mHierarchy;
 
         bool mUniformScale = false;  // Transform: scale axes change together
         String mAddComponentSearch;

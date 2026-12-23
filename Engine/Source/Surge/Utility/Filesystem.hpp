@@ -70,7 +70,7 @@ namespace Surge::Filesystem
     bool ReadTextFile(const Path& path, String& outData);
     String SanitizeAndroidPath(const Path& path);
 
-    // PC Only (Logs error on Android)
+    // PC Only (Logs error on Android). The new file replaces the old one in one step, a crash while writing never leaves a broken file
     bool WriteBinaryFile(const Path& path, const void* data, size_t size);
     bool WriteTextFile(const Path& path, const String& data);
 

@@ -8,6 +8,7 @@
 #include "Asset/AssetDatabase.hpp"
 #include "Asset/AssetExtensions.hpp"
 #include "Asset/AssetFileOps.hpp"
+#include "Asset/SourceIO/PrefabSourceIO.hpp"
 #include "Asset/SourceIO/SceneSourceIO.hpp"
 #include "History/SceneCommands.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
@@ -1032,6 +1033,54 @@ namespace Surge::PrefabEditing
     // Prefab Mode
     //////////////////////////////////////////////////////////////////////////
 
+    struct WorkingTemplate
+    {
+        Ref<Scene> Template;
+        Uint Dropped = 0; // Entities outside the root's tree that aren't preview helpers
+        Uint Nested = 0;  // Prefab instances stored unpacked
+    };
+
+    // Only the root's tree is the prefab: the preview helpers and anything else at the root level stay out
+    static WorkingTemplate BuildTemplate(Scene& working, UUID prefabRoot, const Vector<UUID>& excluded)
+    {
+        SG_ASSERT(working.FindEntityByUUID(prefabRoot), "[Prefab] The working scene has no prefab root");
+
+        WorkingTemplate result;
+        result.Template = Scene::Create(working.GetName(), Core::GetSceneContext(), false);
+        working.CopyTo(result.Template.Raw());
+
+        Vector<UUID> strays;
+        entt::registry& registry = result.Template->GetRegistry();
+        for(const auto& [entity, rel] : registry.view<RelationshipComponent>().each())
+        {
+            const UUID id = registry.get<IDComponent>(entity).ID;
+            if(rel.Parent == RELATIONSHIP_NULL && id != prefabRoot)
+                strays.push_back(id);
+        }
+        for(const UUID id : strays)
+        {
+            if(std::find(excluded.begin(), excluded.end(), id) == excluded.end())
+                result.Dropped++;
+            if(Entity entity = result.Template->FindEntityByUUID(id))
+                result.Template->DestroyEntityImmediate(entity);
+        }
+
+        // Instances placed inside the prefab are stored unpacked (no nested prefabs yet): their roots and links go
+        result.Nested = static_cast<Uint>(registry.view<PrefabInstanceComponent>().size());
+        registry.clear<PrefabInstanceComponent, PrefabLinkComponent>();
+        return result;
+    }
+
+    String WorkingSceneToSource(AssetID prefabID, Scene& working, const Vector<UUID>& excluded)
+    {
+        const Ref<Prefab> prefab = GetPrefab(prefabID);
+        if(!prefab || !working.FindEntityByUUID(prefab->GetRootID()))
+            return {};
+
+        Ref<Prefab> edited = Prefab::Create(BuildTemplate(working, prefab->GetRootID(), excluded).Template, prefab->GetRootID());
+        return PrefabSourceIO::ToJson(*edited);
+    }
+
     bool SaveFromWorkingScene(AssetID prefabID, Scene& working, const Vector<UUID>& excluded)
     {
         Ref<Prefab> prefab = GetPrefab(prefabID);
@@ -1045,33 +1094,10 @@ namespace Surge::PrefabEditing
             return false;
         }
 
-        Ref<Scene> templateScene = Scene::Create(working.GetName(), Core::GetSceneContext(), false);
-        working.CopyTo(templateScene.Raw());
-
-        // Only the root's tree is the prefab: the preview helpers and anything else at the root level stay out
-        Vector<UUID> strays;
-        entt::registry& registry = templateScene->GetRegistry();
-        for(const auto& [entity, rel] : registry.view<RelationshipComponent>().each())
-        {
-            const UUID id = registry.get<IDComponent>(entity).ID;
-            if(rel.Parent == RELATIONSHIP_NULL && id != prefabRoot)
-                strays.push_back(id);
-        }
-        Uint dropped = 0;
-        for(const UUID id : strays)
-        {
-            if(std::find(excluded.begin(), excluded.end(), id) == excluded.end())
-                dropped++;
-            if(Entity entity = templateScene->FindEntityByUUID(id))
-                templateScene->DestroyEntityImmediate(entity);
-        }
+        const auto [templateScene, dropped, nested] = BuildTemplate(working, prefabRoot, excluded);
         if(dropped > 0)
             EditorStatusBar::Get().Notify(Severity::Warn, std::format("{} entit{} outside the prefab's root {} not saved: parent them under the root", dropped, dropped == 1 ? "y" : "ies",
                                                                       dropped == 1 ? "was" : "were"));
-
-        // Instances placed inside the prefab are stored unpacked (no nested prefabs yet): their roots and links go
-        const Uint nested = static_cast<Uint>(registry.view<PrefabInstanceComponent>().size());
-        registry.clear<PrefabInstanceComponent, PrefabLinkComponent>();
         if(nested > 0)
             Log<Severity::Warn>("[Prefab] {} prefab instance{} inside the prefab {} stored unpacked (nested prefabs are not supported)", nested, nested == 1 ? "" : "s", nested == 1 ? "is" : "are");
 

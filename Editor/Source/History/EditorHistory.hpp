@@ -6,10 +6,11 @@
 #include "Surge/Core/UUID.hpp"
 #include "Surge/Core/Vector.hpp"
 #include "Surge/ECS/Scene.hpp"
+#include "Selection/EditorSelection.hpp"
 
 namespace Surge
 {
-    // An already applied, reversible scene edit. Undo/Redo return the entity to select afterwards (INVALID clears the selection)
+    // An already applied, reversible scene edit. Undo/Redo append the entities to select afterwards (none clears the selection)
     // Commands only reference entities by UUID: undo/redo recreate entities, so entt handles do not survive
     class EditorCommand
     {
@@ -18,8 +19,8 @@ namespace Surge
             : mName(std::move(name)) {}
         virtual ~EditorCommand() = default;
 
-        virtual UUID Undo(Scene& scene) = 0;
-        virtual UUID Redo(Scene& scene) = 0;
+        virtual void Undo(Scene& scene, Vector<UUID>& outSelection) = 0;
+        virtual void Redo(Scene& scene, Vector<UUID>& outSelection) = 0;
 
         const String& GetName() const { return mName; }
 
@@ -30,10 +31,13 @@ namespace Surge
     /*
      * Scene Undo/Redo (Edit mode only)
      * - Create, delete, duplicate, paste, reparent are pushed explicitly as commands by the Editor
-     * - Property edits are picked up automatically: the selected entity is snapshotted (SceneSourceIO::EntityToJson) and when an interaction
-     *   ends (mouse released, widget deactivated) the snapshot is compared against the live entity, a difference becomes one undo step.
+     * - Property edits are picked up automatically: the selected entities are snapshotted (SceneSourceIO::EntityToJson) and when an interaction
+     *   ends (mouse released, widget deactivated) the snapshots are compared against the live entities, the differences become one undo step.
      *   Every Inspector field, the gizmo and Add/Remove Component are undoable this way without the widgets knowing about the history,
      *   and a whole drag/typing session merges into a single step
+     * - With several selected, an edit of the active entity (the Inspector's) is copied to the others: the fields it changed, in the components
+     *   they have too (SceneEditUtils::CopyChangedFields). Only the active entity is compared, unless MarkSelectionEdited() said a tool
+     *   (the gizmo) changed them all
      */
     class EditorHistory
     {
@@ -52,10 +56,10 @@ namespace Surge
         // For a command applied after FlushTracked(): pushed as is, the tracked entity is re-baselined so its change isn't recorded a second time
         void PushApplied(Scope<EditorCommand> command);
 
-        // Return false when there was nothing to do, outSelection is the entity to select
-        bool Undo(UUID& outSelection);
-        bool Redo(UUID& outSelection);
-        bool JumpTo(size_t position, UUID& outSelection);
+        // Return false when there was nothing to do, outSelection is what to select
+        bool Undo(Vector<UUID>& outSelection);
+        bool Redo(Vector<UUID>& outSelection);
+        bool JumpTo(size_t position, Vector<UUID>& outSelection);
 
         bool CanUndo() const { return mPosition > 0; }
         bool CanRedo() const { return mPosition < mCommands.size(); }
@@ -69,27 +73,38 @@ namespace Surge
         void MarkSaved() { mSavedPosition = static_cast<int64_t>(mPosition); }
         bool IsDirty() const { return mSavedPosition != static_cast<int64_t>(mPosition); }
         bool IsSavedPosition(size_t position) const { return mSavedPosition == static_cast<int64_t>(position); }
+        uint64_t GetRevision() const { return mRevision; } // Never the same again after an edit, undo or redo (the position is: undo, then another edit)
 
-        // Selection tracker, call once per frame (edit mode) after every panel had the chance to modify the selected entity
-        void TrackSelection(Entity selected, bool interacting);
-        void FlushTracked(); // Commits pending changes of the tracked entity right away
-        void ResetTracking(); // Forgets the tracked entity without committing (e.g. play mode)
+        // Selection tracker, call once per frame (edit mode) after every panel had the chance to modify the selected entities
+        void TrackSelection(const EditorSelection& selection, bool interacting);
+        void FlushTracked();        // Commits pending changes of the tracked entities right away
+        void ResetTracking();       // Forgets the tracked entities without committing (e.g. play mode)
+        void MarkSelectionEdited() { mSelectionEdited = true; } // Every selected entity may have changed, not only the active one: the next commit compares them all
 
     private:
+        struct TrackedEntity
+        {
+            UUID ID;
+            entt::entity Handle; // Fast path, validated against ID before use
+            String State;        // Serialized snapshot = "before"
+        };
+
         void PushInternal(Scope<EditorCommand> command);
         void ResyncTracked();
-        Entity FindTrackedEntity();
+        void RebuildTracked(const EditorSelection& selection);
+        Entity FindTrackedEntity(TrackedEntity& tracked);
 
     private:
         Scene* mScene = nullptr;
         Vector<Scope<EditorCommand>> mCommands;
         size_t mPosition = 0; // Position inside mCommands (cursor)
         int64_t mSavedPosition = 0; // -1 when the saved state is no longer reachable (dropped redo branch or trimmed history)
+        uint64_t mRevision = 1;
 
         // Selection tracker
-        UUID mTrackedID = UUID::INVALID;          // (Rid) which entity we're watching
-        entt::entity mTrackedHandle = entt::null; // Fast path, validated against mTrackedID before use
-        String mTrackedState;                     // Serialized snapshot = "before"
+        Vector<TrackedEntity> mTracked;        // (Rid) which entities we're watching, the active one first
+        uint64_t mTrackedSelection = 0;        // EditorSelection revision mTracked was built from
+        bool mSelectionEdited = false;
         bool mWasInteracting = false;
         int mPendingChecks = 0;
     };

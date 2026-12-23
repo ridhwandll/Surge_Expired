@@ -103,7 +103,7 @@ namespace Surge
             env.HasEnvironment = true;
             mMainRenderGraph.GetBlackboard().Submissions.Env = std::move(env);
         }
-        // The scene's GI Volume (GIVolumeComponent): an axis aligned box of real-time GI probes, every frame (none = no GI this frame)
+
         FORCEINLINE void SubmitGIVolume(const glm::vec3& center, const glm::vec3& size, float intensity)
         {
             mMainRenderGraph.GetBlackboard().Submissions.GIVolume = GIVolumeSubmit { true, center, size, intensity };

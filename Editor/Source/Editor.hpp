@@ -13,9 +13,13 @@
 #include "Settings/EditorSettings.hpp"
 #include "Viewport/ViewportManager.hpp"
 #include "Scripting/ScriptChecker.hpp"
+#include "Backup/ProjectBackups.hpp"
+#include "Selection/EditorSelection.hpp"
+#include "Selection/SceneVisibility.hpp"
 
 #include "Asset/AssetDatabase.hpp"
 #include <functional>
+#include <span>
 
 namespace Surge
 {
@@ -32,6 +36,16 @@ namespace Surge
     };
 
     class Renderer;
+    struct PickRay;
+
+    // Play From Here: where an entity of the edited scene starts in Play's copy (its local Position/Rotation), the edited scene keeps its own
+    struct PlayStartPose
+    {
+        UUID ID;
+        glm::vec3 Position;
+        glm::vec3 Rotation; // Degrees
+    };
+
     class Editor : public Surge::Client
     {
     public:
@@ -46,8 +60,10 @@ namespace Surge
         bool IsPlaying() const { return mScenes->IsSessionRunning(); } // A Play session: the SceneManager runs a copy of the edited scene
         void ShowTitlebar(bool show); // Hidden (with the status bar) while a viewport is fullscreen
         bool IsTitlebarShown() const { return mShowTitlebar; }
-        void OnRuntimeStart();
+        void OnRuntimeStart(std::span<const PlayStartPose> startPoses = {});
         void OnRuntimeEnd();
+        // Play with the primary camera starting at the active Scene view's camera (position + rotation), the edited scene keeps its own
+        void PlayFromHere();
 
         // Play mode pause: the runtime scene keeps rendering, physics/scripts/audio stop. StepFrame() pauses first if needed
         bool IsPaused() const { return mScenes->IsPaused(); }
@@ -63,11 +79,19 @@ namespace Surge
         Project& GetCurrentProjectForEdit() { return mCurrentProject; }           // Project Settings panel, SaveProject() after a change
         void SaveProject(); // Writes the .surgeproj
         void LoadStartupScene(); // The scene that was open last time, the project's start scene otherwise
-        void CloseProject();     // Back to the Project Browser (asks first when there are unsaved changes)
+        void CloseProject();     // Back to the Project Browser (asks to save unsaved work first)
+        void Exit();             // Closes the Editor (asks to save unsaved work first). Every way out ends here: the X, FILE > Exit, Alt+F4, the taskbar
+
+        // Unsaved work: the scene (or Prefab Mode's prefab), scripts, the open material, particle effect and UI layout
+        Vector<UnsavedDocument> CollectUnsaved();
+        // "Save first?": SAVE runs onContinue once everything is saved, DON'T SAVE right away, CANCEL never. Without documents onContinue runs now
+        static void AskToSave(Vector<UnsavedDocument> documents, const char* action, std::function<void()> onContinue);
 
         // Scene files
         void NewScene();
-        void OpenScene(AssetID sceneID); // Asks first when there are unsaved changes
+        void OpenScene(AssetID sceneID, std::function<void()> onOpened = nullptr); // Asks first when there are unsaved changes. onOpened: once it shows (also when it already did)
+        void ShowSceneEntity(AssetID sceneID, UUID entityID); // Opens the scene like OpenScene, selects the entity and the active Scene view looks at it
+        void RestoreSceneVersion(AssetID sceneID, const ProjectBackups::Version& version); // Asks first, the current one (unsaved changes included) is kept as a version
         void SaveSceneAs(const String& relativePath); // Relative to the Assets folder, the editor switches to the new file
         void SetStartScene(AssetID sceneID);          // Writes the project file
         void OpenSaveSceneAsPopup() { mOpenSaveSceneAsPopup = true; }
@@ -76,7 +100,7 @@ namespace Surge
         // comes back when it closes. Opening it asks to save the scene first
         void OpenPrefab(AssetID prefabID);
         void ClosePrefab(); // Asks first when the prefab has unsaved changes
-        void SavePrefab();
+        bool SavePrefab();
         bool IsEditingPrefab() const { return mPrefabStage.Prefab.IsValid(); }
         AssetID GetEditedPrefab() const { return mPrefabStage.Prefab; }
         bool IsPrefabPreviewEntity(UUID id) const; // The light/environment Prefab Mode shows the prefab with: hidden, never saved
@@ -89,6 +113,12 @@ namespace Surge
         bool IsLightTheme() const { return mSettings.LightTheme; }
         void SetLightTheme(bool light); // Into the project's EditorSettings.json right away, applied at frame end (pushed ImGui colors would restore the old theme when popped)
         void FocusEntity(Entity entity);
+        void FocusSelection(); // The active Scene view looks at the middle of the selection
+        void CopySceneViewTransform(Entity entity); // Moves the entity (a camera) to where the active Scene view looks from: position and rotation, the scale stays
+        // Placing, one undo step each. The selection's roots go straight down until their geometry stands on the surface below (the y = 0 ground without one)
+        void DropSelectionToGround();
+        // The active entity's tree rests on the surface the ray hits (its rotation kept), the other roots keep their offset to it
+        void MoveSelectionTo(const PickRay& ray);
         void RequestResetLayout() { mResetLayoutRequested = true; }
         ImageHandle GetToolIcon(ToolIcon icon) const { return mToolIcons[static_cast<size_t>(icon)]; }
         ImageHandle LoadEditorIcon(const String& path); // Mipmapped, sampled with GetIconSampler(): for images drawn smaller than their source, caller destroys it
@@ -99,19 +129,29 @@ namespace Surge
         ViewportManager& GetViewports() { return mViewports; }
         SceneGizmos& GetGizmos() { return mGizmos; }
 
-        // Scene editing: every operation below is recorded into the undo history while in edit mode
+        // Scene editing: every operation below is recorded into the undo history while in edit mode. Those taking a list act on its roots
+        // (an entity whose parent is listed goes along with it) and make one undo step
         Scene* GetContextScene() { return mScenes->GetActiveScene(); } // The scene the panels show: the runtime scene while playing, the edited one otherwise
-        Entity GetSelectedEntity();
-        void SelectEntity(Entity entity);
-        void OnEntityCreated(Entity entity);   // Called after the entity got its components, records "Create" and selects it
-        void DeleteEntity(Entity entity);
-        Entity DuplicateEntity(Entity entity); // Children included, placed right after the original
-        void CopyEntity(Entity entity);
-        void PasteEntity();                    // As a sibling right after the selection (root level without one)
-        bool HasEntityInClipboard() const { return mClipboard.IsValid(); }
-        void ReparentEntity(Entity entity, Entity newParent);
-        void MoveEntity(Entity entity, Entity newParent, Entity insertAfter); // Also sets the sibling order: right after 'insertAfter' (first child when null)
-        void SaveScene();
+        EditorSelection& GetSelection() { return mSelection; }
+        Entity GetSelectedEntity() { return mSelection.GetActive(); } // The active entity: what the Inspector and the gizmo show
+        void SelectEntity(Entity entity); // Only this one (null clears), revealed in the Hierarchy
+        void SelectAll();
+        void RevealSelection();           // The Hierarchy opens the active entity's parents and scrolls to it
+        void GetSelectionRoots(Vector<Entity>& outRoots) const { mSelection.GetRoots(outRoots); }
+        void OnEntityCreated(Entity entity); // Called after the entity got its components, records "Create" and selects it
+        void DeleteEntities(std::span<const Entity> entities);
+        void DuplicateEntities(std::span<const Entity> entities); // Children included, each copy right after its original, the copies get selected
+        void CopyEntities(std::span<const Entity> entities);
+        void PasteEntities(); // As siblings right after the active entity (root level without one), selected
+        bool HasEntityInClipboard() const { return !mClipboard.empty(); }
+        // Reparents: appended to the new parent with keepOrder, otherwise right after 'insertAfter' (first child when null), one after the other
+        void MoveEntities(std::span<const Entity> entities, Entity newParent, Entity insertAfter, bool keepOrder);
+        bool SaveScene(); // Prefab Mode: the prefab. false when nothing could be saved
+
+        // Scene view visibility of the edited scene: Hierarchy eye and lock, H, Alt+H, Shift+H
+        SceneVisibility& GetVisibility() { return mVisibility; }
+        void ToggleHiddenSelection(); // Hides the selected entities, shows them when all of them are hidden
+        void ToggleIsolate();         // Shows only the selection's trees, or everything again
 
         // Undo/Redo, applied at the end of the frame (entities are created/destroyed, nothing may be iterating the registry)
         EditorHistory& GetHistory() { return mHistory; }
@@ -119,18 +159,23 @@ namespace Surge
         void RequestRedo();
         void RequestHistoryJump(size_t position); //Only used in history panel
 
-        void ConfirmDiscardChanges(const char* action, std::function<void()> onConfirm); // Runs onConfirm right away when nothing is unsaved
         const EditorTitleBar& GetTitlebar() { return mTitleBar; }
         const ScriptChecker& GetScriptChecker() const { return mScriptChecker; } // Every script's syntax + project checks: any problem blocks Play
+        ScriptChecker& GetScriptChecker() { return mScriptChecker; }             // CheckNow (the export's project check)
     private:
+        void CollectUnsavedScene(Vector<UnsavedDocument>& out);
+        void AskToSaveScene(const char* action, std::function<void()> onContinue); // AskToSave with only the scene (or the prefab), the rest stays open
+        void UpdateRecovery();       // Recovery copies of the unsaved work, see RecoveryStore
         void UpdateGameResolution(); // Runtime cameras follow the Game view's size
         void OnImGuiRender();
         void HandleShortcuts();
         void RenderEditorSettings();
         void RenderShortcutsWindow();
         void RenderSaveSceneAsPopup();
-        void SelectEntityByUUID(UUID id);
-        void QueueHistoryStep(std::function<bool(EditorHistory&, UUID&)> step); // Runs at the frame end, then restores the selection
+        void SelectEntitiesByUUID(std::span<const UUID> ids);
+        void QueueHistoryStep(std::function<bool(EditorHistory&, Vector<UUID>&)> step); // Runs at the frame end, then restores the selection
+        void PushCommands(Vector<Scope<EditorCommand>>&& commands, String compoundName); // One undo step, compoundName names several
+        void UpdateVisibility(); // Follows the edited scene, re-tags its hidden entities, saves the eye and lock state
         void RefreshCameraViewports();
         void ApplyDefaultPanelVisibility(); // Every panel open except the ones listed inside, the Script Editor untouched (it follows its tabs)
         void RestorePanels();               // From mSettings.OpenPanels, the defaults without a saved list
@@ -145,6 +190,8 @@ namespace Surge
         bool mShowShortcutsWindow = false;
         bool mResetLayoutRequested = false;
         bool mOpenSaveSceneAsPopup = false;
+        bool mExitRequested = false; // The window was asked to close with unsaved work, Exit() asks in the next frame
+        bool mExitConfirmed = false;
         String mSaveSceneAsPath;
         EditorTitleBar mTitleBar;
         SamplerHandle mIconSampler; // Linear + mipmapped, icons are drawn well below their source size
@@ -162,7 +209,10 @@ namespace Surge
         PanelManager mPanelManager;
 
         EditorHistory mHistory;
-        EntityTreeSnapshot mClipboard;
+        EditorSelection mSelection;
+        Vector<UUID> mSelectionAcrossPlay; // Taken at Play/Stop, selected again in the scene shown next (Play may start at the frame end)
+        SceneVisibility mVisibility;
+        Vector<EntityTreeSnapshot> mClipboard;
 
         SceneGizmos mGizmos;
         ScriptChecker mScriptChecker;
@@ -183,6 +233,8 @@ namespace Surge
         Path mProjectFilePath;
         EditorSettings mSettings;
         EditorSettingsStore mSettingsStore;
+        RecoveryStore mRecovery;
+        double mNextRecoveryUpdate = 0.0;
     };
 
 } // namespace Surge

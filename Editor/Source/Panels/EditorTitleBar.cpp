@@ -442,6 +442,8 @@ namespace Surge
                 mEditor->OnRuntimeStart();
             }
         }
+        if(!playing && !blocked && ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            ImGui::OpenPopup("##PlayOptions");
         if(playing)
             ImGui::PopStyleColor(3);
         if(blocked)
@@ -452,7 +454,26 @@ namespace Surge
             EditorUI::ItemTooltip(tooltip.c_str());
         }
         else
-            EditorUI::ItemTooltip(playing ? "Stop (F5)" : "Play (F5)");
+            EditorUI::ItemTooltip(playing ? "Stop (F5)" : "Play (F5), right click: Play From Here (Ctrl+F5)");
+
+        EditorUI::StyledPopupVars::Push();
+        if(ImGui::BeginPopup("##PlayOptions"))
+        {
+            if(EditorUI::StyledMenuItem("Play", "F5"))
+            {
+                mEditor->GetPanelManager().GetPanel<UIEditorPanel>()->Save();
+                mEditor->OnRuntimeStart();
+            }
+            if(EditorUI::StyledMenuItem("Play From Here", "Ctrl+F5"))
+            {
+                mEditor->GetPanelManager().GetPanel<UIEditorPanel>()->Save();
+                mEditor->PlayFromHere();
+            }
+            EditorUI::ItemHelp("Plays with the primary camera starting where the Scene view looks from. The scene itself is not changed");
+            EditorUI::EndStyledPopup();
+        }
+        else
+            EditorUI::StyledPopupVars::Pop();
 
         if(!playing)
             ImGui::BeginDisabled();
@@ -663,7 +684,7 @@ namespace Surge
                         window->Maximize();
                     break;
                 case WindowButton::CLOSE:
-                    mEditor->ConfirmDiscardChanges("Exit", []() { Platform::RequestExit(); });
+                    mEditor->Exit();
                     break;
             }
         }
@@ -730,7 +751,7 @@ namespace Surge
         if(EditorUI::StyledMenuItem("Close Project"))
             mEditor->CloseProject();
         if(EditorUI::StyledMenuItem("Exit"))
-            mEditor->ConfirmDiscardChanges("Exit", []() { Platform::RequestExit(); });
+            mEditor->Exit();
         ImGui::PopStyleColor();
 
         ImGui::EndPopup();
@@ -758,19 +779,40 @@ namespace Surge
 
         Entity selected = mEditor->GetSelectedEntity();
         const bool hasSelection = (bool)selected;
+        Vector<Entity> roots;
+        mEditor->GetSelectionRoots(roots);
         if(EditorUI::StyledMenuItem("Copy", "Ctrl+C", nullptr, hasSelection))
-            mEditor->CopyEntity(selected);
+            mEditor->CopyEntities(roots);
         if(EditorUI::StyledMenuItem("Paste", "Ctrl+V", nullptr, !playing && mEditor->HasEntityInClipboard()))
-            mEditor->PasteEntity();
+            mEditor->PasteEntities();
         if(EditorUI::StyledMenuItem("Duplicate", "Ctrl+D", nullptr, hasSelection))
-            mEditor->DuplicateEntity(selected);
+            mEditor->DuplicateEntities(roots);
         if(EditorUI::StyledMenuItem("Delete", "Del", nullptr, hasSelection))
-            mEditor->DeleteEntity(selected);
+            mEditor->DeleteEntities(roots);
+        if(EditorUI::StyledMenuItem("Select All", "Ctrl+A", nullptr, mEditor->GetContextScene() != nullptr))
+            mEditor->SelectAll();
 
         EditorUI::StyledSeparator();
 
         if(EditorUI::StyledMenuItem("Focus Selection", "F", nullptr, hasSelection))
-            mEditor->FocusEntity(selected);
+            mEditor->FocusSelection();
+        if(EditorUI::StyledMenuItem("Align With Scene View", "Ctrl+Shift+F", nullptr, hasSelection))
+            mEditor->CopySceneViewTransform(selected);
+        if(EditorUI::StyledMenuItem("Drop to Ground", "End", nullptr, hasSelection))
+            mEditor->DropSelectionToGround();
+
+        EditorUI::StyledSeparator();
+
+        // Scene view visibility, edit mode only (Play shows everything)
+        SceneVisibility& visibility = mEditor->GetVisibility();
+        if(EditorUI::StyledMenuItem("Hide/Show Selection", "H", nullptr, !playing && hasSelection))
+            mEditor->ToggleHiddenSelection();
+        if(EditorUI::StyledMenuItem(visibility.IsIsolating() ? "Exit Isolate" : "Isolate Selection", "Shift+H", nullptr, !playing && (hasSelection || visibility.IsIsolating())))
+            mEditor->ToggleIsolate();
+        if(EditorUI::StyledMenuItem("Show All", "Alt+H", nullptr, !playing && (visibility.HasHidden() || visibility.IsIsolating())))
+            visibility.ShowAll();
+        if(EditorUI::StyledMenuItem("Unlock All", nullptr, nullptr, !playing && visibility.HasLocked()))
+            visibility.UnlockAll();
         ImGui::PopStyleColor();
 
         ImGui::EndPopup();

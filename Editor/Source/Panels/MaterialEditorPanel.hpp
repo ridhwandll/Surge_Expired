@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Panels/IPanel.hpp"
+#include "Backup/UnsavedDocument.hpp"
 #include "Surge/Graphics/HighLevel/Material.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/Renderer/RenderView.hpp"
@@ -33,9 +34,11 @@ namespace Surge
         virtual void Render(bool* show) override;
         virtual void Shutdown() override;
 
-        // ownerMesh + slot: where a mesh slot was opened from (Inspector), the target of "Make Editable Copy". Asks before discarding unsaved changes
+        // ownerMesh + slot: where a mesh slot was opened from (Inspector), the target of "Make Editable Copy". Asks to save unsaved changes first
         void OpenMaterial(const Ref<Material>& material, const Ref<Mesh>& ownerMesh = nullptr, Uint slot = 0);
-        void CloseMaterial(); // Asks before discarding unsaved changes
+        void CloseMaterial(); // Asks to save unsaved changes first
+        void CloseWithoutAsking(); // Unsaved changes are dropped, the project is closing
+        void CollectUnsaved(Vector<UnsavedDocument>& out);
         bool OwnsShortcuts() const { return mOwnsShortcuts; }
 
         static PanelCode GetStaticCode() { return PanelCode::MaterialEditor; }
@@ -72,7 +75,7 @@ namespace Surge
         Snapshot TakeSnapshot() const;
         void RestoreSnapshot(const Snapshot& snapshot);
         void ResetDocument(); // Undo history + saved state follow the current material
-        void Save();
+        bool Save(); // false when it failed
         void Revert();
         void MarkChanged();
         void CommitUndoIfIdle();

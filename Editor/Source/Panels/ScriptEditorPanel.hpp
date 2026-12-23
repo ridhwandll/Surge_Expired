@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Panels/IPanel.hpp"
+#include "Backup/UnsavedDocument.hpp"
 #include "Scripting/LuaCompletion.hpp"
 #include "Scripting/LuaDiagnostics.hpp"
 #include "Scripting/LuaSnippets.hpp"
@@ -66,6 +67,7 @@ namespace Surge
         void OnProjectSettingsLoaded();                               // Reopens the project's tabs
         void CloseAll();                                              // Without asking, the project is closing
         size_t GetUnsavedCount() const;
+        void CollectUnsaved(Vector<UnsavedDocument>& out);
         bool OwnsShortcuts() const { return mOwnsShortcuts; } // Ctrl+S/Z/... belong to the text this frame, not to the scene
 
         static PanelCode GetStaticCode() { return PanelCode::ScriptEditor; }
@@ -170,6 +172,7 @@ namespace Surge
         Document* GetActiveDocument() const { return FindDocument(mActiveID); }
         Scope<Document> CreateDocument(AssetID id, const String& displayPath, const Path& absolutePath) const;
         bool LoadDocument(Document& document, bool keepCursor);
+        String GetSourceText(const Document& document) const; // The file's bytes: its line endings and BOM kept
         bool SaveDocument(Document& document);
         void SaveAll();
         void RequestClose(AssetID id); // Asks first when it has unsaved changes

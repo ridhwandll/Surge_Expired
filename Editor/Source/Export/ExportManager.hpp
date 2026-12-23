@@ -2,6 +2,8 @@
 #pragma once
 #include "Export/ExportSession.hpp"
 #include "Export/PlatformExporter.hpp"
+#include "Export/ProjectCheck.hpp"
+#include <optional>
 #include <thread>
 
 namespace Surge
@@ -34,8 +36,13 @@ namespace Surge
         // Common + platform problems that block the build, empty when it can start
         Vector<String> CollectIssues(ExportPlatform platform);
 
-        // Build flow: Preflight() -> (confirm when WillCleanOutput()) -> Launch()
-        bool Preflight(ExportPlatform platform); // Output folder safety
+        // Every saved scene and prefab checked (ProjectCheck), shown in the panel until the next check
+        void CheckProject();
+        const std::optional<ProjectCheckReport>& GetCheckReport() const { return mCheckReport; }
+
+        // Build flow: CheckBeforeBuild() -> Preflight() -> (confirm when WillCleanOutput()) -> Launch()
+        bool CheckBeforeBuild(ExportPlatform platform); // CheckProject: an error fails the run before it starts
+        bool Preflight(ExportPlatform platform);        // Output folder safety
         bool WillCleanOutput(ExportPlatform platform);
         const String& GetOutputPath(ExportPlatform platform);
         void Launch(ExportPlatform platform);
@@ -52,6 +59,7 @@ namespace Surge
         template <typename T>
         void Register();
 
+        void FailBeforeStart(ExportPlatform platform, const String& reason); // Shown as the run's result in the panel
         void BeginCooking();  // Frame end: saves stale scenes, queues a check of every asset
         void UpdateCooking(); // Every frame until no cook is left
         void StartWorker();   // Frame end, every asset cooked: shaders, collect, then the ExportTask on the worker
@@ -65,6 +73,7 @@ namespace Surge
         ExportCommonSettings mCommon;
 
         ExportSession mSession;
+        std::optional<ProjectCheckReport> mCheckReport;
         std::thread mWorker;
         Scope<ExportTask> mTask;
         ExportJobInfo mJob;

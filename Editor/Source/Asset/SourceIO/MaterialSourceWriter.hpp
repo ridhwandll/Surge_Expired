@@ -4,6 +4,8 @@
 
 namespace Surge::MaterialSourceWriter
 {
+    String ToJson(const Ref<Material>& mat);
+
     // Writes human-editable .smat JSON version-controllable file
     bool Write(const Ref<Material>& mat, const String& absolutePath);
 

@@ -174,42 +174,58 @@ namespace Surge
             mPreviewPaused = false;
         };
 
-        if(mEffect && mUnsaved)
-            EditorUI::ShowConfirmationBox("Unsaved Particle Effect", "The open particle effect has unsaved changes.\nDiscard them and open the other effect?", open);
-        else
-            open();
+        Vector<UnsavedDocument> unsaved;
+        CollectUnsaved(unsaved);
+        Editor::AskToSave(std::move(unsaved), "Open the other effect", open);
     }
 
     void ParticleEditorPanel::CloseEffect()
     {
-        auto close = [this]() {
-            if(mUnsaved)
-                Revert();
-            mEffect = nullptr;
-            mPreview = ParticleSystemComponent {};
-            mUndoStack.clear();
-            mRedoStack.clear();
-            mCommitted.clear();
-            mUnsaved = false;
-            mDocumentChanged = false;
-        };
-
-        if(mEffect && mUnsaved)
-            EditorUI::ShowConfirmationBox("Unsaved Particle Effect", "Discard the changes of the open particle effect?", close);
-        else
-            close();
+        Vector<UnsavedDocument> unsaved;
+        CollectUnsaved(unsaved);
+        Editor::AskToSave(std::move(unsaved), "Close the particle effect", [this]() { CloseWithoutAsking(); });
     }
 
-    void ParticleEditorPanel::Save()
+    void ParticleEditorPanel::CloseWithoutAsking()
     {
-        if(!mEffect)
+        if(mUnsaved)
+            Revert();
+        mEffect = nullptr;
+        mPreview = ParticleSystemComponent {};
+        mUndoStack.clear();
+        mRedoStack.clear();
+        mCommitted.clear();
+        mUnsaved = false;
+        mDocumentChanged = false;
+    }
+
+    void ParticleEditorPanel::CollectUnsaved(Vector<UnsavedDocument>& out)
+    {
+        if(!mEffect || !mUnsaved)
             return;
 
-        AssetDatabase::Get().Save(mEffect->GetID());
+        out.push_back({ .Kind = "Particle effect",
+                        .RelativePath = Core::GetAssetManager()->GetMetadata(mEffect->GetID()).RelativePath,
+                        .Save = [this]() { return Save(); },
+                        .GetSourceText = [this]() { return ParticleEffectSourceIO::ToJson(*mEffect); } });
+    }
+
+    bool ParticleEditorPanel::Save()
+    {
+        if(!mEffect)
+            return false;
+
+        const String path = Core::GetAssetManager()->GetMetadata(mEffect->GetID()).RelativePath;
+        if(!AssetDatabase::Get().Save(mEffect->GetID()))
+        {
+            EditorStatusBar::Get().Notify(Severity::Error, std::format("Failed to save {}", Filesystem::GetFilenameWithExt(path)));
+            return false;
+        }
+
         mUnsaved = false;
-        const String& path = Core::GetAssetManager()->GetMetadata(mEffect->GetID()).RelativePath;
         Log<Severity::Info>("[ParticleEditor] Saved {}", path);
         EditorStatusBar::Get().Notify(Severity::Info, std::format("Saved {}", Filesystem::GetFilenameWithExt(path)), 2.0f);
+        return true;
     }
 
     void ParticleEditorPanel::Revert()

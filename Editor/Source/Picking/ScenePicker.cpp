@@ -1,5 +1,6 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Picking/ScenePicker.hpp"
+#include "Selection/SceneVisibility.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/HighLevel/Font.hpp"
@@ -89,9 +90,17 @@ namespace Surge
         return true;
     }
 
+    // A triangle's geometric normal in world space (normals go through the inverse transpose: non uniform scale)
+    static glm::vec3 GetWorldNormal(const glm::mat4& localToWorld, const glm::vec3& v0, const glm::vec3& v1, const glm::vec3& v2)
+    {
+        const glm::vec3 normal = glm::transpose(glm::inverse(glm::mat3(localToWorld))) * glm::cross(v1 - v0, v2 - v0);
+        const float length = glm::length(normal);
+        return length > 1e-12f ? normal / length : glm::vec3(0.0f, 1.0f, 0.0f);
+    }
+
     // Skinned meshes, in the pose they are drawn with: the vertices go through the palette (any rotation/scale the glTF hierarchy has
     // reaches them only that way, Z-up files for example), one box (the pose's bounds) for the whole mesh
-    static bool IntersectSkinnedMesh(const Mesh& mesh, const glm::mat4& world, const SkinMatrix* palette, const AABB& bounds, const PickRay& ray, float& outDistance)
+    static bool IntersectSkinnedMesh(const Mesh& mesh, const glm::mat4& world, const SkinMatrix* palette, const AABB& bounds, const PickRay& ray, float& outDistance, glm::vec3* outNormal)
     {
         const Vector<Vertex>& vertices = mesh.GetVertices();
         const Vector<VertexSkin>& skin = mesh.GetSkin();
@@ -118,10 +127,16 @@ namespace Surge
                 if(i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
                     continue;
 
+                const glm::vec3 v0 = SkinPosition(palette, skin[i0], vertices[i0].Position);
+                const glm::vec3 v1 = SkinPosition(palette, skin[i1], vertices[i1].Position);
+                const glm::vec3 v2 = SkinPosition(palette, skin[i2], vertices[i2].Position);
                 float t;
-                if(IntersectTriangle(localRay, SkinPosition(palette, skin[i0], vertices[i0].Position), SkinPosition(palette, skin[i1], vertices[i1].Position),
-                                     SkinPosition(palette, skin[i2], vertices[i2].Position), t) && t < closest)
+                if(IntersectTriangle(localRay, v0, v1, v2, t) && t < closest)
+                {
                     closest = t;
+                    if(outNormal)
+                        *outNormal = GetWorldNormal(world, v0, v1, v2);
+                }
             }
         }
 
@@ -129,7 +144,7 @@ namespace Surge
         return closest < FLT_MAX;
     }
 
-    static bool IntersectMesh(const Mesh& mesh, const glm::mat4& world, const PickRay& ray, float& outDistance)
+    static bool IntersectMesh(const Mesh& mesh, const glm::mat4& world, const PickRay& ray, float& outDistance, glm::vec3* outNormal)
     {
         const Vector<Vertex>& vertices = mesh.GetVertices();
         const Vector<Index>& triangles = mesh.GetIndices(); // One Index = one triangle
@@ -151,7 +166,11 @@ namespace Surge
                 // (Rid) No CPU side triangles (Mesh::mVertices/mIndices may be dropped soon, waste of memory in Mesh.cpp), the bounds are the best we have.
                 // Submeshes without vertices get "infinite" bounds so they're never culled, those must not swallow every click
                 if(vertices.empty() && submesh.BoundingBox.Max.x < FLT_MAX * 0.25f)
+                {
                     closest = enter;
+                    if(outNormal)
+                        *outNormal = -ray.Direction;
+                }
                 continue;
             }
 
@@ -166,12 +185,29 @@ namespace Surge
 
                 float t;
                 if(IntersectTriangle(localRay, vertices[i0].Position, vertices[i1].Position, vertices[i2].Position, t) && t < closest)
+                {
                     closest = t;
+                    if(outNormal)
+                        *outNormal = GetWorldNormal(world * submesh.Transform, vertices[i0].Position, vertices[i1].Position, vertices[i2].Position);
+                }
             }
         }
 
         outDistance = closest;
         return closest < FLT_MAX;
+    }
+
+    // A Mesh component's geometry as the renderer draws it: a skinned mesh in the animator's pose when it drew one, the rest pose otherwise
+    static bool IntersectMeshComponent(const entt::registry& registry, entt::entity entity, const Mesh& mesh, const glm::mat4& world, const PickRay& ray, float& outDistance, glm::vec3* outNormal)
+    {
+        if(!mesh.IsSkinned() || mesh.GetSkin().empty())
+            return IntersectMesh(mesh, world, ray, outDistance, outNormal);
+
+        const AnimatorComponent* animator = registry.try_get<AnimatorComponent>(entity);
+        const bool posed = animator && animator->Active && animator->Runtime.HasPose() && animator->Runtime.GetMesh() == &mesh;
+        const SkinMatrix* palette = posed ? animator->Runtime.GetPalette().data() : mesh.GetRestPalette().data();
+        const AABB& bounds = posed ? animator->Runtime.GetBounds() : mesh.GetRestBounds();
+        return IntersectSkinnedMesh(mesh, world, palette, bounds, ray, outDistance, outNormal);
     }
 
     // Flat rectangle on the local XY plane (sprites, text)
@@ -316,21 +352,8 @@ namespace Surge
                 continue;
 
             float distance;
-            bool hit;
-            if(mesh->IsSkinned() && !mesh->GetSkin().empty())
-            {
-                // The animator's pose when it drew one, the rest pose otherwise
-                const AnimatorComponent* animator = registry.try_get<AnimatorComponent>(entity);
-                const bool posed = animator && animator->Active && animator->Runtime.HasPose() && animator->Runtime.GetMesh() == mesh.Raw();
-                const SkinMatrix* palette = posed ? animator->Runtime.GetPalette().data() : mesh->GetRestPalette().data();
-                const AABB& bounds = posed ? animator->Runtime.GetBounds() : mesh->GetRestBounds();
-                hit = IntersectSkinnedMesh(*mesh, transform.GetTransform(), palette, bounds, ray, distance);
-            }
-            else
-                hit = IntersectMesh(*mesh, transform.GetTransform(), ray, distance);
-
-            if(hit)
-                mHits.push_back({ entity, distance });
+            if(IntersectMeshComponent(registry, entity, *mesh, transform.GetTransform(), ray, distance, nullptr))
+                mHits.emplace_back(entity, distance);
         }
 
         const glm::vec3 cameraRight = { view[0][0], view[1][0], view[2][0] };
@@ -371,11 +394,12 @@ namespace Surge
         }
     }
 
-    Entity ScenePicker::Pick(Scene& scene, const PickRay& ray, const glm::mat4& view, const glm::vec2& clickPos, Entity currentSelection)
+    Entity ScenePicker::Pick(Scene& scene, const PickRay& ray, const glm::mat4& view, const glm::vec2& clickPos, Entity currentSelection, const SceneVisibility& visibility)
     {
         SURGE_PROFILE_FUNC("ScenePicker::Pick");
 
         CollectHits(scene, ray, view);
+        std::erase_if(mHits, [&](const Hit& hit) { return !visibility.IsPickable(Entity(hit.Handle, &scene)); });
 
         const bool sameSpot = mHasLastClick && glm::length(clickPos - mLastClickPos) <= CYCLE_CLICK_RADIUS;
         mLastClickPos = clickPos;
@@ -398,6 +422,53 @@ namespace Surge
             }
         }
         return Entity(mHits[index].Handle, &scene);
+    }
+
+    bool ScenePicker::RaycastSurface(Scene& scene, const PickRay& ray, const SceneVisibility& visibility, std::span<const Entity> ignoredRoots, SurfaceHit& outHit)
+    {
+        SURGE_PROFILE_FUNC("ScenePicker::RaycastSurface");
+
+        entt::registry& registry = scene.GetRegistry();
+        auto isIgnored = [&](entt::entity entity) {
+            if(ignoredRoots.empty())
+                return false;
+            for(entt::entity current = entity; current != entt::null;)
+            {
+                for(Entity root : ignoredRoots)
+                {
+                    if(root.Raw() == current)
+                        return true;
+                }
+                const Uint parent = registry.get<RelationshipComponent>(current).Parent;
+                current = parent != RELATIONSHIP_NULL ? static_cast<entt::entity>(parent) : entt::null;
+            }
+            return false;
+        };
+
+        float closest = FLT_MAX;
+        for(const auto& [entity, meshComp, transform] : registry.view<MeshComponent, TransformComponent>().each())
+        {
+            if(!meshComp.Active || !meshComp.MeshAsset || meshComp.FirstPerson || visibility.IsHiddenInScene(Entity(entity, &scene)) || isIgnored(entity))
+                continue;
+
+            const Ref<Mesh> mesh = meshComp.MeshAsset.As<Mesh>();
+            float distance;
+            glm::vec3 normal;
+            if(mesh && IntersectMeshComponent(registry, entity, *mesh, transform.GetTransform(), ray, distance, &normal) && distance < closest)
+            {
+                closest = distance;
+                outHit.HitEntity = Entity(entity, &scene);
+                outHit.Normal = normal;
+            }
+        }
+        if(closest == FLT_MAX)
+            return false;
+
+        outHit.Distance = closest;
+        outHit.Point = ray.Origin + ray.Direction * closest;
+        if(glm::dot(outHit.Normal, ray.Direction) > 0.0f) // Triangles are hit from both sides
+            outHit.Normal = -outHit.Normal;
+        return true;
     }
 
 } // namespace Surge

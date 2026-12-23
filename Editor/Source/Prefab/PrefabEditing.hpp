@@ -69,6 +69,8 @@ namespace Surge
 
         // Prefab Mode save: the prefab root's tree in the working scene becomes the prefab (excluded: preview helpers), then PropagateToScenes
         bool SaveFromWorkingScene(AssetID prefab, Scene& working, const Vector<UUID>& excluded);
+        // What that save would write into the prefab's source file, nothing changes. Empty when the prefab's root was deleted
+        String WorkingSceneToSource(AssetID prefab, Scene& working, const Vector<UUID>& excluded);
     } // namespace PrefabEditing
 
 } // namespace Surge

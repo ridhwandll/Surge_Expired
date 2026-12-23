@@ -12,15 +12,15 @@ namespace Surge
 {
     namespace
     {
-        struct ConfirmationState
+        struct QuestionState
         {
-            bool IsOpen = false;
+            bool Open = false; // Asked, the popup opens in the next RenderQuestionBox
             String Title;
             String Message;
-            std::function<void()> OnConfirm;
-            std::function<void()> OnCancel;
+            Vector<String> Items;
+            Vector<EditorUI::BoxButton> Buttons;
         };
-        ConfirmationState sConfirmState;
+        QuestionState sQuestion;
         int sBoldValues = 0;
         EditorUI::Theme sTheme = EditorUI::Theme::DARK;
         ImFont* sCodeFont = nullptr;
@@ -694,7 +694,7 @@ namespace Surge
     {
         ImGui::PushID(id);
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
-        float browseWidth, clearWidth;
+        float browseWidth = 0.0f, clearWidth = 0.0f;
         {
             ScopedBoldFont font;
             browseWidth = ImGui::CalcTextSize("BROWSE").x + 28.0f;
@@ -1503,83 +1503,91 @@ namespace Surge
         ImGui::End();
     }
 
-    void EditorUI::ShowConfirmationBox(const String& title, const String& message, std::function<void()> onConfirm, std::function<void()> onCancel)
+    void EditorUI::ShowQuestionBox(const String& title, const String& message, Vector<String> items, Vector<BoxButton> buttons)
     {
-        sConfirmState.Title = title;
-        sConfirmState.Message = message;
-        sConfirmState.OnConfirm = onConfirm;
-        sConfirmState.OnCancel = onCancel;
-        sConfirmState.IsOpen = true;
+        SG_ASSERT(!buttons.empty(), "[EditorUI] A question box needs a button");
+        sQuestion = { .Open = true, .Title = title, .Message = message, .Items = std::move(items), .Buttons = std::move(buttons) };
     }
 
-    void EditorUI::RenderConfirmationBox()
+    void EditorUI::ShowConfirmationBox(const String& title, const String& message, std::function<void()> onConfirm)
     {
-        if(sConfirmState.IsOpen)
+        ShowQuestionBox(title, message, {}, { { "CANCEL" }, { "CONFIRM", std::move(onConfirm) } });
+    }
+
+    void EditorUI::RenderQuestionBox()
+    {
+        if(sQuestion.Title.empty())
+            return; // Nothing was asked yet
+
+        if(sQuestion.Open)
         {
-            ImGui::OpenPopup(sConfirmState.Title.c_str());
-            sConfirmState.IsOpen = false;
+            ImGui::OpenPopup(sQuestion.Title.c_str());
+            sQuestion.Open = false;
         }
 
-        ImVec2 center = ImGui::GetMainViewport()->GetCenter();
-        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(400, 0), ImGuiCond_Appearing);
+        const float buttonCount = static_cast<float>(sQuestion.Buttons.size());
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(std::max(400.0f, buttonCount * 160.0f), 0.0f), ImGuiCond_Appearing);
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 16.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 3.0f);
         ImGui::PushStyleColor(ImGuiCol_PopupBg, Colors::Tone12);
 
+        // The title bar is drawn in Begin: its font and color end right after it
         bool popupOpen = true;
-        ImFont* boldFont = BoldFont();
-
-        ImGui::PushFont(boldFont);
+        ImGui::PushFont(BoldFont());
         ImGui::PushStyleColor(ImGuiCol_Text, Colors::Gold);
-        if(ImGui::BeginPopupModal(sConfirmState.Title.c_str(), &popupOpen, ImGuiWindowFlags_AlwaysAutoResize))
+        const bool visible = ImGui::BeginPopupModal(sQuestion.Title.c_str(), &popupOpen, ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+
+        std::function<void()> clicked;
+        if(visible)
         {
-            ImGui::PopFont();
-            ImGui::PopStyleColor();
+            ImGui::TextWrapped("%s", sQuestion.Message.c_str());
 
-            ImGui::TextWrapped("%s", sConfirmState.Message.c_str());
-            ImGui::Dummy(ImVec2(0, 20));
-
-            // Split the width in half + spacing
-            const float buttonWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-
-            ImGui::PushFont(boldFont);
-            if(ImGui::Button("CANCEL", ImVec2(buttonWidth, 30)))
+            if(!sQuestion.Items.empty())
             {
-                if(sConfirmState.OnCancel)
-                    sConfirmState.OnCancel();
-                ImGui::CloseCurrentPopup();
+                constexpr size_t MAX_SHOWN = 12;
+                ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                for(size_t i = 0; i < std::min(sQuestion.Items.size(), MAX_SHOWN); i++)
+                    ImGui::Text("- %s", sQuestion.Items[i].c_str());
+                if(sQuestion.Items.size() > MAX_SHOWN)
+                    ImGui::TextColored(Colors::TextMuted, "... and %zu more", sQuestion.Items.size() - MAX_SHOWN);
             }
+            ImGui::Dummy(ImVec2(0.0f, 20.0f));
 
-            ImGui::SameLine();
-
-            ImGui::PushStyleColor(ImGuiCol_Button, Colors::Tone15);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Colors::Accent);
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, Colors::Tone10);
-            if(ImGui::Button("CONFIRM", ImVec2(buttonWidth, 30)))
+            bool close = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
             {
-                if(sConfirmState.OnConfirm)
-                    sConfirmState.OnConfirm();
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::PopStyleColor(3);
-            ImGui::PopFont();
+                ScopedBoldFont bold;
+                const float buttonWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * (buttonCount - 1.0f)) / buttonCount;
+                for(size_t i = 0; i < sQuestion.Buttons.size(); i++)
+                {
+                    BoxButton& button = sQuestion.Buttons[i];
+                    if(i > 0)
+                        ImGui::SameLine();
 
+                    ImGui::PushStyleColor(ImGuiCol_Button, button.Primary ? Colors::Accent : Colors::Tone15);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, button.Primary ? Mix(Colors::Accent, Colors::White, 0.12f) : Colors::Accent);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, Colors::Tone10);
+                    ImGui::PushStyleColor(ImGuiCol_Text, button.Primary ? Colors::OnAccent : Colors::Text);
+                    if(ImGui::Button(button.Label, ImVec2(buttonWidth, 30.0f)))
+                    {
+                        clicked = std::move(button.OnClick);
+                        close = true;
+                    }
+                    ImGui::PopStyleColor(4);
+                }
+            }
+            if(close)
+                ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
-        else
-        {
-            ImGui::PopFont();
-            ImGui::PopStyleColor();
-        }
-
-        // User clicked the "X"
-        if(!popupOpen && sConfirmState.OnCancel)
-            sConfirmState.OnCancel();
-
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(2);
+
+        if(clicked)
+            clicked(); // Last, it may ask the next question (which replaces this one)
     }
 
 } // namespace Surge

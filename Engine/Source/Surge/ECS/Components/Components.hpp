@@ -715,4 +715,7 @@ namespace Surge
         SURGE_REFLECTION_ENABLE;
     };
 
+    // The Editor's hidden entities (Hierarchy eye, Isolate): Scene::UpdateRendering skips their sprites, text, meshes and particles. Not in SERIALIZABLE_COMPONENTS: never saved or copied, so Play mode and games never have one
+    struct EditorHiddenComponent {};
+
 } // namespace Surge

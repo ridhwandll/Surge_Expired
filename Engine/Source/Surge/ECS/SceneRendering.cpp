@@ -18,6 +18,13 @@ namespace Surge
 {
     namespace
     {
+        // Entities the Editor hides (EditorHiddenComponent), null when there are none: always in Play mode and games, one branch per loop
+        NODISCARD const entt::sparse_set* FindEditorHidden(entt::registry& registry)
+        {
+            const entt::sparse_set& hidden = registry.storage<EditorHiddenComponent>();
+            return hidden.empty() ? nullptr : &hidden;
+        }
+
         // First active one wins (the loaded scene's before a carried one)
         void SubmitRenderSettings(Scene& scene, Renderer& renderer)
         {
@@ -29,9 +36,10 @@ namespace Surge
 
         void SubmitSprites(entt::registry& registry, Renderer& renderer)
         {
+            const entt::sparse_set* hidden = FindEditorHidden(registry);
             for(const auto& [entity, sprite, transform] : registry.view<SpriteRendererComponent, TransformComponent>().each())
             {
-                if(!sprite.Active)
+                if(!sprite.Active || (hidden && hidden->contains(entity)))
                     continue;
 
                 const ImageHandle textureHandle = sprite.TextureAsset ? static_cast<const Texture2D*>(sprite.TextureAsset.Raw())->GetRHIImage() : ImageHandle::Invalid();
@@ -41,12 +49,13 @@ namespace Surge
 
         void SubmitText(entt::registry& registry, Renderer& renderer)
         {
+            const entt::sparse_set* hidden = FindEditorHidden(registry);
             for(const auto& [entity, text, transform] : registry.view<TextComponent, TransformComponent>().each())
             {
                 if(!text.FontAsset)
                     text.FontAsset = renderer.GetEngineFont();
 
-                if(!text.Active || !text.FontAsset)
+                if(!text.Active || !text.FontAsset || (hidden && hidden->contains(entity)))
                     continue;
 
                 const Font* font = static_cast<const Font*>(text.FontAsset.Raw());
@@ -128,10 +137,11 @@ namespace Surge
 
         void SubmitMeshes(entt::registry& registry, Renderer& renderer, bool hasCloth)
         {
+            const entt::sparse_set* hidden = FindEditorHidden(registry);
             auto meshGroup = registry.group<MeshComponent>(entt::get<TransformComponent>);
             for(const auto& [entity, meshComponent, transformComponent] : meshGroup.each())
             {
-                if(!meshComponent.Active || !meshComponent.MeshAsset)
+                if(!meshComponent.Active || !meshComponent.MeshAsset || (hidden && hidden->contains(entity)))
                     continue;
 
                 const Mesh* mesh = static_cast<const Mesh*>(meshComponent.MeshAsset.Raw());
@@ -177,6 +187,7 @@ namespace Surge
         budget.EmissionScale = glm::clamp(blackBoard.Settings.Particles.EmissionQuality, ParticleSettings::MIN_EMISSION_QUALITY, 1.0f);
 
         ParticleStats stats;
+        const entt::sparse_set* hidden = submit ? FindEditorHidden(mRegistry) : nullptr;
         auto view = mRegistry.view<ParticleSystemComponent, TransformComponent>();
         for(const auto& [entity, particles, transform] : view.each())
         {
@@ -189,7 +200,7 @@ namespace Surge
             if(particles.Runtime.IsCulled())
                 stats.CulledSystems++;
 
-            if(submit)
+            if(submit && !(hidden && hidden->contains(entity)))
                 particles.Runtime.Submit(*renderer);
 
             if(mIsRunning && particles.AutoDestroy && particles.Runtime.IsFinished())

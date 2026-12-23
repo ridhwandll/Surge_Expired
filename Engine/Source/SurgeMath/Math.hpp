@@ -47,15 +47,16 @@ namespace Surge::Math
         scale.z = length(Row[2]);
         Row[2] = detail::scale(Row[2], static_cast<T>(1));
 
-        rotation.y = asin(-Row[0][2]);
-        if (cos(rotation.y) != 0)
+        const float cosY = length(vec2(Row[0]));
+        rotation.y = atan2(-Row[0][2], cosY);
+        if (cosY > 0.0003f)
         {
             rotation.x = atan2(Row[1][2], Row[2][2]);
             rotation.z = atan2(Row[0][1], Row[0][0]);
         }
-        else
+        else // Turned 90 degrees to the side: x and z turn around the same axis there, all of it goes to x
         {
-            rotation.x = atan2(-Row[2][0], Row[1][1]);
+            rotation.x = atan2(-Row[2][1], Row[1][1]);
             rotation.z = 0;
         }
         return true;

@@ -204,7 +204,10 @@ namespace Surge::Core
         EventDispatcher dispatcher(e);
         dispatcher.Dispatch<Surge::WindowSurfaceDestroyedEvent>([&engine](Surge::WindowSurfaceDestroyedEvent&) { engine.GetRenderer()->OnSurfaceDestroyed(); });
         dispatcher.Dispatch<Surge::WindowSurfaceCreatedEvent>([&engine](Surge::WindowSurfaceCreatedEvent&) { engine.GetRenderer()->OnSurfaceCreated(engine.GetWindow()); });
-        dispatcher.Dispatch<Surge::WindowClosedEvent>([](Surge::WindowClosedEvent&) { sCoreData.Running = false; });
+        dispatcher.Dispatch<Surge::WindowClosedEvent>([](Surge::WindowClosedEvent& closeEvent) {
+            if (!closeEvent.Handled) // The client may keep the app open (the Editor asks to save first)
+                sCoreData.Running = false;
+        });
         dispatcher.Dispatch<Surge::WindowResizeEvent>([&engine](Surge::WindowResizeEvent& e) { engine.GetRenderer()->OnWindowResize(e.GetWidth(), e.GetHeight()); });
     }
 

@@ -54,8 +54,9 @@ namespace Surge
         bool IsSessionRunning() const { return mSessionRunning; }
 
         // Starts a copy of 'source' as the runtime scene (Editor Play: the edited scene with its unsaved edits). Now, or at the frame end when
-        // the runtime scene of the session that just ended is still inside its Update (Stop + Play in one frame)
-        void PlayCopyOf(Scene& source);
+        // the runtime scene of the session that just ended is still inside its Update (Stop + Play in one frame). 'prepare' runs on the copy
+        // before it starts: bodies, characters and scripts begin from what it leaves (Editor: Play From Here moves the primary camera)
+        void PlayCopyOf(Scene& source, std::function<void(Scene&)> prepare = nullptr);
         // Loads the scene at the frame end (Lua Scene.Load): the current scene's entities go except the DontDestroyOnLoad trees. A file that
         // can't be read leaves the current scene running. Several calls in one frame: the last one wins. False outside a session
         bool LoadScene(AssetID sceneID);
@@ -84,6 +85,7 @@ namespace Surge
         Ref<Scene> mRuntime;             // Created once, emptied by EndSession (Scene::Reset)
         bool mRuntimeNeedsReset = false; // Ended while it was updating: emptied at the frame end
         Ref<Scene> mPendingPlay;         // PlayCopyOf() source waiting for that reset
+        std::function<void(Scene&)> mPendingPrepare;
         Ref<Scene> mEditScene;
         Vector<Ref<Scene>> mRetiredEditScenes; // Replaced this frame, released at the frame end
 

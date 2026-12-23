@@ -47,6 +47,7 @@ namespace Surge
         virtual void Minimize() = 0;
         virtual void Maximize() = 0;
         virtual void RestoreFromMaximize() = 0;
+        virtual void RestoreFromMinimize() {} // Right away: a minimized window runs no frames. No-op where unsupported
         virtual void RegisterEventCallback(std::function<void(Event&)> eventCallback) = 0;
 
         virtual bool IsWindowMaximized() const = 0;

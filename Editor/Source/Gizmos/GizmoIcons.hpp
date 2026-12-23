@@ -36,7 +36,13 @@ namespace Surge
         PAUSE,
         STEP,
 
-        ADD
+        ADD,
+
+        // Scene Hierarchy visibility toggles
+        EYE,
+        EYE_HIDDEN,
+        LOCK,
+        LOCK_OPEN
     };
 
     // Vector glyphs built from ImDrawList primitives, crisp at any size & no texture assets to ship (pogchamp)

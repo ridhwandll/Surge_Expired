@@ -41,6 +41,7 @@ namespace Surge
         mRuntime.Reset();
         mRuntimeNeedsReset = false;
         mPendingPlay.Reset();
+        mPendingPrepare = nullptr;
         mEditScene.Reset();
         mRetiredEditScenes.clear();
         mRuntimeScene = nullptr;
@@ -106,6 +107,7 @@ namespace Surge
         SetPaused(false); // Physics is global: it must not stay paused for edit mode or the next session
         mPendingScene = AssetID(AssetID::INVALID);
         mPendingPlay.Reset();
+        mPendingPrepare = nullptr;
         if(mRuntimeScene)
         {
             mRuntimeScene->OnRuntimeEnd();
@@ -131,7 +133,7 @@ namespace Surge
             mContext.Physics_->ApplySettings(client->GetProject().Physics);
     }
 
-    void SceneManager::PlayCopyOf(Scene& source)
+    void SceneManager::PlayCopyOf(Scene& source, std::function<void(Scene&)> prepare)
     {
         SURGE_PROFILE_FUNC("SceneManager::PlayCopyOf");
         SG_ASSERT(mSessionRunning && !mRuntimeScene, "[SceneManager] PlayCopyOf() needs a session without a runtime scene: StartSession() first");
@@ -141,10 +143,13 @@ namespace Surge
         {
             // The previous session's scene is still inside its Update (Stop then Play in one frame): copied once it has been emptied
             mPendingPlay = Ref<Scene>(&source);
+            mPendingPrepare = std::move(prepare);
             return;
         }
 
         source.CopyTo(mRuntime.Raw());
+        if(prepare)
+            prepare(*mRuntime);
         StartRuntime();
     }
 
@@ -223,8 +228,10 @@ namespace Surge
         if(mPendingPlay)
         {
             Ref<Scene> source = std::move(mPendingPlay);
+            std::function<void(Scene&)> prepare = std::move(mPendingPrepare);
+            mPendingPrepare = nullptr; // A moved from std::function is left in an unspecified state
             if(mSessionRunning && !mRuntimeScene)
-                PlayCopyOf(*source);
+                PlayCopyOf(*source, std::move(prepare));
         }
 
         // A load requested during this one (an OnDestroy calling Scene.Load) waits for the next frame end

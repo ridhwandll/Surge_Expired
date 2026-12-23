@@ -1203,11 +1203,9 @@ namespace Surge
     }
 
     // (Rid) Real-time GI trace proxy (GIScene): every static submesh in model space whatever its surface (the tracer lets light through cutout and
-    // translucent materials at runtime, by what the slot is drawn with then). Simplified per material slot, so every triangle keeps its slot, with
-    // the open borders locked: door and window openings stay where they are, the seams between slots stay closed. Within 1% of a slot's size, at
-    // most MAX_DEVIATION. A model still over budget is simplified harder instead of dropped (every mesh has to block light): borders may move and
-    // loose parts too small for the probes to notice go. Never past MAX_DEVIATION though: a percentage of a whole street is meters, its walls
-    // let light through (Bistro: 18% of the rays). A ray's cost hardly follows the triangle count, so a large level stays over budget
+    // translucent materials at runtime, by what the slot is drawn with then). Simplified per material slot, so every triangle keeps its slot, with the open borders
+    // locked: door and window openings stay where they are, the seams between slots stay closed. Within 1% of a slot's size, at most MAX_DEVIATION. A model
+    // still over budget is simplified harder instead of dropped (every mesh has to block light): borders may move and loose parts too small for the probes to notice go.
     static void BuildGIProxy(MeshSpecification& spec)
     {
         constexpr size_t MAX_GI_TRIANGLES = 16384;
@@ -1238,6 +1236,7 @@ namespace Surge
         {
             if(sm.MaterialIndex > UINT16_MAX)
                 continue;
+
             auto it = std::find_if(slots.begin(), slots.end(), [&sm](const SlotGeometry& g) { return g.Slot == sm.MaterialIndex; });
             SlotGeometry& geometry = it != slots.end() ? *it : slots.emplace_back(SlotGeometry { sm.MaterialIndex, {}, {} });
 

@@ -1,6 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Surge/Core/Defines.hpp"
+#include "Surge/Core/Vector.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
@@ -833,7 +834,15 @@ namespace Surge::EditorUI
     // buildLayout(dockspaceID, size) runs right before the dockspace is submitted when rebuildLayout is set or no layout exists yet (fresh imgui.ini)
     // bottomBarHeight: space kept free under the dockspace (status bar)
     void DockSpace(float titleBarHeight, const std::function<void(ImGuiID, ImVec2)>& buildLayout = nullptr, bool rebuildLayout = false, float bottomBarHeight = 0.0f);
-    void ShowConfirmationBox(const String& title, const String& message, std::function<void()> onConfirm, std::function<void()> onCancel = nullptr);
-    void RenderConfirmationBox();
+    struct BoxButton
+    {
+        const char* Label = "";
+        std::function<void()> OnClick = nullptr; // None: only closes the box
+        bool Primary = false;                    // Accent color: the safe or usual answer
+    };
+    // A modal question, one at a time. items: a list under the message. X and Esc close it without pressing a button
+    void ShowQuestionBox(const String& title, const String& message, Vector<String> items, Vector<BoxButton> buttons);
+    void ShowConfirmationBox(const String& title, const String& message, std::function<void()> onConfirm); // CANCEL / CONFIRM
+    void RenderQuestionBox();
 
 } // namespace Surge::EditorUI

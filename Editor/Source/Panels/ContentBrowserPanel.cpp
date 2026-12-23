@@ -18,6 +18,7 @@
 #include "Asset/AssetDatabase.hpp"
 #include "Asset/AssetExtensions.hpp"
 #include "Asset/SourceIO/ScriptSourceWriter.hpp"
+#include "Export/ExportUtils.hpp"
 #include "Prefab/PrefabEditing.hpp"
 #include "Panels/MaterialEditorPanel.hpp"
 #include "Panels/UIEditorPanel.hpp"
@@ -1805,6 +1806,29 @@ namespace Surge
             const bool isStart = editor->GetCurrentProject().StartScene == single->ID;
             if(EditorUI::StyledMenuItem(isStart ? "Start Scene" : "Set as Start Scene", nullptr, nullptr, !isStart))
                 editor->SetStartScene(single->ID);
+
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
+            if(ImGui::BeginMenu("Earlier Versions", !editor->IsPlaying()))
+            {
+                const Path projectDirectory = ExportUtils::GetProjectDir();
+                const String relativePath = AssetFileOps::ToRelative(single->AbsolutePath);
+                const Vector<ProjectBackups::Version> versions = ProjectBackups::GetVersions(projectDirectory, relativePath);
+                for(const ProjectBackups::Version& version : versions)
+                {
+                    if(EditorUI::StyledMenuItem(version.Label.c_str()))
+                        editor->RestoreSceneVersion(single->ID, version);
+                }
+                if(versions.empty())
+                    ImGui::TextColored(Colors::TextMuted, "None yet: a save keeps the one before it");
+                else
+                {
+                    EditorUI::StyledSeparator();
+                    if(EditorUI::StyledMenuItem("Show in Explorer"))
+                        Platform::OpenFolderInExplorer(ProjectBackups::GetVersionsFolder(projectDirectory, relativePath).string());
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::PopStyleVar();
         }
         if(single && single->IsDirectory)
         {

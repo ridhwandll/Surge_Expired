@@ -10,6 +10,8 @@
 #include "Gizmos/ClothPreview.hpp"
 #include "Gizmos/ParticleGizmos.hpp"
 #include "Utility/EditorUI.hpp"
+#include "Selection/EditorSelection.hpp"
+#include "Selection/SceneVisibility.hpp"
 #include "Surge/Physics/Physics.hpp"
 
 #include <Jolt/Renderer/DebugRenderer.h>
@@ -27,12 +29,20 @@ namespace Surge
     static constexpr ImU32 SELECTION_COLOR = EditorUI::ToU32(EditorUI::Colors::Accent); // Matches the ImGuizmo selection color (see SceneViewport::SetupManipulatorStyle)
     static constexpr ImU32 AUDIO_COLOR = EditorUI::ToU32(EditorUI::Colors::Gizmo::AudioRange);
 
-    // ConvexColliderComponent hulls are expensive to build, rebuilt only when the component is dirty, the selection or its scale changed
-    static JPH::ShapeRefC sConvexShapeCache = nullptr;
-    static entt::entity sConvexShapeOwner = entt::null;
-    static glm::vec3 sConvexShapeScale = glm::vec3(1.0f);
-    static glm::vec3 sConvexShapeOffset = glm::vec3(0.0f); // Undo restores the fields without marking the component dirty
-    static glm::vec3 sConvexShapeRotation = glm::vec3(0.0f);
+    static constexpr size_t MAX_COLLIDER_GIZMOS = 64; // Selected entities whose colliders are drawn (a Ctrl+A of a big level would rebuild thousands of shapes a frame)
+
+    // ConvexColliderComponent hulls are expensive to build: one per selected entity, rebuilt only when the component is dirty or its scale changed,
+    // dropped once its entity is no longer selected
+    struct ConvexShapeCacheEntry
+    {
+        entt::entity Owner = entt::null;
+        glm::vec3 Scale = glm::vec3(1.0f);
+        glm::vec3 Offset = glm::vec3(0.0f); // Undo restores the fields without marking the component dirty
+        glm::vec3 Rotation = glm::vec3(0.0f);
+        JPH::ShapeRefC Shape;
+        bool Used = false;
+    };
+    static Vector<ConvexShapeCacheEntry> sConvexShapeCache;
 
     // The selection's colliders as the body would get them (world scale baked into the sizes)
     static JPH::ShapeRefC BuildColliderShape(Scene& scene, Entity entity, const glm::vec3& scale)
@@ -64,8 +74,7 @@ namespace Surge
 
     void SceneGizmos::Shutdown()
     {
-        sConvexShapeCache = nullptr; // Before Physics shuts Jolt down
-        sConvexShapeOwner = entt::null;
+        sConvexShapeCache.clear(); // Before Physics shuts Jolt down
         mIcons.clear();
         mHoveredEntity = {};
     }
@@ -74,55 +83,79 @@ namespace Surge
     // Renderer side (inside the edit scene's frame)
     //////////////////////////////////////////////////////////////////////////
 
-    void SceneGizmos::SubmitSceneDebug(Scene& scene, Entity selected)
+    bool SceneGizmos::IsSelected(entt::entity entity) const
     {
-        if(!selected || selected.GetScene() != &scene)
-            return;
+        return mSelection && mSelection->Contains(entity);
+    }
 
-        if(mSettings.ShowColliders && IsColliderShown(selected))
+    void SceneGizmos::SubmitSceneDebug(Scene& scene, const EditorSelection& selection)
+    {
+        for(ConvexShapeCacheEntry& entry : sConvexShapeCache)
+            entry.Used = false;
+
+        if(mSettings.ShowColliders && selection.GetScene() == &scene)
         {
-            // World pose like the body's: parents included, scale baked into the shape
-            const glm::mat4 world = scene.GetWorldMatrix(selected.Raw());
-            const glm::vec3 scale(glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])), glm::length(glm::vec3(world[2])));
-            const glm::vec3 safeScale = glm::max(scale, glm::vec3(1e-6f));
-            const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(glm::vec3(world[0]) / safeScale.x, glm::vec3(world[1]) / safeScale.y, glm::vec3(world[2]) / safeScale.z)));
-
-            JPH::ShapeRefC shape;
-            if(ConvexColliderComponent* convexComp = selected.HasComponent<ConvexColliderComponent>() ? &selected.GetComponent<ConvexColliderComponent>() : nullptr)
+            const Vector<entt::entity>& selected = selection.GetEntities();
+            const entt::sparse_set& hidden = scene.GetRegistry().storage<EditorHiddenComponent>();
+            const size_t first = selected.size() > MAX_COLLIDER_GIZMOS ? selected.size() - MAX_COLLIDER_GIZMOS : 0; // The last selected ones
+            for(size_t i = first; i < selected.size(); i++)
             {
-                if(!sConvexShapeCache || convexComp->IsDirty || sConvexShapeOwner != selected.Raw() || sConvexShapeScale != scale ||
-                   sConvexShapeOffset != convexComp->LocalOffset || sConvexShapeRotation != convexComp->LocalRotation)
+                Entity entity(selected[i], &scene);
+                if(!entity || hidden.contains(entity.Raw()) || !IsColliderShown(entity))
+                    continue;
+
+                // World pose like the body's: parents included, scale baked into the shape
+                const glm::mat4 world = scene.GetWorldMatrix(entity.Raw());
+                const glm::vec3 scale(glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])), glm::length(glm::vec3(world[2])));
+                const glm::vec3 safeScale = glm::max(scale, glm::vec3(1e-6f));
+                const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(glm::vec3(world[0]) / safeScale.x, glm::vec3(world[1]) / safeScale.y, glm::vec3(world[2]) / safeScale.z)));
+
+                JPH::ShapeRefC shape;
+                if(ConvexColliderComponent* convexComp = entity.HasComponent<ConvexColliderComponent>() ? &entity.GetComponent<ConvexColliderComponent>() : nullptr)
                 {
-                    sConvexShapeOffset = convexComp->LocalOffset;
-                    sConvexShapeRotation = convexComp->LocalRotation;
-                    sConvexShapeCache = BuildColliderShape(scene, selected, scale);
-                    sConvexShapeOwner = selected.Raw();
-                    sConvexShapeScale = scale;
-                    convexComp->IsDirty = false;
+                    auto cached = std::find_if(sConvexShapeCache.begin(), sConvexShapeCache.end(), [&entity](const ConvexShapeCacheEntry& entry) { return entry.Owner == entity.Raw(); });
+                    if(cached == sConvexShapeCache.end())
+                    {
+                        sConvexShapeCache.emplace_back().Owner = entity.Raw();
+                        cached = sConvexShapeCache.end() - 1;
+                    }
+
+                    if(!cached->Shape || convexComp->IsDirty || cached->Scale != scale || cached->Offset != convexComp->LocalOffset || cached->Rotation != convexComp->LocalRotation)
+                    {
+                        cached->Offset = convexComp->LocalOffset;
+                        cached->Rotation = convexComp->LocalRotation;
+                        cached->Scale = scale;
+                        cached->Shape = BuildColliderShape(scene, entity, scale);
+                        convexComp->IsDirty = false;
+                    }
+                    cached->Used = true;
+                    shape = cached->Shape;
                 }
-                shape = sConvexShapeCache;
-            }
-            else
-                shape = BuildColliderShape(scene, selected, scale);
+                else
+                    shape = BuildColliderShape(scene, entity, scale);
 
-            if(shape)
-            {
-                // Shape::Draw takes the center of mass transform: the body sits at the entity, its COM offset rotated into place
-                const JPH::Quat joltRotation = JPH::Quat(q.x, q.y, q.z, q.w);
-                JPH::Vec3 joltPosition = JPH::Vec3(world[3].x, world[3].y, world[3].z);
-                joltPosition = joltPosition + joltRotation * shape->GetCenterOfMass();
+                if(shape)
+                {
+                    // Shape::Draw takes the center of mass transform: the body sits at the entity, its COM offset rotated into place
+                    const JPH::Quat joltRotation = JPH::Quat(q.x, q.y, q.z, q.w);
+                    JPH::Vec3 joltPosition = JPH::Vec3(world[3].x, world[3].y, world[3].z);
+                    joltPosition = joltPosition + joltRotation * shape->GetCenterOfMass();
 
-                const JPH::RMat44 joltTransform = JPH::RMat44::sRotationTranslation(joltRotation, joltPosition);
-                shape->Draw(Core::GetPhysics()->GetDebugRenderer(), joltTransform, JPH::Vec3::sReplicate(1.0f), JPH::Color::sGreen, false, true);
+                    const JPH::RMat44 joltTransform = JPH::RMat44::sRotationTranslation(joltRotation, joltPosition);
+                    shape->Draw(Core::GetPhysics()->GetDebugRenderer(), joltTransform, JPH::Vec3::sReplicate(1.0f), JPH::Color::sGreen, false, true);
+                }
             }
         }
+
+        std::erase_if(sConvexShapeCache, [](const ConvexShapeCacheEntry& entry) { return !entry.Used; });
     }
 
     ///////////////////
     // ImGui overlay //
     ///////////////////
 
-    void SceneGizmos::DrawOverlay(Scene& scene, Entity selected, const glm::mat4& view, const glm::mat4& projection, float nearClip, const ImVec2& viewportMin, const ImVec2& viewportSize, bool allowHover)
+    void SceneGizmos::DrawOverlay(Scene& scene, const EditorSelection& selection, const SceneVisibility& visibility, const glm::mat4& view, const glm::mat4& projection, float nearClip,
+                                  const ImVec2& viewportMin, const ImVec2& viewportSize, bool allowHover)
     {
         mIcons.clear();
         mHoveredEntity = {};
@@ -134,16 +167,21 @@ namespace Surge
 
         mDrawList->PushClipRect(viewportMin, ImVec2(viewportMin.x + viewportSize.x, viewportMin.y + viewportSize.y), true);
 
+        // Every selected entity gets its wires, the active one also its cloth, skeleton and follow rig
         entt::registry& registry = scene.GetRegistry();
-        const entt::entity selectedHandle = selected ? (entt::entity)selected : entt::null;
+        mSelection = selection.GetScene() == &scene ? &selection : nullptr;
+        const entt::sparse_set& hidden = registry.storage<EditorHiddenComponent>();
+        mHidden = hidden.empty() ? nullptr : &hidden;
+        const Entity selected = mSelection ? selection.GetActive() : Entity();
+        const entt::entity selectedHandle = selected ? selected.Raw() : entt::null;
         const bool wireForAll = mSettings.ShowWireForAll;
 
         if(mSettings.ShowCameraFrustums)
         {
             for(const auto& [entity, transform, cameraComp] : registry.view<TransformComponent, CameraComponent>().each())
             {
-                const bool isSelected = entity == selectedHandle;
-                if(!isSelected && !wireForAll)
+                const bool isSelected = IsSelected(entity);
+                if((!isSelected && !wireForAll) || IsHidden(entity))
                     continue;
 
                 const ImU32 color = isSelected ? EditorUI::ToU32(EditorUI::Colors::Viewport::Text) : EditorUI::ToU32(EditorUI::WithAlpha(EditorUI::Colors::Viewport::TextDim, 0.43f));
@@ -159,8 +197,8 @@ namespace Surge
         {
             for(const auto& [entity, volume] : registry.view<GIVolumeComponent>().each())
             {
-                const bool isSelected = entity == selectedHandle;
-                if(!isSelected && !wireForAll)
+                const bool isSelected = IsSelected(entity);
+                if((!isSelected && !wireForAll) || IsHidden(entity))
                     continue;
 
                 const glm::vec3 center = glm::vec3(scene.GetWorldMatrix(entity)[3]);
@@ -193,8 +231,8 @@ namespace Surge
 
             for(const auto& [entity, transform, light] : registry.view<TransformComponent, LightComponent>().each())
             {
-                const bool isSelected = entity == selectedHandle;
-                if(!isSelected && !wireForAll)
+                const bool isSelected = IsSelected(entity);
+                if((!isSelected && !wireForAll) || IsHidden(entity))
                     continue;
 
                 const float alpha = (isSelected ? 0.9f : 0.45f) * (light.Active ? 1.0f : 0.5f);
@@ -218,8 +256,8 @@ namespace Surge
         {
             for(const auto& [entity, transform, audioSrc] : registry.view<TransformComponent, AudioSourceComponent>().each())
             {
-                const bool isSelected = entity == selectedHandle;
-                if(!audioSrc.IsSpatialized || (!isSelected && !wireForAll))
+                const bool isSelected = IsSelected(entity);
+                if(!audioSrc.IsSpatialized || (!isSelected && !wireForAll) || IsHidden(entity))
                     continue;
 
                 const float alpha = (isSelected ? 0.85f : 0.4f) * (audioSrc.Active ? 1.0f : 0.5f);
@@ -234,8 +272,8 @@ namespace Surge
         {
             for(const auto& [entity, transform, particles] : registry.view<TransformComponent, ParticleSystemComponent>().each())
             {
-                const bool isSelected = entity == selectedHandle;
-                if(!isSelected && !wireForAll)
+                const bool isSelected = IsSelected(entity);
+                if((!isSelected && !wireForAll) || IsHidden(entity))
                     continue;
 
                 const float alpha = (isSelected ? 0.85f : 0.4f) * (particles.Active ? 1.0f : 0.5f);
@@ -248,8 +286,8 @@ namespace Surge
             // Character capsules: unrotated like the character itself, Center offsets them from the entity origin
             for(const auto& [entity, cc] : registry.view<CharacterControllerComponent>().each())
             {
-                const bool isSelected = entity == selectedHandle;
-                if((!isSelected && !wireForAll) || !cc.ShowCollider)
+                const bool isSelected = IsSelected(entity);
+                if((!isSelected && !wireForAll) || !cc.ShowCollider || IsHidden(entity))
                     continue;
 
                 const float alpha = (isSelected ? 0.9f : 0.45f) * (cc.Active ? 1.0f : 0.5f);
@@ -260,20 +298,20 @@ namespace Surge
 
             for(const auto& [entity, joints] : registry.view<JointComponent>().each())
             {
-                const bool isSelected = entity == selectedHandle;
-                if(!isSelected && !wireForAll)
+                const bool isSelected = IsSelected(entity);
+                if((!isSelected && !wireForAll) || IsHidden(entity))
                     continue;
                 DrawJoints(scene, entity, joints, (isSelected ? 0.95f : 0.45f) * (joints.Active ? 1.0f : 0.5f), isSelected ? SELECTED_THICKNESS : UNSELECTED_THICKNESS);
             }
         }
 
-        if(mSettings.ShowColliders && selected && selected.GetScene() == &scene)
+        if(mSettings.ShowColliders && selected && !IsHidden(selectedHandle))
         {
             if(const ClothComponent* cloth = selected.TryGetComponent<ClothComponent>())
                 DrawCloth(scene, selectedHandle, *cloth);
         }
 
-        if(mSettings.ShowSkeletons && selected && selected.GetScene() == &scene)
+        if(mSettings.ShowSkeletons && selected && !IsHidden(selectedHandle))
         {
             const AnimatorComponent* animator = selected.TryGetComponent<AnimatorComponent>();
             if(animator && animator->Active && animator->Runtime.HasPose())
@@ -281,18 +319,22 @@ namespace Surge
         }
 
         if(mSettings.ShowIcons)
-            DrawIcons(scene, selectedHandle, allowHover);
+            DrawIcons(scene, visibility, allowHover);
 
         mDrawList->PopClipRect();
         mDrawList = nullptr;
+        mSelection = nullptr;
+        mHidden = nullptr;
     }
 
-    void SceneGizmos::DrawIcons(Scene& scene, entt::entity selectedHandle, bool allowHover)
+    void SceneGizmos::DrawIcons(Scene& scene, const SceneVisibility& visibility, bool allowHover)
     {
         entt::registry& registry = scene.GetRegistry();
 
-        // One icon per entity, the first matching component in this order wins
+        // One icon per entity, the first matching component in this order wins. Hidden entities have none
         auto addIcon = [&](entt::entity entity, const TransformComponent& transform, GizmoIcon icon, ImU32 tint, bool inactive) {
+            if(IsHidden(entity))
+                return;
             ImVec2 screenPos;
             float depth;
             if(mCanvas.ProjectPoint(glm::vec3(transform.GetTransform()[3]), screenPos, &depth))
@@ -342,12 +384,13 @@ namespace Surge
         int hoveredIndex = -1;
         if(allowHover)
         {
+            // Locked entities let the mouse through to what is behind them
             const ImVec2 mouse = ImGui::GetMousePos();
             for(int i = static_cast<int>(mIcons.size()) - 1; i >= 0; i--)
             {
                 const float dx = mouse.x - mIcons[i].ScreenPos.x;
                 const float dy = mouse.y - mIcons[i].ScreenPos.y;
-                if(dx * dx + dy * dy <= radius * radius)
+                if(dx * dx + dy * dy <= radius * radius && visibility.IsPickable(Entity(mIcons[i].Handle, &scene)))
                 {
                     hoveredIndex = i;
                     break;
@@ -358,7 +401,7 @@ namespace Surge
         for(int i = 0; i < static_cast<int>(mIcons.size()); i++)
         {
             const IconCmd& icon = mIcons[i];
-            const bool isSelected = icon.Handle == selectedHandle;
+            const bool isSelected = IsSelected(icon.Handle);
             const bool isHovered = i == hoveredIndex;
 
             // Fades out right in front of the camera instead of covering the view
@@ -543,11 +586,11 @@ namespace Surge
         const ImU32 toolColor = EditorUI::ToU32(EditorUI::Colors::Component::CameraTools);
         const entt::entity selectedParent = selectedHandle != entt::null && registry.valid(selectedHandle) ? static_cast<entt::entity>(registry.get<RelationshipComponent>(selectedHandle).Parent) : entt::null;
 
-        // Paths: the curve, each point's shot direction (-Z) and a cross on it. Drawn while the path or one of its points is selected
+        // Paths: the curve, each point's shot direction (-Z) and a cross on it. Drawn while the path or one of its points (the active one) is selected
         for(const auto& [entity, path] : registry.view<CameraPathComponent>().each())
         {
-            const bool isSelected = entity == selectedHandle || entity == selectedParent;
-            if(!isSelected && !wireForAll && !path.ShowPath)
+            const bool isSelected = IsSelected(entity) || entity == selectedParent;
+            if((!isSelected && !wireForAll && !path.ShowPath) || IsHidden(entity))
                 continue;
             if(!scene.BuildCameraPath(entity, mPathSpline))
                 continue;
@@ -574,7 +617,7 @@ namespace Surge
                 const glm::mat4 world = scene.GetWorldMatrix(point);
                 const glm::vec3 position = glm::vec3(world[3]);
                 const float size = mCanvas.GetWorldPerPixel(position) * 7.0f;
-                const ImU32 pointColor = point == selectedHandle ? SELECTION_COLOR : color;
+                const ImU32 pointColor = IsSelected(point) ? SELECTION_COLOR : color;
                 mCanvas.DrawLine3D(position - glm::vec3(size, 0.0f, 0.0f), position + glm::vec3(size, 0.0f, 0.0f), pointColor, thickness);
                 mCanvas.DrawLine3D(position - glm::vec3(0.0f, size, 0.0f), position + glm::vec3(0.0f, size, 0.0f), pointColor, thickness);
                 mCanvas.DrawLine3D(position - glm::vec3(0.0f, 0.0f, size), position + glm::vec3(0.0f, 0.0f, size), pointColor, thickness);
@@ -589,8 +632,8 @@ namespace Surge
         // Zones: the oriented box (scaled by the entity like the runtime test), a line to their camera while selected
         for(const auto& [entity, zone] : registry.view<CameraZoneComponent>().each())
         {
-            const bool isSelected = entity == selectedHandle;
-            if(!isSelected && !wireForAll)
+            const bool isSelected = IsSelected(entity);
+            if((!isSelected && !wireForAll) || IsHidden(entity))
                 continue;
 
             const glm::mat4 world = scene.GetWorldMatrix(entity);
@@ -612,8 +655,8 @@ namespace Surge
             }
         }
 
-        // Follow rigs (selected): the orbited pivot with the collision sphere, and the arm to the camera
-        if(selectedHandle != entt::null && registry.valid(selectedHandle))
+        // Follow rigs (the active entity): the orbited pivot with the collision sphere, and the arm to the camera
+        if(selectedHandle != entt::null && registry.valid(selectedHandle) && !IsHidden(selectedHandle))
         {
             const CameraFollowComponent* rig = registry.try_get<CameraFollowComponent>(selectedHandle);
             const Entity target = rig && rig->Target.IsValid() ? scene.FindEntityByUUID(rig->Target) : Entity();

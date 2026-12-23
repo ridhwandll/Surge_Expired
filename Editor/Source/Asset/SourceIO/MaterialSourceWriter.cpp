@@ -19,7 +19,7 @@ namespace Surge::MaterialSourceWriter
         return SurfaceType::SOLID; // Also materials saved before surface types existed
     }
 
-    bool Write(const Ref<Material>& mat, const String& absolutePath)
+    String ToJson(const Ref<Material>& mat)
     {
         nlohmann::json j;
         j["Name"] = mat->GetName();
@@ -72,7 +72,12 @@ namespace Surge::MaterialSourceWriter
                 textures[name] = tex.Data1->GetID().Get();
         }
 
-        return Filesystem::WriteTextFile(absolutePath, j.dump(4));
+        return j.dump(4);
+    }
+
+    bool Write(const Ref<Material>& mat, const String& absolutePath)
+    {
+        return Filesystem::WriteTextFile(absolutePath, ToJson(mat));
     }
 
     bool Read(Ref<Material>& mat, const String& absolutePath)

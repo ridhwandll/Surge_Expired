@@ -6,6 +6,7 @@
 #include "Surge/Core/Vector.hpp"
 #include "Surge/Utility/Filesystem.hpp"
 #include <glm/glm.hpp>
+#include <unordered_map>
 
 namespace Surge
 {
@@ -68,6 +69,13 @@ namespace Surge
         int AspectMode = 0; // GameViewport aspect presets
     };
 
+    // Hierarchy eye and lock of one scene or prefab (SceneVisibility), never written into the scene itself
+    struct SceneVisibilitySettings
+    {
+        Vector<UUID> Hidden;
+        Vector<UUID> Locked;
+    };
+
     // Per project editor state, restored when the project is opened again (<ProjectDir>/EditorSettings.json)
     struct EditorSettings
     {
@@ -89,6 +97,7 @@ namespace Surge
 
         ContentBrowserSettings ContentBrowser;
         ScriptEditorSettings ScriptEditor;
+        std::unordered_map<UUID, SceneVisibilitySettings> SceneVisibility; // By the scene's (or prefab's) asset ID, only scenes with something hidden or locked
 
         // Open panels by window name (PanelCodeToString, so reordering PanelCode keeps old files valid). Without the list
         // (a project opened for the first time) the Editor's defaults apply
@@ -98,6 +107,9 @@ namespace Surge
         // Session
         UUID LastScene = UUID::INVALID;
         float FrameCap = 144.0f;
+
+        static constexpr int MAX_RECOVERY_MINUTES = 30;
+        int RecoveryMinutes = 2; // Unsaved work is copied to the Backups folder this often, 0 = never (RecoveryStore)
 
         String ToString() const;
         void FromString(const String& text); // Unknown/missing/mistyped keys keep their defaults

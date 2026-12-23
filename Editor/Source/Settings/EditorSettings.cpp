@@ -5,6 +5,7 @@
 #include <json/json.hpp>
 #include <algorithm>
 #include <array>
+#include <charconv>
 
 namespace Surge
 {
@@ -100,8 +101,24 @@ namespace Surge
         if(HasOpenPanels)
             j["OpenPanels"] = OpenPanels;
 
+        if(!SceneVisibility.empty())
+        {
+            nlohmann::json& visibility = j["SceneVisibility"] = nlohmann::json::object();
+            for(const auto& [sceneID, state] : SceneVisibility)
+            {
+                nlohmann::json& entry = visibility[std::to_string(sceneID.Get())];
+                nlohmann::json& hidden = entry["Hidden"] = nlohmann::json::array();
+                for(UUID id : state.Hidden)
+                    hidden.push_back(id.Get());
+                nlohmann::json& locked = entry["Locked"] = nlohmann::json::array();
+                for(UUID id : state.Locked)
+                    locked.push_back(id.Get());
+            }
+        }
+
         j["LastScene"] = LastScene.Get();
         j["FrameCap"] = FrameCap;
+        j["RecoveryMinutes"] = RecoveryMinutes;
         return j.dump(4);
     }
 
@@ -219,16 +236,41 @@ namespace Surge
             HasOpenPanels = true;
         }
 
+        SceneVisibility.clear();
+        if(const auto it = j.find("SceneVisibility"); it != j.end() && it->is_object())
+        {
+            for(const auto& [key, entry] : it->items())
+            {
+                uint64_t sceneID = 0;
+                if(std::from_chars(key.data(), key.data() + key.size(), sceneID).ec != std::errc() || !entry.is_object())
+                    continue;
+
+                Vector<uint64_t> hidden, locked;
+                Read(entry, "Hidden", hidden);
+                Read(entry, "Locked", locked);
+                if(hidden.empty() && locked.empty())
+                    continue;
+
+                SceneVisibilitySettings& state = SceneVisibility[UUID(sceneID)];
+                for(uint64_t id : hidden)
+                    state.Hidden.push_back(UUID(id));
+                for(uint64_t id : locked)
+                    state.Locked.push_back(UUID(id));
+            }
+        }
+
         uint64_t lastScene = LastScene.Get();
         Read(j, "LastScene", lastScene);
         LastScene = UUID(lastScene);
         Read(j, "FrameCap", FrameCap);
+        Read(j, "RecoveryMinutes", RecoveryMinutes);
 
         // Hand edited files must not break the editor
         SnapTranslate = glm::max(SnapTranslate, 0.001f);
         SnapRotate = glm::max(SnapRotate, 0.01f);
         SnapScale = glm::max(SnapScale, 0.001f);
         FrameCap = glm::clamp(FrameCap, 0.0f, 1000.0f);
+        RecoveryMinutes = glm::clamp(RecoveryMinutes, 0, MAX_RECOVERY_MINUTES);
         ContentBrowser.ThumbnailSize = glm::clamp(ContentBrowser.ThumbnailSize, 48.0f, 256.0f);
         ContentBrowser.SortField = glm::clamp(ContentBrowser.SortField, 0, 3);
         ContentBrowser.FolderTreeWidth = glm::clamp(ContentBrowser.FolderTreeWidth, 120.0f, 800.0f);

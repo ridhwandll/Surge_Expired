@@ -6,6 +6,7 @@
 
 #include <json/json.hpp>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Surge
@@ -22,6 +23,29 @@ namespace Surge
     String SceneEditUtils::GetName(Entity entity)
     {
         return entity && entity.HasComponent<NameComponent>() ? entity.GetComponent<NameComponent>().Name : String("Entity");
+    }
+
+    String SceneEditUtils::GetComponentLabel(std::string_view key)
+    {
+        constexpr std::string_view prefix = "Surge::";
+        constexpr std::string_view suffix = "Component";
+        if(key.starts_with(prefix))
+            key.remove_prefix(prefix.size());
+        if(key.size() > suffix.size() && key.ends_with(suffix))
+            key.remove_suffix(suffix.size());
+
+        // A space where a word starts: "SpriteRenderer" -> "Sprite Renderer", "GIVolume" -> "GI Volume"
+        const auto isUpper = [](char c) { return c >= 'A' && c <= 'Z'; };
+        const auto isLowerOrDigit = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+        String label;
+        label.reserve(key.size() + 4);
+        for(size_t i = 0; i < key.size(); i++)
+        {
+            if(i > 0 && isUpper(key[i]) && (isLowerOrDigit(key[i - 1]) || (isUpper(key[i - 1]) && i + 1 < key.size() && isLowerOrDigit(key[i + 1]))))
+                label += ' ';
+            label += key[i];
+        }
+        return label;
     }
 
     Entity SceneEditUtils::FindEntity(Scene& scene, UUID id)
@@ -54,6 +78,56 @@ namespace Surge
         }
 
         return false;
+    }
+
+    void SceneEditUtils::GetRoots(std::span<const Entity> entities, Vector<Entity>& outRoots)
+    {
+        outRoots.clear();
+        std::unordered_set<entt::entity> listed;
+        listed.reserve(entities.size());
+        for(Entity entity : entities)
+        {
+            if(entity)
+                listed.insert(entity.Raw());
+        }
+
+        outRoots.reserve(listed.size());
+        for(Entity entity : entities)
+        {
+            if(!entity || !listed.erase(entity.Raw())) // Erased: a repeat finds it gone
+                continue;
+
+            bool underListed = false;
+            for(Entity parent = GetParent(entity); parent && !underListed; parent = GetParent(parent))
+                underListed = std::any_of(entities.begin(), entities.end(), [&parent](const Entity& other) { return other == parent; });
+            if(!underListed)
+                outRoots.push_back(entity);
+        }
+        if(outRoots.size() < 2)
+            return;
+
+        // Hierarchy order: the sibling positions from the root down. Roots have no order of their own, the Hierarchy lists them in reverse
+        // handle order (registry.each)
+        Vector<std::pair<Vector<Uint>, Entity>> keyed;
+        keyed.reserve(outRoots.size());
+        for(Entity root : outRoots)
+        {
+            Vector<Uint> key;
+            Entity entity = root;
+            for(Entity parent = GetParent(entity); parent; entity = parent, parent = GetParent(parent))
+            {
+                Uint index = 0;
+                for(Entity previous = GetPreviousSibling(entity); previous; previous = GetPreviousSibling(previous))
+                    index++;
+                key.push_back(index);
+            }
+            key.push_back(UINT32_MAX - static_cast<Uint>(entt::to_entity(entity.Raw())));
+            std::reverse(key.begin(), key.end());
+            keyed.emplace_back(std::move(key), root);
+        }
+        std::sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for(size_t i = 0; i < keyed.size(); i++)
+            outRoots[i] = keyed[i].second;
     }
 
     void SceneEditUtils::SetParentAt(Scene& scene, Entity entity, Entity parent, Entity insertAfter)
@@ -118,7 +192,7 @@ namespace Surge
         Scene* scene = root.GetScene();
         auto visit = [&](auto&& self, Entity entity, UUID parent) -> void {
             const UUID id = SceneEditUtils::GetUUID(entity);
-            snapshot.Nodes.push_back({ id, parent, SceneSourceIO::EntityToJson(entity) });
+            snapshot.Nodes.push_back({ id, parent, SceneSourceIO::EntityToJson(entity), entity.Raw() });
 
             Uint child = entity.GetComponent<RelationshipComponent>().FirstChild;
             while(child != RELATIONSHIP_NULL)
@@ -142,7 +216,7 @@ namespace Surge
         for(const Node& node : Nodes)
         {
             Entity entity;
-            scene.CreateEntityWithID(entity, node.ID, "");
+            scene.CreateEntityWithID(entity, node.ID, "", node.Slot);
             SceneSourceIO::EntityFromJson(node.Data, entity);
 
             if(!root)
@@ -200,16 +274,219 @@ namespace Surge
     }
 
     ///////////////////////
-    // Commands          //
+    // Multi-edit        //
     ///////////////////////
 
-    // Names the step after what actually changed, so the History panel reads "Edit Transform of 'Cube'" instead of "Edit"
-    static String DescribeEntityChange(const String& before, const String& after)
+    namespace
+    {
+        // A list whose entries are objects with unique "Name"s (script field overrides, joints): entries are matched by name
+        bool IsNamedList(const nlohmann::json& list)
+        {
+            std::unordered_set<String> names;
+            for(const nlohmann::json& entry : list)
+            {
+                const auto name = entry.is_object() ? entry.find("Name") : entry.end();
+                if(!entry.is_object() || name == entry.end() || !name->is_string() || !names.insert(name->get<String>()).second)
+                    return false;
+            }
+            return true;
+        }
+
+        nlohmann::json* FindNamed(nlohmann::json& list, const nlohmann::json& name)
+        {
+            for(nlohmann::json& entry : list)
+            {
+                if(entry["Name"] == name)
+                    return &entry;
+            }
+            return nullptr;
+        }
+
+        const nlohmann::json* FindNamed(const nlohmann::json& list, const nlohmann::json& name)
+        {
+            for(const nlohmann::json& entry : list)
+            {
+                if(entry["Name"] == name)
+                    return &entry;
+            }
+            return nullptr;
+        }
+
+        bool MergeChanges(const nlohmann::json& before, const nlohmann::json& after, nlohmann::json& target);
+
+        // Entries added, changed or removed by name. One the target lacks is added (a script field set on one script)
+        bool MergeNamedList(const nlohmann::json& before, const nlohmann::json& after, nlohmann::json& target)
+        {
+            bool changed = false;
+            for(const nlohmann::json& entry : after)
+            {
+                const nlohmann::json* previous = FindNamed(before, entry["Name"]);
+                if(previous && *previous == entry)
+                    continue;
+
+                nlohmann::json* own = FindNamed(target, entry["Name"]);
+                if(own && previous)
+                    changed |= MergeChanges(*previous, entry, *own);
+                else if(own && *own != entry)
+                {
+                    *own = entry;
+                    changed = true;
+                }
+                else if(!own)
+                {
+                    target.push_back(entry);
+                    changed = true;
+                }
+            }
+
+            for(const nlohmann::json& entry : before)
+            {
+                if(FindNamed(after, entry["Name"]))
+                    continue;
+                const size_t size = target.size();
+                target.erase(std::remove_if(target.begin(), target.end(), [&entry](const nlohmann::json& own) { return own["Name"] == entry["Name"]; }), target.end());
+                changed |= target.size() != size;
+            }
+            return changed;
+        }
+
+        // Writes into 'target' what changed from 'before' to 'after' wherever 'target' has the same field. Objects go key by key (a vector
+        // by axis), lists of objects entry by entry when nothing was added or removed (a script only into the same script), other values whole
+        bool MergeChanges(const nlohmann::json& before, const nlohmann::json& after, nlohmann::json& target)
+        {
+            if(before == after)
+                return false;
+
+            if(before.is_object() && after.is_object())
+            {
+                if(!target.is_object())
+                    return false;
+
+                bool changed = false;
+                for(auto it = after.begin(); it != after.end(); ++it)
+                {
+                    const auto previous = before.find(it.key());
+                    const auto own = target.find(it.key());
+                    if(previous != before.end() && own != target.end())
+                        changed |= MergeChanges(*previous, it.value(), *own);
+                }
+                return changed;
+            }
+
+            const auto isObjectList = [](const nlohmann::json& list) { return list.is_array() && !list.empty() && list.front().is_object(); };
+            if(before.is_array() && after.is_array() && (isObjectList(before) || isObjectList(after)))
+            {
+                if(!target.is_array())
+                    return false;
+                if(IsNamedList(before) && IsNamedList(after) && IsNamedList(target))
+                    return MergeNamedList(before, after, target);
+                if(before.size() != after.size() || target.size() != after.size())
+                    return false; // An entry added or removed (a script, a joint) stays on the edited entity
+
+                bool changed = false;
+                for(size_t i = 0; i < after.size(); i++)
+                {
+                    const auto script = after[i].is_object() ? after[i].find("ScriptAsset") : after[i].end();
+                    if(script != after[i].end() && (!target[i].is_object() || !target[i].contains("ScriptAsset") || target[i]["ScriptAsset"] != *script))
+                        continue;
+                    changed |= MergeChanges(before[i], after[i], target[i]);
+                }
+                return changed;
+            }
+
+            // Never a value of another kind (an object over a number). Numbers parse as signed or unsigned by their sign: any number fits
+            const bool sameKind = target.is_number() ? after.is_number() : target.type() == after.type();
+            if(target == after || !sameKind)
+                return false;
+            target = after;
+            return true;
+        }
+    } // namespace
+
+    size_t SceneEditUtils::CopyChangedFields(const String& before, const String& after, std::span<const Entity> targets)
     {
         const nlohmann::json beforeJson = nlohmann::json::parse(before, nullptr, false);
         const nlohmann::json afterJson = nlohmann::json::parse(after, nullptr, false);
+        if(beforeJson.is_discarded() || afterJson.is_discarded() || !beforeJson.is_object() || !afterJson.is_object())
+            return 0;
+
+        // Every entity keeps its own name, ID and prefab links
+        const String skipped[] = { SurgeReflect::GetReflection<NameComponent>()->GetName(), SurgeReflect::GetReflection<IDComponent>()->GetName(),
+                                   SurgeReflect::GetReflection<PrefabInstanceComponent>()->GetName(), SurgeReflect::GetReflection<PrefabLinkComponent>()->GetName() };
+
+        size_t changedCount = 0;
+        for(Entity target : targets)
+        {
+            if(!target)
+                continue;
+
+            nlohmann::json targetJson = nlohmann::json::parse(SceneSourceIO::EntityToJson(target), nullptr, false);
+            if(!targetJson.is_object())
+                continue;
+
+            // A component added to the edited entity is added to the targets without one, a removed one removed from them
+            const auto isSkipped = [&skipped](const String& key) { return std::find(std::begin(skipped), std::end(skipped), key) != std::end(skipped); };
+            bool changed = false;
+            for(auto it = afterJson.begin(); it != afterJson.end(); ++it)
+            {
+                if(isSkipped(it.key()))
+                    continue;
+                const auto previous = beforeJson.find(it.key());
+                const auto own = targetJson.find(it.key());
+                if(previous == beforeJson.end())
+                {
+                    if(own == targetJson.end())
+                    {
+                        targetJson[it.key()] = it.value();
+                        changed = true;
+                    }
+                }
+                else if(own != targetJson.end())
+                    changed |= MergeChanges(*previous, it.value(), *own);
+            }
+            for(auto it = beforeJson.begin(); it != beforeJson.end(); ++it)
+            {
+                if(!isSkipped(it.key()) && !afterJson.contains(it.key()))
+                    changed |= targetJson.erase(it.key()) > 0;
+            }
+
+            if(changed && SceneSourceIO::EntityFromJson(targetJson.dump(), target))
+                changedCount++;
+        }
+        return changedCount;
+    }
+
+    ///////////////////////
+    // Commands          //
+    ///////////////////////
+
+    CompoundCommand::CompoundCommand(String name, Vector<Scope<EditorCommand>> commands)
+        : EditorCommand(std::move(name)), mCommands(std::move(commands))
+    {
+        SG_ASSERT(!mCommands.empty(), "A compound step needs commands");
+    }
+
+    void CompoundCommand::Undo(Scene& scene, Vector<UUID>& outSelection)
+    {
+        for(auto it = mCommands.rbegin(); it != mCommands.rend(); ++it)
+            (*it)->Undo(scene, outSelection);
+    }
+
+    void CompoundCommand::Redo(Scene& scene, Vector<UUID>& outSelection)
+    {
+        for(const Scope<EditorCommand>& command : mCommands)
+            command->Redo(scene, outSelection);
+    }
+
+    // Names the step after what actually changed, so the History panel reads "Edit Transform of 'Cube'" instead of "Edit". Several entities
+    // changed the way the first one did (the gizmo moved them all, or the first one's edit was copied to them)
+    static String DescribeEntityChanges(const Vector<EntityChangeCommand::Change>& changes)
+    {
+        SG_ASSERT(!changes.empty(), "A change step without changes");
+        const nlohmann::json beforeJson = nlohmann::json::parse(changes.front().Before, nullptr, false);
+        const nlohmann::json afterJson = nlohmann::json::parse(changes.front().After, nullptr, false);
         if(beforeJson.is_discarded() || afterJson.is_discarded())
-            return "Edit Entity";
+            return changes.size() == 1 ? String("Edit Entity") : std::format("Edit {} entities", changes.size());
 
         const String nameKey = SurgeReflect::GetReflection<NameComponent>()->GetName();
         auto entityName = [&nameKey](const nlohmann::json& j) -> String {
@@ -230,74 +507,87 @@ namespace Surge
                 removed.push_back(it.key());
         }
 
-        const String name = entityName(afterJson);
         const size_t total = added.size() + removed.size() + changed.size();
+        if(changes.size() > 1)
+        {
+            const size_t count = changes.size();
+            if(total != 1)
+                return std::format("Edit {} entities", count);
+            if(!added.empty())
+                return std::format("Add {} to {} entities", SceneEditUtils::GetComponentLabel(added[0]), count);
+            if(!removed.empty())
+                return std::format("Remove {} from {} entities", SceneEditUtils::GetComponentLabel(removed[0]), count);
+            return std::format("Edit {} of {} entities", SceneEditUtils::GetComponentLabel(changed[0]), count);
+        }
+
+        const String name = entityName(afterJson);
         if(total == 1)
         {
             if(!added.empty())
-                return std::format("Add {} to '{}'", added[0], name);
+                return std::format("Add {} to '{}'", SceneEditUtils::GetComponentLabel(added[0]), name);
             if(!removed.empty())
-                return std::format("Remove {} from '{}'", removed[0], name);
+                return std::format("Remove {} from '{}'", SceneEditUtils::GetComponentLabel(removed[0]), name);
             if(changed[0] == nameKey)
                 return std::format("Rename '{}' to '{}'", entityName(beforeJson), name);
 
-            return std::format("Edit {} of '{}'", changed[0], name);
+            return std::format("Edit {} of '{}'", SceneEditUtils::GetComponentLabel(changed[0]), name);
         }
         return std::format("Edit '{}'", name);
     }
 
-    EntityChangeCommand::EntityChangeCommand(UUID id, String before, String after)
-        : EditorCommand(DescribeEntityChange(before, after)), mID(id), mBefore(std::move(before)), mAfter(std::move(after)) {}
+    EntityChangeCommand::EntityChangeCommand(Vector<Change> changes)
+        : EditorCommand(DescribeEntityChanges(changes)), mChanges(std::move(changes)) {}
 
-    UUID EntityChangeCommand::Apply(Scene& scene, const String& state) const
+    void EntityChangeCommand::Apply(Scene& scene, bool after, Vector<UUID>& outSelection) const
     {
-        Entity entity = SceneEditUtils::FindEntity(scene, mID);
-        if(!entity)
+        for(const Change& change : mChanges)
         {
-            Log<Severity::Warn>("[EditorHistory] '{}': entity {} no longer exists", mName, mID.Get());
-            return UUID::INVALID;
+            Entity entity = SceneEditUtils::FindEntity(scene, change.ID);
+            if(!entity)
+            {
+                Log<Severity::Warn>("[EditorHistory] '{}': entity {} no longer exists", mName, change.ID.Get());
+                continue;
+            }
+
+            SceneSourceIO::EntityFromJson(after ? change.After : change.Before, entity);
+            outSelection.push_back(change.ID);
         }
-
-        SceneSourceIO::EntityFromJson(state, entity);
-        return mID;
     }
 
-    UUID EntityLifetimeCommand::Create(Scene& scene) const
+    void EntityLifetimeCommand::Create(Scene& scene, Vector<UUID>& outSelection) const
     {
-        Entity root = mSnapshot.Restore(scene);
-        return SceneEditUtils::GetUUID(root);
+        if(Entity root = mSnapshot.Restore(scene))
+            outSelection.push_back(SceneEditUtils::GetUUID(root));
     }
 
-    UUID EntityLifetimeCommand::Destroy(Scene& scene) const
+    void EntityLifetimeCommand::Destroy(Scene& scene) const
     {
         Entity root = SceneEditUtils::FindEntity(scene, mSnapshot.GetRootID());
         if(root)
             scene.DestroyEntityImmediate(root); // Removes children too
-
-        return UUID::INVALID;
     }
 
-    UUID EntityTreeChangeCommand::Apply(Scene& scene, const EntityTreeSnapshot& state) const
+    void EntityTreeChangeCommand::Apply(Scene& scene, const EntityTreeSnapshot& state, Vector<UUID>& outSelection) const
     {
         Entity current = SceneEditUtils::FindEntity(scene, state.GetRootID());
         if(current)
             scene.DestroyEntityImmediate(current); // Children too
-        Entity root = state.Restore(scene);
-        return SceneEditUtils::GetUUID(root);
+        if(Entity root = state.Restore(scene))
+            outSelection.push_back(SceneEditUtils::GetUUID(root));
     }
 
-    UUID ReparentCommand::Apply(Scene& scene, const Placement& placement) const
+    void ReparentCommand::Apply(Scene& scene, const Placement& placement, Vector<UUID>& outSelection) const
     {
         Entity entity = SceneEditUtils::FindEntity(scene, mEntity);
         Entity parent = SceneEditUtils::FindEntity(scene, placement.Parent);
         if(!entity || (placement.Parent && !parent))
         {
             Log<Severity::Warn>("[EditorHistory] '{}': entity or parent no longer exists", mName);
-            return UUID::INVALID;
+            return;
         }
 
         SceneEditUtils::SetParentAt(scene, entity, parent, SceneEditUtils::FindEntity(scene, placement.PreviousSibling));
-        return mEntity;
+        outSelection.push_back(mEntity);
     }
 
 } // namespace Surge

@@ -14,6 +14,7 @@
 #include "Panels/ContentBrowserPanel.hpp"
 #include "Asset/AssetExtensions.hpp"
 #include "Asset/SourceIO/ProjectSourceIO.hpp"
+#include "Backup/ProjectBackups.hpp"
 #include "Utility/EditorUI.hpp"
 
 #include <imgui.h>
@@ -1113,12 +1114,42 @@ namespace Surge
             return;
         }
 
-        ActivateAssetManager(genericPath);
+        const Path projectDirectory = Path(genericPath).parent_path();
+        Vector<ProjectBackups::RecoveryCopy> copies = ProjectBackups::FindRecoveryCopies(projectDirectory);
+        if(copies.empty())
+        {
+            EnterProject(project, genericPath);
+            return;
+        }
+
+        Vector<String> items;
+        items.reserve(copies.size());
+        for(const ProjectBackups::RecoveryCopy& copy : copies)
+            items.push_back(std::format("{}   ({})", copy.RelativePath, copy.Time));
+
+        // Before the project opens: its files are replaced while nothing has read them yet
+        auto recover = [this, project, genericPath, projectDirectory, copies = std::move(copies)]() {
+            if(ProjectBackups::Recover(projectDirectory, copies))
+                EnterProject(project, genericPath);
+            else
+                SetError("The unsaved work could not be written into the project, see the Console. It is still in the project's Backups/Recovery folder.");
+        };
+        EditorUI::ShowQuestionBox("Recover Unsaved Work",
+                                  std::format("The Editor did not close normally the last time '{}' was open. These files had changes that were not saved.\n\n"
+                                              "Recovering keeps the saved files, and opening the saved files keeps these: both stay in the project's Backups/Versions folder.",
+                                              project.Name),
+                                  std::move(items),
+                                  { { "RECOVER", std::move(recover), true }, { "OPEN SAVED FILES", [this, project, genericPath]() { EnterProject(project, genericPath); } }, { "CANCEL" } });
+    }
+
+    void ProjectBrowser::EnterProject(const Project& project, const String& filepath)
+    {
+        ActivateAssetManager(filepath);
         auto* editor = static_cast<Editor*>(Core::GetClient());
-        editor->SetCurrentProject(project, genericPath);
+        editor->SetCurrentProject(project, filepath);
         editor->LoadStartupScene();
 
-        AddRecentProject(project, genericPath);
+        AddRecentProject(project, filepath);
         mError.clear();
         Core::GetWindow()->Maximize();
     }

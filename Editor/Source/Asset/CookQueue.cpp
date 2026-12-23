@@ -150,7 +150,7 @@ namespace Surge
             queue.clear();
 
         // The running ones stop at their next check (their main thread calls are skipped, their tools killed)
-        for(;;)
+        for EVER
         {
             RunMainThreadCalls(lock);
             const bool running = std::any_of(mJobs.begin(), mJobs.end(), [](const auto& entry) { return entry.second->JobState == State::RUNNING && entry.second->Cooker->RunsOnWorker(); });
@@ -266,7 +266,7 @@ namespace Surge
         Platform::SetCurrentThreadBackground("Surge Cook Worker");
 
         std::unique_lock lock(mMutex);
-        for(;;)
+        for EVER
         {
             mWorkerWake.wait(lock, [this]() { return mStop || !mWorkerQueue[0].empty() || !mWorkerQueue[1].empty(); });
             if(mStop)

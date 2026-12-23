@@ -242,6 +242,12 @@ namespace Surge
         Core::AddFrameEndCallback([this]() { ShowWindow(mWin32Window, SW_SHOWNORMAL); });
     }
 
+    void WindowsWindow::RestoreFromMinimize()
+    {
+        if(IsWindowMinimized())
+            SendMessage(mWin32Window, WM_SYSCOMMAND, SC_RESTORE, 0); // Like a click on the taskbar button: the handler updates mWindowState
+    }
+
     bool WindowsWindow::IsWindowMaximized() const
     {
         return IsMaximized(mWin32Window);

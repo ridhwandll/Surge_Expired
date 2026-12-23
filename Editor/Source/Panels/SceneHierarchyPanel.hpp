@@ -22,20 +22,16 @@ namespace Surge
 
         static PanelCode GetStaticCode() { return PanelCode::SceneHierarchy; }
 
+        // The selection lives in the Editor (EditorSelection), the rows show it
         void SetSceneContext(Scene* scene)
         {
             SG_ASSERT_NOMSG(scene);
-            mSelectedEntity = {};
             mSceneContext = scene;
+            mRangeAnchor = entt::null;
         }
         Scene* GetSceneContext() { return mSceneContext; }
 
-        void SetSelectedEntity(Entity& e)
-        {
-            mSelectedEntity = e;
-            mRevealSelection = true; // Selected from elsewhere (Viewport, undo, paste...), open its parents and scroll to it
-        }
-        Entity& GetSelectedEntity() { return mSelectedEntity; }
+        void RevealSelection() { mRevealSelection = true; } // Selected from elsewhere (Viewport, undo, paste...), open the active entity's parents and scroll to it
         bool IsFocusedOrHovered() const { return mHierarchyFocused || mHierarchyHovered; }
 
         void StartRename(Entity entity);
@@ -72,10 +68,18 @@ namespace Surge
 
         struct MoveRequest
         {
-            Entity Target;
+            Entity Target; // A selected one among several moves the whole selection
             Entity Parent;
             Entity InsertAfter;
             bool KeepOrder = false; // Plain reparent (appended), no explicit sibling position
+        };
+
+        // A row clicked (released without a drag), applied once every row is listed: Shift selects the rows in between
+        struct ClickRequest
+        {
+            entt::entity Handle = entt::null;
+            bool Ctrl = false;
+            bool Shift = false;
         };
 
         // Rows drawn this frame, top to bottom, for the arrow keys
@@ -90,8 +94,11 @@ namespace Surge
         void DrawToolbar();
         void DrawCreateMenu(Entity parent);
         void DrawEntityNode(Entity e, bool forceOpen);
-        void DrawRowContents(Entity e, const ImVec2& rowMin, const ImVec2& rowMax, float labelX, bool isSelected, bool isRenaming);
+        void DrawRowContents(Entity e, const ImVec2& rowMin, const ImVec2& rowMax, float labelX, bool isSelected, bool isRenaming, float buttonsWidth);
+        void DrawVisibilityButtons(Entity e, const ImVec2& rowMin, const ImVec2& rowMax, bool isSelected);
         void DrawEntityContextMenu(Entity e);
+        void GetGroup(Entity e, Vector<Entity>& outGroup) const; // What acting on 'e' acts on: the selection's roots when 'e' is one of several selected
+        void ApplyClick(const ClickRequest& click);
         void AcceptDrop(Entity target, const ImVec2& rowMin, const ImVec2& rowMax, float labelX, bool targetOpen); // Null target: root level
         void DrawRenameField(Entity& e, const ImVec2& position);
         void HandleKeyboardNavigation();
@@ -130,6 +137,9 @@ namespace Surge
         entt::entity mExpandSubtree = entt::null;            // Opens this entity and all of its descendants
         entt::entity mNextExpandSubtree = entt::null;        // Requested while the tree is drawn, applied next frame
         entt::entity mPressedEntity = entt::null;            // Row pressed with the left button, selected on release unless it got dragged
+        entt::entity mRangeAnchor = entt::null;              // Shift+click selects from here: the last row clicked without Shift
+        ClickRequest mPendingClick;
+        Vector<Entity> mDragGroup;                           // Scratch: the entities a drop would move
         bool mOpenCreatePopup = false;
         bool mOpenSpacePopup = false;
 
@@ -138,7 +148,6 @@ namespace Surge
 
         PanelCode mCode;
         Scene* mSceneContext;
-        Entity mSelectedEntity; // TODO: Make It a vector when we allow multiple selection
     };
 
 } // namespace Surge

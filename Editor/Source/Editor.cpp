@@ -17,6 +17,7 @@
 #include <imgui_stdlib.h>
 #include "Viewport/SceneViewport.hpp"
 #include "Viewport/GameViewport.hpp"
+#include "Picking/ScenePlacement.hpp"
 #include "Panels/SceneHierarchyPanel.hpp"
 #include "Panels/InspectorPanel.hpp"
 #include "Panels/ContentBrowserPanel.hpp"
@@ -33,11 +34,12 @@
 #include "Panels/AudioMixerPanel.hpp"
 #include "Console/EditorConsole.hpp"
 #include "StatusBar/EditorStatusBar.hpp"
-#include "StatusBar/EditorStatusBar.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 
 #include "Asset/AssetExtensions.hpp"
 #include "Asset/SourceIO/ProjectSourceIO.hpp"
+#include "Asset/SourceIO/SceneSourceIO.hpp"
+#include "Export/ExportUtils.hpp"
 #include "Prefab/PrefabEditing.hpp"
 #include "Asset/Cookers/Texture2DCooker.hpp"
 #include "Asset/Cookers/MeshCooker.hpp"
@@ -53,6 +55,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <unordered_set>
 #include <iostream>
 
 
@@ -113,8 +116,8 @@ namespace Surge
         EditorUI::LoadCodeFont(); // Script Editor, ImGui bakes it on demand from the next frame
 
         // Configure panels
-        SceneHierarchyPanel* sceneHierarchy = mPanelManager.PushPanel<SceneHierarchyPanel>();
-        mPanelManager.PushPanel<InspectorPanel>()->SetHierarchy(sceneHierarchy);
+        mPanelManager.PushPanel<SceneHierarchyPanel>();
+        mPanelManager.PushPanel<InspectorPanel>();
         mPanelManager.PushPanel<ContentBrowserPanel>();
         mPanelManager.PushPanel<MaterialEditorPanel>();
         mPanelManager.PushPanel<ExportPanel>();
@@ -146,7 +149,7 @@ namespace Surge
                 mRenderer->SubmitLine({ 0.0f, -axesLength, 0.0f }, { 0.0f, axesLength, 0.0f }, { 0.3f, 0.8f, 0.3f, 1.0f }); // Y
                 mRenderer->SubmitLine({ 0.0f, 0.0f, -axesLength }, { 0.0f, 0.0f, axesLength }, { 0.3f, 0.3f, 1.0f, 1.0f }); // Z
             }
-            mGizmos.SubmitSceneDebug(scene, GetSelectedEntity());
+            mGizmos.SubmitSceneDebug(scene, mSelection);
         };
 
         mTitleBar.Init(this);
@@ -183,6 +186,8 @@ namespace Surge
         {
             ApplyRecookedAssets();
             SyncSceneContext(); // A Play deferred to the last frame end (Stop + Play in one frame) started the runtime scene there
+            mSelection.RemoveDestroyed();
+            UpdateVisibility(); // Before the scene renders
             mScriptChecker.Update();
             mViewports.OnUpdate();
             UpdateGameResolution();
@@ -249,14 +254,21 @@ namespace Surge
 
             // Every panel had its chance to modify the selected entity, an interaction that just ended becomes an undo step
             if(!IsPlaying())
-                mHistory.TrackSelection(GetSelectedEntity(), ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left));
+                mHistory.TrackSelection(mSelection, ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left));
+
+            if(mExitRequested)
+            {
+                mExitRequested = false;
+                Exit();
+            }
+            UpdateRecovery();
         }
         else
         {
             mTitleBar.Render();
             mProjectBrowser.Render(EditorTitleBar::HEIGHT);
         }
-        EditorUI::RenderConfirmationBox();
+        EditorUI::RenderQuestionBox();
     }
 
     void Editor::ShowTitlebar(bool show)
@@ -273,12 +285,38 @@ namespace Surge
         if(ImGui::DragFloat("Cap FPS", &mSettings.FrameCap, 20.0f, 0.0f, 1000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp))
             Core::SetFrameCap(mSettings.FrameCap);
 
+        ImGui::SliderInt("Recovery Copy", &mSettings.RecoveryMinutes, 0, EditorSettings::MAX_RECOVERY_MINUTES, mSettings.RecoveryMinutes > 0 ? "every %d min" : "off", ImGuiSliderFlags_AlwaysClamp);
+        EditorUI::ItemTooltip("Unsaved work (scene, prefab, scripts, open material, particle effect and UI layout) is copied to the project's Backups folder this often, "
+                              "and before every Play. After a crash the Project Browser offers to get it back. The files themselves are only written when you save.");
+
         mGizmos.OnSettingsGUI();
         ImGui::End();
     }
 
     void Editor::OnEvent(Event& e)
     {
+        if(e.GetEventType() == EventType::WindowClose)
+        {
+            // Asked in the next frame: a script's Application.RequestExit gets here from inside Lua, Exit() stops Play
+            mHistory.FlushTracked(); // An edit still being made counts too
+            if(!mExitConfirmed && mCurrentProject.IsValid() && !CollectUnsaved().empty())
+            {
+                e.Handled = true;
+                mExitRequested = true;
+                Core::GetWindow()->RestoreFromMinimize(); // Closed from the taskbar: nobody would see the question
+            }
+            return;
+        }
+
+        // Alt+F4: without the system title bar the window leaves it to the Editor, it closes like the X (asking to save first)
+        if(e.GetEventType() == EventType::KeyPressed && static_cast<KeyPressedEvent&>(e).GetKeyCode() == Key::F4 &&
+           (Input::IsKeyPressed(Key::LeftAlt) || Input::IsKeyPressed(Key::RightAlt)))
+        {
+            e.Handled = true;
+            Exit();
+            return;
+        }
+
         // No project: only the Project Browser listens (dropped files would otherwise wait in the Content Browser for the next project)
         if(!mCurrentProject.IsValid())
         {
@@ -296,6 +334,8 @@ namespace Surge
                                                  {
                                                      if(IsPlaying())
                                                          OnRuntimeEnd();
+                                                     else if(Input::IsKeyPressed(Key::LeftControl) || Input::IsKeyPressed(Key::RightControl))
+                                                         PlayFromHere();
                                                      else
                                                          OnRuntimeStart();
                                                  }
@@ -306,7 +346,7 @@ namespace Surge
                                              });
     }
 
-    void Editor::OnRuntimeStart()
+    void Editor::OnRuntimeStart(std::span<const PlayStartPose> startPoses)
     {
         if(IsEditingPrefab())
         {
@@ -328,10 +368,31 @@ namespace Surge
 
         mHistory.FlushTracked(); // Commit pending edits
         mHistory.ResetTracking();
+        mSelection.GetIDs(mSelectionAcrossPlay); // The Inspector keeps showing the selected entity, its running copy
+        if(mSettings.RecoveryMinutes > 0)
+            mRecovery.Write(CollectUnsaved()); // A crash is most likely while the game runs
         if(mPanelManager.GetPanel<ConsolePanel>()->IsClearOnPlay())
             EditorConsole::Get().Clear();
-        mScenes->StartSession();          // Modules and _G start fresh (edited scripts are required again), the project's mixer, time scale 1
-        mScenes->PlayCopyOf(*mEditScene); // The scene as the Editor shows it, unsaved edits included
+        mScenes->StartSession(); // Modules and _G start fresh (edited scripts are required again), the project's mixer, time scale 1
+
+        // The scene as the Editor shows it, unsaved edits included. Play From Here moves entities in the copy, before their bodies exist
+        std::function<void(Scene&)> prepare;
+        if(!startPoses.empty())
+        {
+            prepare = [poses = Vector<PlayStartPose>(startPoses.begin(), startPoses.end())](Scene& runtime) {
+                for(const PlayStartPose& pose : poses)
+                {
+                    Entity entity = runtime.FindEntityByUUID(pose.ID);
+                    if(!SG_VERIFY(entity, "[Editor] Play From Here: an entity of the edited scene is missing in Play's copy"))
+                        continue;
+                    TransformComponent& transform = entity.GetComponent<TransformComponent>();
+                    transform.Position = pose.Position;
+                    transform.Rotation = pose.Rotation;
+                    transform.MarkDirty();
+                }
+            };
+        }
+        mScenes->PlayCopyOf(*mEditScene, std::move(prepare));
         SyncSceneContext();
         mViewports.OnPlay(); // Brings the Game view to front, like Unity
     }
@@ -339,10 +400,12 @@ namespace Surge
     void Editor::OnRuntimeEnd()
     {
         SetPaused(false); // The Master bus' editor pause too: the next session must not start paused
+        mSelection.GetIDs(mSelectionAcrossPlay); // Before the runtime scene is emptied: what is selected in Play stays selected (entities spawned in Play are gone)
         // Ends the runtime scene now (the Stop button runs from ImGui inside its Update(): its slot is emptied at the frame end), then resets
         // the session: UI canvases, network, Lua modules and globals, audio, time scale, the project's physics settings
         mScenes->EndSession();
         SyncSceneContext();
+        mSelectionAcrossPlay.clear(); // Taken over, or Play never showed its scene (the start scene failed): nothing to carry
         mViewports.OnPlayStop();
     }
 
@@ -401,12 +464,24 @@ namespace Surge
 
     void Editor::SyncSceneContext()
     {
+        // The selection belongs to one scene: another one clears it, except Play's copy of the edited scene and the edited scene again at Stop
         Scene* scene = mScenes->GetActiveScene();
+        if(scene != mSelection.GetScene())
+        {
+            if(scene && !mSelectionAcrossPlay.empty())
+            {
+                mSelection.SelectByID(scene, mSelectionAcrossPlay);
+                RevealSelection();
+            }
+            else
+                mSelection.SetScene(scene);
+            mSelectionAcrossPlay.clear();
+        }
         SceneHierarchyPanel* hierarchy = mPanelManager.GetPanel<SceneHierarchyPanel>();
         if(!scene || hierarchy->GetSceneContext() == scene)
             return;
 
-        hierarchy->SetSceneContext(scene); // Clears the selection: it belongs to the previous scene
+        hierarchy->SetSceneContext(scene);
         mViewports.OnSceneContextChanged();
     }
 
@@ -427,19 +502,64 @@ namespace Surge
         return std::format("{} (1)", name);
     }
 
-    Entity Editor::GetSelectedEntity()
-    {
-        return mPanelManager.GetPanel<SceneHierarchyPanel>()->GetSelectedEntity();
-    }
-
     void Editor::SelectEntity(Entity entity)
     {
-        mPanelManager.GetPanel<SceneHierarchyPanel>()->SetSelectedEntity(entity);
+        mSelection.Select(entity);
+        RevealSelection();
     }
 
-    void Editor::SelectEntityByUUID(UUID id)
+    void Editor::SelectAll()
     {
-        SelectEntity(SceneEditUtils::FindEntity(*mEditScene.Raw(), id));
+        Scene* scene = GetContextScene();
+        if(!scene)
+            return;
+
+        // Everything the Hierarchy lists (not Prefab Mode's preview light and environment), the active entity stays the active one
+        const Entity active = mSelection.GetScene() == scene ? mSelection.GetActive() : Entity();
+        const bool prefabMode = IsEditingPrefab() && !IsPlaying();
+        mSelection.SetScene(scene);
+        mSelection.Clear();
+        for(const auto& [entity, id] : scene->GetRegistry().view<IDComponent>().each())
+        {
+            if(!prefabMode || !IsPrefabPreviewEntity(id.ID))
+                mSelection.Add(Entity(entity, scene));
+        }
+        if(active)
+            mSelection.Add(active);
+    }
+
+    void Editor::RevealSelection()
+    {
+        mPanelManager.GetPanel<SceneHierarchyPanel>()->RevealSelection();
+    }
+
+    void Editor::SelectEntitiesByUUID(std::span<const UUID> ids)
+    {
+        // The first one listed is the active one (an undone edit's: the entity the Inspector showed)
+        Vector<Entity> entities;
+        entities.reserve(ids.size());
+        for(UUID id : ids)
+        {
+            if(Entity entity = SceneEditUtils::FindEntity(*mEditScene.Raw(), id))
+                entities.push_back(entity);
+        }
+        if(!entities.empty())
+            std::rotate(entities.begin(), entities.begin() + 1, entities.end());
+
+        mSelection.SetScene(mEditScene.Raw());
+        mSelection.Set(entities);
+        RevealSelection();
+    }
+
+    void Editor::PushCommands(Vector<Scope<EditorCommand>>&& commands, String compoundName)
+    {
+        if(commands.empty())
+            return;
+
+        if(commands.size() == 1)
+            mHistory.Push(std::move(commands.front()));
+        else
+            mHistory.Push(CreateScope<CompoundCommand>(std::move(compoundName), std::move(commands)));
     }
 
     void Editor::OnEntityCreated(Entity entity)
@@ -461,84 +581,137 @@ namespace Surge
         SelectEntity(entity);
     }
 
-    void Editor::DeleteEntity(Entity entity)
+    void Editor::DeleteEntities(std::span<const Entity> entities)
     {
-        if(!entity)
+        Vector<Entity> roots;
+        SceneEditUtils::GetRoots(entities, roots);
+        if(roots.empty())
             return;
 
-        if(entity == GetRootLevelParent())
+        const bool playing = IsPlaying();
+        const Entity rootLevel = GetRootLevelParent();
+        std::unordered_set<entt::entity> deleted;
+        for(Entity entity : roots)
+            deleted.insert(entity.Raw());
+
+        Vector<Scope<EditorCommand>> commands;
+        Vector<Entity> destroyed;
+        for(Entity entity : roots)
         {
-            EditorStatusBar::Get().Notify(Severity::Warn, "The prefab's root can't be deleted in Prefab Mode", 3.0f);
-            return;
+            if(entity == rootLevel)
+            {
+                EditorStatusBar::Get().Notify(Severity::Warn, "The prefab's root can't be deleted in Prefab Mode", 3.0f);
+                continue;
+            }
+
+            // A prefab entity of an instance: deleted at the frame end with a "-" override (so the prefab doesn't bring it back), its own undo step
+            const PrefabEditing::InstanceInfo prefab = playing ? PrefabEditing::InstanceInfo {} : PrefabEditing::Describe(entity);
+            if(prefab.Root && prefab.Asset && !prefab.IsRoot && prefab.Source.IsValid())
+            {
+                mSelection.RemoveTree(entity);
+                Core::AddFrameEndCallback([entity]() {
+                    if(entity)
+                        PrefabEditing::DeleteFromInstance(entity);
+                });
+                continue;
+            }
+
+            if(!playing)
+            {
+                // Undo restores the trees in reverse order, each one right after a sibling that stays (not one deleted with it)
+                EntityTreeSnapshot snapshot = EntityTreeSnapshot::Capture(entity);
+                Entity previous = SceneEditUtils::GetPreviousSibling(entity);
+                while(previous && deleted.contains(previous.Raw()))
+                    previous = SceneEditUtils::GetPreviousSibling(previous);
+                snapshot.RootPreviousSibling = SceneEditUtils::GetUUID(previous);
+                commands.push_back(CreateScope<EntityLifetimeCommand>(std::format("Delete '{}'", SceneEditUtils::GetName(entity)), EntityLifetimeCommand::Kind::DELETED, std::move(snapshot)));
+            }
+            destroyed.push_back(entity);
         }
 
-        // A prefab entity of an instance: deleted at the frame end with a "-" override (so the prefab doesn't bring it back), one undo step
-        const PrefabEditing::InstanceInfo prefab = IsPlaying() ? PrefabEditing::InstanceInfo {} : PrefabEditing::Describe(entity);
-        if(prefab.Root && prefab.Asset && !prefab.IsRoot && prefab.Source.IsValid())
+        const String stepName = std::format("Delete {} entities", commands.size());
+        PushCommands(std::move(commands), stepName);
+        for(Entity entity : destroyed)
         {
-            Entity selected = GetSelectedEntity();
-            if(selected && (selected == entity || SceneEditUtils::IsDescendantOf(selected, entity)))
-                SelectEntity({});
-            Core::AddFrameEndCallback([entity]() {
-                if(entity)
-                    PrefabEditing::DeleteFromInstance(entity);
-            });
-            return;
+            mSelection.RemoveTree(entity);
+            entity.GetScene()->DestroyEntity(entity); // Deferred to the frame end
         }
-
-        if(!IsPlaying())
-            mHistory.Push(CreateScope<EntityLifetimeCommand>(std::format("Delete '{}'", SceneEditUtils::GetName(entity)), EntityLifetimeCommand::Kind::DELETED, EntityTreeSnapshot::Capture(entity)));
-
-        Entity selected = GetSelectedEntity();
-        if(selected && (selected == entity || SceneEditUtils::IsDescendantOf(selected, entity)))
-            SelectEntity({});
-
-        entity.GetScene()->DestroyEntity(entity);
     }
 
-    Entity Editor::DuplicateEntity(Entity entity)
+    void Editor::DuplicateEntities(std::span<const Entity> entities)
     {
-        if(!entity || entity.GetScene() != GetContextScene())
-            return {};
+        Scene* scene = GetContextScene();
+        Vector<Entity> roots;
+        SceneEditUtils::GetRoots(entities, roots);
+        Vector<Entity> clones;
+        clones.reserve(roots.size());
 
-        // Running scene: the engine path copies whole components so the physics/script hooks see complete data (root entities only)
         if(IsPlaying())
         {
-            Entity clone = entity.GetScene()->DuplicateEntity(entity);
-            if(clone)
-                SelectEntity(clone);
-            return clone;
+            // Running scene: the engine path copies whole components so the physics/script hooks see complete data (root entities only)
+            for(Entity entity : roots)
+            {
+                if(entity.GetScene() != scene)
+                    continue;
+                if(Entity clone = scene->DuplicateEntity(entity))
+                    clones.push_back(clone);
+            }
         }
-
-        if(entity == GetRootLevelParent())
+        else
         {
-            EditorStatusBar::Get().Notify(Severity::Warn, "The prefab's root can't be duplicated: a prefab has one root", 3.0f);
-            return {};
+            const Entity rootLevel = GetRootLevelParent();
+            Vector<Scope<EditorCommand>> commands;
+            for(Entity entity : roots)
+            {
+                if(entity.GetScene() != mEditScene.Raw())
+                    continue;
+                if(entity == rootLevel)
+                {
+                    EditorStatusBar::Get().Notify(Severity::Warn, "The prefab's root can't be duplicated: a prefab has one root", 3.0f);
+                    continue;
+                }
+
+                Entity clone = EntityTreeSnapshot::Capture(entity).Instantiate(*mEditScene.Raw(), SceneEditUtils::GetParent(entity), entity);
+                String& cloneName = clone.GetComponent<NameComponent>().Name;
+                cloneName = MakeDuplicateName(cloneName);
+                commands.push_back(CreateScope<EntityLifetimeCommand>(std::format("Duplicate '{}'", SceneEditUtils::GetName(entity)), EntityLifetimeCommand::Kind::CREATED, EntityTreeSnapshot::Capture(clone)));
+                clones.push_back(clone);
+            }
+
+            const String stepName = std::format("Duplicate {} entities", commands.size());
+            PushCommands(std::move(commands), stepName);
+            RefreshCameraViewports();
         }
 
-        Entity clone = EntityTreeSnapshot::Capture(entity).Instantiate(*mEditScene.Raw(), SceneEditUtils::GetParent(entity), entity);
-        String& cloneName = clone.GetComponent<NameComponent>().Name;
-        cloneName = MakeDuplicateName(cloneName);
-
-        mHistory.Push(CreateScope<EntityLifetimeCommand>(std::format("Duplicate '{}'", SceneEditUtils::GetName(entity)), EntityLifetimeCommand::Kind::CREATED, EntityTreeSnapshot::Capture(clone)));
-        SelectEntity(clone);
-        RefreshCameraViewports();
-        return clone;
+        if(!clones.empty())
+        {
+            mSelection.Set(clones);
+            RevealSelection();
+        }
     }
 
-    void Editor::CopyEntity(Entity entity)
+    void Editor::CopyEntities(std::span<const Entity> entities)
     {
-        if(!entity)
+        Vector<Entity> roots;
+        SceneEditUtils::GetRoots(entities, roots);
+        if(roots.empty())
             return;
 
         // Works while playing too: copy a tweaked runtime entity, stop, paste it into the scene
-        mClipboard = EntityTreeSnapshot::Capture(entity);
-        Log<Severity::Info>("[Editor] Copied '{}'", SceneEditUtils::GetName(entity));
+        mClipboard.clear();
+        mClipboard.reserve(roots.size());
+        for(Entity entity : roots)
+            mClipboard.push_back(EntityTreeSnapshot::Capture(entity));
+
+        if(roots.size() == 1)
+            Log<Severity::Info>("[Editor] Copied '{}'", SceneEditUtils::GetName(roots.front()));
+        else
+            Log<Severity::Info>("[Editor] Copied {} entities", roots.size());
     }
 
-    void Editor::PasteEntity()
+    void Editor::PasteEntities()
     {
-        if(!mClipboard.IsValid() || IsPlaying())
+        if(mClipboard.empty() || IsPlaying())
             return;
 
         Scene& scene = *mEditScene.Raw();
@@ -558,97 +731,170 @@ namespace Surge
             }
         }
 
-        Entity clone = mClipboard.Instantiate(scene, parent, insertAfter);
-        mHistory.Push(CreateScope<EntityLifetimeCommand>(std::format("Paste '{}'", SceneEditUtils::GetName(clone)), EntityLifetimeCommand::Kind::CREATED, EntityTreeSnapshot::Capture(clone)));
-        SelectEntity(clone);
+        Vector<Scope<EditorCommand>> commands;
+        Vector<Entity> clones;
+        clones.reserve(mClipboard.size());
+        for(const EntityTreeSnapshot& snapshot : mClipboard)
+        {
+            Entity clone = snapshot.Instantiate(scene, parent, insertAfter);
+            commands.push_back(CreateScope<EntityLifetimeCommand>(std::format("Paste '{}'", SceneEditUtils::GetName(clone)), EntityLifetimeCommand::Kind::CREATED, EntityTreeSnapshot::Capture(clone)));
+            clones.push_back(clone);
+            insertAfter = clone; // In the order they were copied
+        }
+
+        const String stepName = std::format("Paste {} entities", clones.size());
+        PushCommands(std::move(commands), stepName);
+        mSelection.Set(clones);
+        RevealSelection();
         RefreshCameraViewports();
     }
 
-    void Editor::ReparentEntity(Entity entity, Entity newParent)
+    void Editor::MoveEntities(std::span<const Entity> entities, Entity newParent, Entity insertAfter, bool keepOrder)
     {
-        if(!entity)
+        Vector<Entity> roots;
+        SceneEditUtils::GetRoots(entities, roots);
+        if(roots.empty())
             return;
 
-        // Prefab Mode: unparenting stops at the root
-        Entity rootLevel = GetRootLevelParent();
-        if(!newParent && entity != rootLevel)
-            newParent = rootLevel;
-
-        Entity oldParent = SceneEditUtils::GetParent(entity);
-        if(oldParent == newParent)
-            return;
-
-        if(newParent && (newParent == entity || SceneEditUtils::IsDescendantOf(newParent, entity)))
-        {
-            Log<Severity::Warn>("[Editor] Cannot parent an entity to its own descendant!");
-            return;
-        }
-
-        const ReparentCommand::Placement from = { SceneEditUtils::GetUUID(oldParent), SceneEditUtils::GetUUID(SceneEditUtils::GetPreviousSibling(entity)) };
-        entity.GetScene()->SetParent(entity, newParent);
-        if(entity.HasComponent<TransformComponent>())
-            entity.GetComponent<TransformComponent>().MarkDirty(); // World transform depends on the parent
-        const ReparentCommand::Placement to = { SceneEditUtils::GetUUID(newParent), SceneEditUtils::GetUUID(SceneEditUtils::GetPreviousSibling(entity)) };
-
-        if(!IsPlaying())
-        {
-            String name = newParent ? std::format("Parent '{}' to '{}'", SceneEditUtils::GetName(entity), SceneEditUtils::GetName(newParent))
-                                    : std::format("Unparent '{}'", SceneEditUtils::GetName(entity));
-            mHistory.Push(CreateScope<ReparentCommand>(std::move(name), SceneEditUtils::GetUUID(entity), from, to));
-        }
-    }
-
-    void Editor::MoveEntity(Entity entity, Entity newParent, Entity insertAfter)
-    {
-        if(!entity || entity == insertAfter)
-            return;
-
-        // Prefab Mode: nothing moves next to the root, it goes under it (first child)
-        Entity rootLevel = GetRootLevelParent();
-        if(!newParent && rootLevel && entity != rootLevel)
+        // Prefab Mode: nothing goes next to the root, it goes under it (unparenting stops there, a move puts it first)
+        const Entity rootLevel = GetRootLevelParent();
+        if(!newParent && rootLevel)
         {
             newParent = rootLevel;
             insertAfter = {};
         }
 
-        Entity oldParent = SceneEditUtils::GetParent(entity);
-        if(oldParent == newParent && SceneEditUtils::GetPreviousSibling(entity) == insertAfter)
-            return;
-
-        if(newParent && (newParent == entity || SceneEditUtils::IsDescendantOf(newParent, entity)))
+        const bool playing = IsPlaying();
+        Vector<Scope<EditorCommand>> commands;
+        for(Entity entity : roots)
         {
-            Log<Severity::Warn>("[Editor] Cannot parent an entity to its own descendant!");
-            return;
+            if(entity == rootLevel)
+                continue;
+
+            // Without keepOrder each one goes right after the one before: a dragged group keeps its order
+            Entity oldParent = SceneEditUtils::GetParent(entity);
+            if(!keepOrder && (entity == insertAfter || (oldParent == newParent && SceneEditUtils::GetPreviousSibling(entity) == insertAfter)))
+            {
+                insertAfter = entity;
+                continue;
+            }
+            if(keepOrder && oldParent == newParent)
+                continue;
+
+            if(newParent && (newParent == entity || SceneEditUtils::IsDescendantOf(newParent, entity)))
+            {
+                Log<Severity::Warn>("[Editor] Cannot parent an entity to its own descendant!");
+                continue;
+            }
+
+            const ReparentCommand::Placement from = { SceneEditUtils::GetUUID(oldParent), SceneEditUtils::GetUUID(SceneEditUtils::GetPreviousSibling(entity)) };
+            if(keepOrder)
+            {
+                entity.GetScene()->SetParent(entity, newParent);
+                if(entity.HasComponent<TransformComponent>())
+                    entity.GetComponent<TransformComponent>().MarkDirty(); // World transform depends on the parent
+            }
+            else
+            {
+                SceneEditUtils::SetParentAt(*entity.GetScene(), entity, newParent, insertAfter);
+                insertAfter = entity;
+            }
+            const ReparentCommand::Placement to = { SceneEditUtils::GetUUID(newParent), SceneEditUtils::GetUUID(SceneEditUtils::GetPreviousSibling(entity)) };
+
+            if(!playing)
+            {
+                String name = !keepOrder ? std::format("Move '{}'", SceneEditUtils::GetName(entity))
+                            : newParent  ? std::format("Parent '{}' to '{}'", SceneEditUtils::GetName(entity), SceneEditUtils::GetName(newParent))
+                                         : std::format("Unparent '{}'", SceneEditUtils::GetName(entity));
+                commands.push_back(CreateScope<ReparentCommand>(std::move(name), SceneEditUtils::GetUUID(entity), from, to));
+            }
         }
 
-        const ReparentCommand::Placement from = { SceneEditUtils::GetUUID(oldParent), SceneEditUtils::GetUUID(SceneEditUtils::GetPreviousSibling(entity)) };
-        SceneEditUtils::SetParentAt(*entity.GetScene(), entity, newParent, insertAfter);
-        const ReparentCommand::Placement to = { SceneEditUtils::GetUUID(newParent), SceneEditUtils::GetUUID(SceneEditUtils::GetPreviousSibling(entity)) };
-
-        if(!IsPlaying())
-            mHistory.Push(CreateScope<ReparentCommand>(std::format("Move '{}'", SceneEditUtils::GetName(entity)), SceneEditUtils::GetUUID(entity), from, to));
+        const String stepName = !keepOrder ? std::format("Move {} entities", commands.size())
+                              : newParent  ? std::format("Parent {} entities to '{}'", commands.size(), SceneEditUtils::GetName(newParent))
+                                           : std::format("Unparent {} entities", commands.size());
+        PushCommands(std::move(commands), stepName);
     }
 
-    void Editor::SaveScene()
+    void Editor::ToggleHiddenSelection()
     {
-        if(IsEditingPrefab())
+        if(IsPlaying() || mSelection.IsEmpty() || mSelection.GetScene() != mVisibility.GetScene())
+            return;
+
+        Vector<Entity> selected;
+        selected.reserve(mSelection.GetCount());
+        for(entt::entity handle : mSelection.GetEntities())
+            selected.emplace_back(handle, mSelection.GetScene());
+
+        const bool allHidden = std::all_of(selected.begin(), selected.end(), [this](Entity entity) { return mVisibility.IsHidden(entity); });
+        mVisibility.SetHidden(selected, !allHidden);
+    }
+
+    void Editor::ToggleIsolate()
+    {
+        if(IsPlaying())
+            return;
+        if(mVisibility.IsIsolating())
         {
-            SavePrefab();
+            mVisibility.EndIsolate();
             return;
         }
+
+        Vector<Entity> roots;
+        mSelection.GetRoots(roots);
+        if(roots.empty() || mSelection.GetScene() != mVisibility.GetScene())
+        {
+            EditorStatusBar::Get().Notify(Severity::Info, "Select what to isolate first", 3.0f);
+            return;
+        }
+        mVisibility.Isolate(roots);
+    }
+
+    void Editor::UpdateVisibility()
+    {
+        // The eye and the locks are saved per scene, Prefab Mode's per prefab
+        Scene* editScene = mEditScene.Raw();
+        if(mVisibility.GetScene() != editScene)
+        {
+            const UUID key = !editScene ? UUID(UUID::INVALID) : IsEditingPrefab() ? GetEditedPrefab() : editScene->GetID();
+            const auto saved = mSettings.SceneVisibility.find(key);
+            mVisibility.SetScene(editScene, key, saved != mSettings.SceneVisibility.end() ? &saved->second : nullptr);
+        }
+        mVisibility.Update(mHistory.GetRevision());
+
+        if(mVisibility.TakeSaveRequest() && mVisibility.GetKey().IsValid())
+        {
+            if(mVisibility.HasHidden() || mVisibility.HasLocked())
+                mVisibility.Store(mSettings.SceneVisibility[mVisibility.GetKey()]);
+            else
+                mSettings.SceneVisibility.erase(mVisibility.GetKey());
+            SaveSettings();
+        }
+    }
+
+    bool Editor::SaveScene()
+    {
+        if(IsEditingPrefab())
+            return SavePrefab();
 
         const AssetID sceneID = mEditScene->GetID();
         if(!sceneID || !mAssetManager->GetMetadata(sceneID).IsValid())
         {
             Log<Severity::Warn>("[Editor] The current scene is not a registered asset, nothing to save");
-            return;
+            return false;
         }
 
         mHistory.FlushTracked(); // So the "saved" marker lands after an edit that is still being tracked
-        AssetDatabase::Get().Save(sceneID);
+        const String path = mAssetManager->GetMetadata(sceneID).RelativePath;
+        if(!AssetDatabase::Get().Save(sceneID))
+        {
+            EditorStatusBar::Get().Notify(Severity::Error, std::format("Failed to save {}, see the Console", path));
+            return false;
+        }
         mHistory.MarkSaved();
         SaveSettings();
-        Log<Severity::Info>("[Editor] Saved scene: {}", mAssetManager->GetMetadata(sceneID).RelativePath);
+        Log<Severity::Info>("[Editor] Saved scene: {}", path);
+        return true;
     }
 
     //////////////////////////////////////////////////////////////////////////
@@ -678,6 +924,7 @@ namespace Surge
         RestorePanels(); // After the Script Editor's tabs: a saved panel list wins over "open when it has tabs"
         mViewports.Restore(mSettings.Viewports);
         mGameResolution = { 0.0f, 0.0f }; // Re-applied to the scene's cameras once the viewports have a size
+        mRecovery.Open(projectDir);
     }
 
     void Editor::LoadStartupScene()
@@ -703,30 +950,175 @@ namespace Surge
         if(IsPlaying())
             OnRuntimeEnd();
 
-        auto leave = [this]() {
+        mHistory.FlushTracked();
+        AskToSave(CollectUnsaved(), "Close the project", [this]() {
             AssetDatabase::Get().CancelAllCooks(); // The project's background cooks stop with it
+            mRecovery.Close();
+            mSelection.SetScene(nullptr);
+            mVisibility.SetScene(nullptr, UUID::INVALID, nullptr);
             mPrefabStage = {}; // The scene behind Prefab Mode goes with the project
             SaveSettings(); // With the open script tabs, reopened next time
             mPanelManager.GetPanel<ScriptEditorPanel>()->CloseAll();
+            mPanelManager.GetPanel<MaterialEditorPanel>()->CloseWithoutAsking();
+            mPanelManager.GetPanel<ParticleEditorPanel>()->CloseWithoutAsking();
+            mPanelManager.GetPanel<UIEditorPanel>()->CloseWithoutAsking();
             mScriptChecker.Reset();
             mSettingsStore.Reset();
             mProjectFilePath.clear();
             mCurrentProject = {}; // Back to the Project Browser
             mViewports.Clear();   // Their render targets aren't needed in the browser, the next project restores its own
             mProjectBrowser.Refresh();
-        };
+        });
+    }
 
-        // One question for everything unsaved: chained confirmation boxes would replace the callback that is running
-        const size_t unsavedScripts = mPanelManager.GetPanel<ScriptEditorPanel>()->GetUnsavedCount();
-        if(unsavedScripts == 0)
+    void Editor::Exit()
+    {
+        auto exit = [this]() {
+            mExitConfirmed = true;
+            Platform::RequestExit(); // Sends the window's close event, OnEvent lets it through now
+        };
+        if(!mCurrentProject.IsValid())
         {
-            ConfirmDiscardChanges("Leave the project", leave);
+            exit();
             return;
         }
-        const String message = std::format("{} script{}{} unsaved changes, they will be lost.\nLeave the project without saving?",
-                                           unsavedScripts, unsavedScripts == 1 ? "" : "s", mHistory.IsDirty() ? " and the scene have" : (unsavedScripts == 1 ? " has" : " have"));
-        EditorUI::ShowConfirmationBox("Unsaved Changes", message, leave);
+
+        mHistory.FlushTracked();
+        Vector<UnsavedDocument> unsaved = CollectUnsaved();
+        if(!unsaved.empty() && IsPlaying())
+            OnRuntimeEnd(); // The game may hold the mouse
+        AskToSave(std::move(unsaved), "Exit", exit);
     }
+
+    //////////////////////////////////////////////////////////////////////////
+    // Unsaved work
+    //////////////////////////////////////////////////////////////////////////
+
+    void Editor::CollectUnsavedScene(Vector<UnsavedDocument>& out)
+    {
+        if(!mCurrentProject.IsValid() || !mEditScene || !mHistory.IsDirty())
+            return;
+
+        const bool isPrefab = IsEditingPrefab();
+        const AssetID id = isPrefab ? mPrefabStage.Prefab : mEditScene->GetID();
+        out.push_back({ .Kind = isPrefab ? "Prefab" : "Scene",
+                        .RelativePath = mAssetManager->GetMetadata(id).RelativePath,
+                        .Revision = mHistory.GetRevision(),
+                        .Save = [this]() { return SaveScene(); },
+                        .GetSourceText = [this]() {
+                            return IsEditingPrefab() ? PrefabEditing::WorkingSceneToSource(mPrefabStage.Prefab, *mEditScene, mPrefabStage.PreviewEntities)
+                                                     : SceneSourceIO::ToJson(*mEditScene);
+                        } });
+    }
+
+    Vector<UnsavedDocument> Editor::CollectUnsaved()
+    {
+        Vector<UnsavedDocument> documents;
+        CollectUnsavedScene(documents);
+        mPanelManager.GetPanel<ScriptEditorPanel>()->CollectUnsaved(documents);
+        mPanelManager.GetPanel<MaterialEditorPanel>()->CollectUnsaved(documents);
+        mPanelManager.GetPanel<ParticleEditorPanel>()->CollectUnsaved(documents);
+        mPanelManager.GetPanel<UIEditorPanel>()->CollectUnsaved(documents);
+        return documents;
+    }
+
+    void Editor::AskToSave(Vector<UnsavedDocument> documents, const char* action, std::function<void()> onContinue)
+    {
+        if(documents.empty())
+        {
+            onContinue();
+            return;
+        }
+
+        Vector<String> items;
+        items.reserve(documents.size());
+        for(const UnsavedDocument& document : documents)
+            items.push_back(std::format("{}: {}", document.Kind, document.RelativePath));
+
+        const char* saveLabel = documents.size() > 1 ? "SAVE ALL" : "SAVE";
+        auto save = [documents = std::move(documents), onContinue]() {
+            size_t failed = 0;
+            for(const UnsavedDocument& document : documents)
+                failed += document.Save() ? 0 : 1;
+            if(failed == 0)
+                onContinue();
+            else
+                EditorStatusBar::Get().Notify(Severity::Error, std::format("{} file{} could not be saved, see the Console. Nothing was closed", failed, failed == 1 ? "" : "s"), 8.0f);
+        };
+        EditorUI::ShowQuestionBox("Unsaved Changes", std::format("{}: save the changes first?", action), std::move(items),
+                                  { { saveLabel, std::move(save), true }, { "DON'T SAVE", std::move(onContinue) }, { "CANCEL" } });
+    }
+
+    void Editor::AskToSaveScene(const char* action, std::function<void()> onContinue)
+    {
+        mHistory.FlushTracked();
+        Vector<UnsavedDocument> documents;
+        CollectUnsavedScene(documents);
+        AskToSave(std::move(documents), action, std::move(onContinue));
+    }
+
+    void Editor::UpdateRecovery()
+    {
+        constexpr double SECONDS_BETWEEN_UPDATES = 1.0;
+        const double now = ImGui::GetTime();
+        if(now < mNextRecoveryUpdate || ImGui::IsAnyMouseDown() || !mCurrentProject.IsValid()) // Writing a large scene takes a moment: never while something is dragged
+            return;
+
+        mNextRecoveryUpdate = now + SECONDS_BETWEEN_UPDATES;
+        mRecovery.Update(CollectUnsaved(), mSettings.RecoveryMinutes, now);
+    }
+
+    void Editor::RestoreSceneVersion(AssetID sceneID, const ProjectBackups::Version& version)
+    {
+        if(IsPlaying() || IsEditingPrefab())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "Stop playing and close Prefab Mode first", 4.0f);
+            return;
+        }
+
+        const String relativePath = mAssetManager->GetMetadata(sceneID).RelativePath;
+        auto restore = [this, sceneID, relativePath, file = version.File]() {
+            const Path projectDirectory = ExportUtils::GetProjectDir();
+            Vector<uint8_t> bytes; // Read first: keeping the current version may drop the oldest one, this file
+            bool restored = Filesystem::ReadBinaryFile(file, bytes);
+            if(restored)
+            {
+                ProjectBackups::KeepVersion(projectDirectory, relativePath, true);
+                if(mEditScene->GetID() == sceneID && mHistory.IsDirty())
+                {
+                    restored = SaveScene();
+                    ProjectBackups::KeepVersion(projectDirectory, relativePath, true);
+                }
+            }
+            if(!restored || !Filesystem::WriteBinaryFile(AssetDatabase::Get().GetAbsolutePath(relativePath), bytes.data(), bytes.size()))
+            {
+                EditorStatusBar::Get().Notify(Severity::Error, std::format("Could not restore {}, see the Console", relativePath));
+                return;
+            }
+
+            AssetDatabase::Get().Cook(sceneID); // Not left to the freshness check: it compares write times in seconds, the scene may have been saved just now
+            mAssetManager->Invalidate(sceneID);
+            if(mEditScene->GetID() == sceneID)
+            {
+                Ref<Scene> scene = mAssetManager->Load<Scene>(sceneID);
+                if(!scene)
+                {
+                    Log<Severity::Error>("[Editor] The restored version of {} could not be loaded", relativePath);
+                    return;
+                }
+                LoadScene(std::move(scene));
+                RefreshCameraViewports();
+            }
+            EditorStatusBar::Get().Notify(Severity::Info, std::format("Restored {}", relativePath), 4.0f);
+        };
+        const bool hasUnsavedChanges = mEditScene->GetID() == sceneID && mHistory.IsDirty();
+        EditorUI::ShowQuestionBox("Restore Version", std::format("Bring back {} as it was on {}?\nThe current one{} stays in the list of versions.", relativePath, version.Label, hasUnsavedChanges ? ", with its unsaved changes," : ""), {},
+                                  { { "RESTORE", std::move(restore), true }, { "CANCEL" } });
+    }
+
+    //////////////////////////////////////////////////////////////////////////
+    // Scene files
+    //////////////////////////////////////////////////////////////////////////
 
     void Editor::NewScene()
     {
@@ -734,14 +1126,14 @@ namespace Surge
             return;
         if(IsEditingPrefab())
         {
-            ConfirmDiscardChanges("Leave the prefab", [this]() {
+            AskToSaveScene("Leave the prefab", [this]() {
                 LeavePrefabMode();
                 NewScene();
             });
             return;
         }
 
-        ConfirmDiscardChanges("Create a new scene", [this]() {
+        AskToSaveScene("Create a new scene", [this]() {
             const char* extension = GetExtensionFromAssetType(AssetType::SCENE);
             Filesystem::CreateOrEnsureDirectories(Path(mAssetManager->GetAssetsDirectory()) / "Scenes");
 
@@ -759,20 +1151,26 @@ namespace Surge
         });
     }
 
-    void Editor::OpenScene(AssetID sceneID)
+    void Editor::OpenScene(AssetID sceneID, std::function<void()> onOpened)
     {
         if(IsEditingPrefab() && !IsPlaying())
         {
-            ConfirmDiscardChanges("Leave the prefab", [this, sceneID]() {
+            AskToSaveScene("Leave the prefab", [this, sceneID, onOpened = std::move(onOpened)]() {
                 LeavePrefabMode(); // The scene behind it was saved before: OpenScene asks nothing more
-                OpenScene(sceneID);
+                OpenScene(sceneID, onOpened);
             });
             return;
         }
-        if(IsPlaying() || !sceneID || sceneID == mEditScene->GetID())
+        if(IsPlaying() || !sceneID)
             return;
+        if(sceneID == mEditScene->GetID())
+        {
+            if(onOpened)
+                onOpened();
+            return;
+        }
 
-        ConfirmDiscardChanges("Open another scene", [this, sceneID]() {
+        AskToSaveScene("Open another scene", [this, sceneID, onOpened = std::move(onOpened)]() {
             Ref<Scene> scene = mAssetManager->Load<Scene>(sceneID);
             if(!scene)
             {
@@ -782,6 +1180,30 @@ namespace Surge
 
             LoadScene(std::move(scene));
             RefreshCameraViewports();
+            if(onOpened)
+                onOpened();
+        });
+    }
+
+    void Editor::ShowSceneEntity(AssetID sceneID, UUID entityID)
+    {
+        if(IsPlaying())
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "Stop Play first", 4.0f);
+            return;
+        }
+
+        OpenScene(sceneID, [this, entityID]() {
+            if(!entityID.IsValid())
+                return; // The scene itself
+            const Entity entity = mEditScene->FindEntityByUUID(entityID);
+            if(!entity)
+            {
+                EditorStatusBar::Get().Notify(Severity::Warn, "That entity is not in the scene anymore", 4.0f);
+                return;
+            }
+            SelectEntity(entity);
+            FocusSelection();
         });
     }
 
@@ -813,7 +1235,11 @@ namespace Surge
 
         mHistory.FlushTracked();
         mEditScene->CopyTo(newScene.Raw());
-        AssetDatabase::Get().Save(newScene->GetID());
+        if(!AssetDatabase::Get().Save(newScene->GetID()))
+        {
+            EditorStatusBar::Get().Notify(Severity::Error, std::format("Failed to save {}, see the Console", path));
+            return; // The open scene keeps its unsaved changes
+        }
 
         // The original file keeps its last saved state, LoadScene() drops its unsaved in-memory edits
         LoadScene(std::move(newScene));
@@ -844,7 +1270,7 @@ namespace Surge
         {
             if(prefabID != mPrefabStage.Prefab)
             {
-                ConfirmDiscardChanges("Open another prefab", [this, prefabID]() {
+                AskToSaveScene("Open another prefab", [this, prefabID]() {
                     LeavePrefabMode();
                     EnterPrefabMode(prefabID);
                 });
@@ -856,8 +1282,8 @@ namespace Surge
         if(mHistory.IsDirty())
         {
             EditorUI::ShowConfirmationBox("Unsaved Changes", "The scene has unsaved changes.\nSave it and open the prefab?", [this, prefabID]() {
-                SaveScene();
-                EnterPrefabMode(prefabID);
+                if(SaveScene())
+                    EnterPrefabMode(prefabID);
             });
             return;
         }
@@ -914,7 +1340,7 @@ namespace Surge
     {
         if(!IsEditingPrefab())
             return;
-        ConfirmDiscardChanges("Leave the prefab", [this]() { LeavePrefabMode(); });
+        AskToSaveScene("Leave the prefab", [this]() { LeavePrefabMode(); });
     }
 
     void Editor::LeavePrefabMode()
@@ -935,19 +1361,20 @@ namespace Surge
         RefreshCameraViewports();
     }
 
-    void Editor::SavePrefab()
+    bool Editor::SavePrefab()
     {
         if(!IsEditingPrefab())
-            return;
+            return false;
 
         mHistory.FlushTracked();
-        if(PrefabEditing::SaveFromWorkingScene(mPrefabStage.Prefab, *mEditScene, mPrefabStage.PreviewEntities))
-        {
-            mHistory.MarkSaved();
-            const String name = Filesystem::GetFilenameWithExt(mAssetManager->GetMetadata(mPrefabStage.Prefab).RelativePath);
-            Log<Severity::Info>("[Editor] Saved prefab: {}", name);
-            EditorStatusBar::Get().Notify(Severity::Info, std::format("Saved {}", name), 3.0f);
-        }
+        if(!PrefabEditing::SaveFromWorkingScene(mPrefabStage.Prefab, *mEditScene, mPrefabStage.PreviewEntities))
+            return false;
+
+        mHistory.MarkSaved();
+        const String name = Filesystem::GetFilenameWithExt(mAssetManager->GetMetadata(mPrefabStage.Prefab).RelativePath);
+        Log<Severity::Info>("[Editor] Saved prefab: {}", name);
+        EditorStatusBar::Get().Notify(Severity::Info, std::format("Saved {}", name), 3.0f);
+        return true;
     }
 
     bool Editor::IsPrefabPreviewEntity(UUID id) const
@@ -995,6 +1422,180 @@ namespace Surge
         SceneViewport* sceneView = mViewports.GetActiveSceneView();
         if(sceneView && entity && entity.HasComponent<TransformComponent>())
             sceneView->GetCamera().Focus(entity.GetComponent<TransformComponent>().GetTransform()[3]);
+    }
+
+    void Editor::FocusSelection()
+    {
+        // The middle of the box around the selected entities' positions. From the local transforms: right after a scene opened (a project
+        // check problem shown) nothing has been propagated yet
+        SceneViewport* sceneView = mViewports.GetActiveSceneView();
+        if(!sceneView || mSelection.IsEmpty())
+            return;
+
+        Scene* scene = mSelection.GetScene();
+        glm::vec3 min(FLT_MAX), max(-FLT_MAX);
+        for(entt::entity handle : mSelection.GetEntities())
+        {
+            const Entity entity(handle, scene);
+            if(!entity.HasComponent<TransformComponent>())
+                continue;
+            const glm::vec3 position = glm::vec3(scene->GetWorldMatrix(handle)[3]);
+            min = glm::min(min, position);
+            max = glm::max(max, position);
+        }
+        if(min.x <= max.x)
+            sceneView->GetCamera().Focus((min + max) * 0.5f);
+    }
+
+    void Editor::CopySceneViewTransform(Entity entity)
+    {
+        if(!entity || !entity.HasComponent<TransformComponent>())
+            return;
+
+        SceneViewport* sceneView = mViewports.GetActiveSceneView();
+        if(!sceneView)
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "Open a Scene view first (VIEW menu)", 4.0f);
+            return;
+        }
+
+        glm::vec3 position, rotation;
+        if(!ScenePlacement::ToLocalPose(entity, glm::inverse(sceneView->GetCamera().GetViewMatrix()), position, rotation))
+            return;
+
+        TransformComponent& component = entity.GetComponent<TransformComponent>();
+        component.Position = position;
+        component.Rotation = rotation;
+        component.MarkDirty();
+        if(!IsPlaying())
+        {
+            // One undo step, also when a shortcut did it (the tracker only looks after a click). Only this entity moves: marked as a tool
+            // edit, so its pose (in its own parent's space) is not copied to the other selected entities
+            mHistory.MarkSelectionEdited();
+            mHistory.FlushTracked();
+        }
+    }
+
+    //////////////////////////////////////////////////////////////////////////
+    // Placing
+    //////////////////////////////////////////////////////////////////////////
+
+    void Editor::DropSelectionToGround()
+    {
+        Scene* scene = GetContextScene();
+        Vector<Entity> roots;
+        mSelection.GetRoots(roots);
+        if(!scene || roots.empty())
+            return;
+
+        size_t grounded = 0;
+        bool moved = false;
+        for(Entity root : roots)
+        {
+            // Straight down from the middle of its geometry: one half sunk into the floor still finds the floor. The selection is no ground
+            glm::vec3 min, max;
+            const bool hasGeometry = ScenePlacement::GetWorldBounds(root, min, max);
+            const glm::vec3 position(scene->GetWorldMatrix(root.Raw())[3]);
+            const glm::vec3 start = hasGeometry ? (min + max) * 0.5f : position;
+            const float bottom = hasGeometry ? min.y : position.y;
+
+            const PickRay down = { start, glm::vec3(0.0f, -1.0f, 0.0f) };
+            float ground;
+            SurfaceHit hit;
+            glm::vec3 gridPoint;
+            if(ScenePicker::RaycastSurface(*scene, down, mVisibility, roots, hit))
+                ground = hit.Point.y;
+            else if(ScenePlacement::RaycastGround(down, gridPoint))
+                ground = gridPoint.y; // Nothing below: the grid's ground
+            else
+                continue;
+
+            grounded++;
+            if(std::abs(ground - bottom) > 1e-5f)
+            {
+                ScenePlacement::MoveBy(root, glm::vec3(0.0f, ground - bottom, 0.0f));
+                moved = true;
+            }
+        }
+
+        if(grounded == 0)
+            EditorStatusBar::Get().Notify(Severity::Info, "Nothing below the selection to drop it onto", 3.0f);
+        if(moved && !IsPlaying())
+        {
+            mHistory.MarkSelectionEdited(); // Every root moved, not only the active one
+            mHistory.FlushTracked();
+        }
+    }
+
+    void Editor::MoveSelectionTo(const PickRay& ray)
+    {
+        Scene* scene = GetContextScene();
+        Entity lead = GetSelectedEntity();
+        Vector<Entity> roots;
+        mSelection.GetRoots(roots);
+        if(!scene || !lead || roots.empty())
+            return;
+
+        // The active entity's root leads, the other roots keep their offset to it. The selection is no surface: the point behind it is
+        while(std::find(roots.begin(), roots.end(), lead) == roots.end())
+        {
+            lead = SceneEditUtils::GetParent(lead);
+            if(!SG_VERIFY(lead, "[Editor] The active entity is not in the selection's trees"))
+                return;
+        }
+
+        SurfaceHit hit;
+        if(!ScenePicker::RaycastSurface(*scene, ray, mVisibility, roots, hit))
+        {
+            if(!ScenePlacement::RaycastGround(ray, hit.Point))
+            {
+                EditorStatusBar::Get().Notify(Severity::Info, "Nothing there to put the selection on", 3.0f);
+                return;
+            }
+            hit.Normal = glm::vec3(0.0f, 1.0f, 0.0f); // The grid's ground
+        }
+
+        const glm::vec3 before(scene->GetWorldMatrix(lead.Raw())[3]);
+        ScenePlacement::RestOnSurface(lead, hit.Point, hit.Normal);
+        const glm::vec3 offset = glm::vec3(scene->GetWorldMatrix(lead.Raw())[3]) - before;
+        for(Entity root : roots)
+        {
+            if(root != lead)
+                ScenePlacement::MoveBy(root, offset);
+        }
+        if(!IsPlaying())
+        {
+            mHistory.MarkSelectionEdited();
+            mHistory.FlushTracked();
+        }
+    }
+
+    void Editor::PlayFromHere()
+    {
+        if(IsPlaying() || !mEditScene)
+            return;
+        SceneViewport* sceneView = mViewports.GetActiveSceneView();
+        if(!sceneView)
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "Open a Scene view first (VIEW menu)", 4.0f);
+            return;
+        }
+
+        // The primary camera's Position and Rotation in its parent's space, its scale kept (false: a parent scaled to zero)
+        const Entity camera = mEditScene->GetPrimaryCameraEntity();
+        PlayStartPose pose;
+        if(!camera || !ScenePlacement::ToLocalPose(camera, glm::inverse(sceneView->GetCamera().GetViewMatrix()), pose.Position, pose.Rotation))
+        {
+            EditorStatusBar::Get().Notify(Severity::Warn, "Play From Here moves the primary camera, this scene has none it can move: playing as usual", 5.0f);
+            OnRuntimeStart();
+            return;
+        }
+        pose.ID = camera.GetComponent<IDComponent>().ID;
+
+        const String cameraName = SceneEditUtils::GetName(camera); // The copy replaces the context scene
+        OnRuntimeStart({ &pose, 1 });
+        if(IsPlaying())
+            EditorStatusBar::Get().Notify(Severity::Info, std::format("Play From Here: '{}' starts at the Scene view's camera", cameraName), 4.0f);
     }
 
     void Editor::ApplyDefaultPanelVisibility()
@@ -1097,30 +1698,30 @@ namespace Surge
 
     void Editor::RequestUndo()
     {
-        QueueHistoryStep([](EditorHistory& history, UUID& selection) -> bool { return history.Undo(selection); });
+        QueueHistoryStep([](EditorHistory& history, Vector<UUID>& selection) -> bool { return history.Undo(selection); });
     }
 
     void Editor::RequestRedo()
     {
-        QueueHistoryStep([](EditorHistory& history, UUID& selection) -> bool { return history.Redo(selection); });
+        QueueHistoryStep([](EditorHistory& history, Vector<UUID>& selection) -> bool { return history.Redo(selection); });
     }
 
     void Editor::RequestHistoryJump(size_t position)
     {
-        QueueHistoryStep([position](EditorHistory& history, UUID& selection) -> bool { return history.JumpTo(position, selection); });
+        QueueHistoryStep([position](EditorHistory& history, Vector<UUID>& selection) -> bool { return history.JumpTo(position, selection); });
     }
 
-    void Editor::QueueHistoryStep(std::function<bool(EditorHistory&, UUID&)> step)
+    void Editor::QueueHistoryStep(std::function<bool(EditorHistory&, Vector<UUID>&)> step)
     {
         if(IsPlaying())
             return;
 
         Core::AddFrameEndCallback([this, step = std::move(step)]() {
-            UUID selection = UUID::INVALID;
+            Vector<UUID> selection;
             if(IsPlaying() || !step(mHistory, selection))
                 return;
 
-            SelectEntityByUUID(selection);
+            SelectEntitiesByUUID(selection);
             RefreshCameraViewports();
         });
     }
@@ -1129,19 +1730,6 @@ namespace Surge
     {
         // RuntimeCamera's viewport size is not serialized, cameras recreated from a snapshot need it again
         mEditScene->OnResize(mGameResolution.x, mGameResolution.y);
-    }
-
-    void Editor::ConfirmDiscardChanges(const char* action, std::function<void()> onConfirm)
-    {
-        if(!mCurrentProject.IsValid() || !mHistory.IsDirty())
-        {
-            onConfirm();
-            return;
-        }
-
-        // History is dirty, show a confirmation dialog before discarding changes
-        const String message = std::format("The {} has unsaved changes, they will be lost.\n{} without saving?", IsEditingPrefab() ? "prefab" : "scene", action);
-        EditorUI::ShowConfirmationBox("Unsaved Changes", message, std::move(onConfirm));
     }
 
     void Editor::HandleShortcuts()
@@ -1189,16 +1777,38 @@ namespace Surge
             return;
 
         Entity selected = GetSelectedEntity();
+        Vector<Entity> roots;
+        auto selectionRoots = [&]() -> const Vector<Entity>& {
+            mSelection.GetRoots(roots);
+            return roots;
+        };
         if(!ctrl && ImGui::IsKeyPressed(ImGuiKey_F, false) && selected)
-            FocusEntity(selected);
+            FocusSelection();
+        if(ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_F, false) && selected)
+            CopySceneViewTransform(selected);
+        if(!ctrl && !shift && !io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_End, false) && selected)
+            DropSelectionToGround();
+        if(ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_A, false))
+            SelectAll();
         if(ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false) && selected)
-            CopyEntity(selected);
+            CopyEntities(selectionRoots());
         if(ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false))
-            PasteEntity();
+            PasteEntities();
         if(ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false) && selected)
-            DuplicateEntity(selected);
+            DuplicateEntities(selectionRoots());
         if(ImGui::IsKeyPressed(ImGuiKey_Delete, false) && selected)
-            DeleteEntity(selected);
+            DeleteEntities(selectionRoots());
+
+        // Scene view visibility (edit mode)
+        if(!ctrl && !IsPlaying() && ImGui::IsKeyPressed(ImGuiKey_H, false))
+        {
+            if(io.KeyAlt)
+                mVisibility.ShowAll();
+            else if(shift)
+                ToggleIsolate();
+            else
+                ToggleHiddenSelection();
+        }
     }
 
     void Editor::RenderSaveSceneAsPopup()
@@ -1280,19 +1890,30 @@ namespace Surge
             { "Ctrl+Y / Ctrl+Shift+Z", "Redo" },
             { "PLAY MODE", nullptr },
             { "F5", "Play / Stop" },
+            { "Ctrl+F5", "Play From Here: the primary camera starts at the Scene view's camera" },
             { "F6", "Pause / Resume" },
             { "F7", "Step one frame (pauses first)" },
             { "ENTITIES (Hierarchy or Viewport focused)", nullptr },
-            { "Ctrl+C", "Copy entity (with children)" },
+            { "Ctrl+A", "Select all" },
+            { "Ctrl+C", "Copy the selection (with children)" },
             { "Ctrl+V", "Paste after the selection" },
             { "Ctrl+D", "Duplicate" },
             { "Delete", "Delete" },
             { "F", "Focus the camera on the selection" },
+            { "Ctrl+Shift+F", "Move the selection (a camera) to the Scene view's position and rotation" },
+            { "End", "Drop the selection onto the surface below it" },
+            { "H / Alt+H", "Hide (or show) the selection in the Scene views / show everything" },
+            { "Shift+H", "Isolate: show only the selection, again to show everything" },
             { "HIERARCHY", nullptr },
+            { "Ctrl+click / Shift+click", "Add or remove one entity / select every row from the last click" },
             { "F2", "Rename the selection (Enter: apply, Esc: cancel)" },
             { "Double-click", "Focus the camera on the entity" },
             { "VIEWPORT", nullptr },
             { "LMB click", "Select (again on the same spot: the one behind, empty space: deselect)" },
+            { "Ctrl+click / Shift+click", "Add or remove the entity under the cursor / add it" },
+            { "LMB drag", "Box select (Ctrl or Shift: add to the selection)" },
+            { "RMB click", "Menu: Play From Here, Move Selection Here, Drop to Ground" },
+            { "Drop an asset", "Meshes, prefabs and particle effects land on the surface under the cursor" },
             { "RMB + WASD / Q E", "Fly the camera (scroll: fly speed)" },
             { "Q / W / E / R / T", "Gizmo: none / move / rotate / scale / universal" },
             { "X", "Gizmo: toggle local / world space" },
@@ -1352,6 +1973,7 @@ namespace Surge
     {
         if(mCurrentProject.IsValid())
             SaveSettings();
+        mRecovery.Close(); // A normal exit: everything was saved or discarded
 
         mViewports.Clear(); // Their Renderer views go before the Renderer does
         mGizmos.Shutdown();

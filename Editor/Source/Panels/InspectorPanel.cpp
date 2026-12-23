@@ -1283,7 +1283,6 @@ namespace Surge
     void InspectorPanel::Init(void*)
     {
         mCode = GetStaticCode();
-        mHierarchy = nullptr;
     }
 
     void InspectorPanel::Render(bool* show)
@@ -1293,7 +1292,9 @@ namespace Surge
 
         if(ImGui::Begin(PanelCodeToString(mCode), show))
         {
-            Entity& entity = mHierarchy->GetSelectedEntity();
+            // The active entity of the selection. With several selected, EditorHistory copies the fields edited here to the others
+            Editor* editor = static_cast<Editor*>(Core::GetClient());
+            Entity entity = editor->GetSelectedEntity();
             if(!entity)
             {
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + glm::max(ImGui::GetContentRegionAvail().y * 0.35f, 8.0f));
@@ -1311,13 +1312,19 @@ namespace Surge
             {
                 sPrefabInfo = PrefabEditing::Describe(entity);
                 DrawEntityHeader(entity);
+                if(const size_t count = editor->GetSelection().GetCount(); count > 1)
+                {
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextDisabled("%zu items selected: The EDITS apply to all that have the component", count);
+                    ImGui::PopTextWrapPos();
+                }
                 DrawPrefabBar(entity);
                 DrawComponents(entity);
                 DrawAddComponentButton(entity);
                 sPrefabInfo = {};
 
                 // A SCRIPT dropped anywhere on the panel is added to the entity (slots and the Add Script button take it themselves: the smallest target wins)
-                if(GetDraggedScript().Get() != 0 && !static_cast<Editor*>(Core::GetClient())->IsPlaying() && ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect, ImGui::GetID("##InspectorScriptDrop")))
+                if(GetDraggedScript().Get() != 0 && !editor->IsPlaying() && ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect, ImGui::GetID("##InspectorScriptDrop")))
                 {
                     if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(CONTENT_BROWSER_PAYLOAD))
                         AddDroppedScript(entity, *static_cast<const AssetID*>(payload->Data));
@@ -1609,8 +1616,12 @@ namespace Surge
         if(entity.HasComponent<CameraComponent>())
         {
             CameraComponent& component = entity.GetComponent<CameraComponent>();
-            DrawComponent<CameraComponent>(entity, "Camera", [&component]() {
+            DrawComponent<CameraComponent>(entity, "Camera", [&component, entity]() {
                 RuntimeCamera& camera = component.Camera;
+                EditorUI::TLabel("Transform");
+                if(EditorUI::Button("COPY FROM SCENE VIEW"))
+                    static_cast<Editor*>(Core::GetClient())->CopySceneViewTransform(entity);
+                EditorUI::ItemTooltip("Moves this camera to where the Scene view looks from, so the game shows what you see there now. Fly to a good uwu shot, then press this (Ctrl+Shift+F does the same)");
                 EditorUI::TProperty<bool>("Primary", &component.Primary);
 
                 RuntimeCamera::ProjectionType projection = camera.GetProjectionType();
@@ -1691,12 +1702,6 @@ namespace Surge
                 ImGui::BeginDisabled(!tracedByGI);
                 EditorUI::TProperty<bool>("Affects GI", &component.AffectsGI);
                 ImGui::EndDisabled();
-                EditorUI::TRowHelp("Whether this mesh blocks and bounces the real-time GI light inside a GI Volume (desktop). Walls, floors, doors and big props should; "
-                                   "turn it off for small clutter, it saves tracing time. Moving it is fine: doors block light as soon as they move. "
-                                   "With Drop Shadow off it still bounces light but lets the sun's and the lamps' light through, like its shadow: "
-                                   "turn Drop Shadow off on a lamp's glass or shade, or it keeps that lamp's light out of the GI. "
-                                   "Animated (skinned) meshes, cloth and first person meshes never take part, they are only lit. Lua: MeshC.AffectsGI",
-                                   component.AffectsGI, true);
                 DrawMeshLods(entity, component);
                 DrawMaterialSlots(component.MeshAsset.As<Mesh>());
             });

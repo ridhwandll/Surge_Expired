@@ -41,6 +41,7 @@ namespace Surge
         constexpr float PERSISTENT_STRIPE_SPACING = 10.0f;
         constexpr float PERSISTENT_STRIPE_THICKNESS = 4.0f;
         constexpr float PERSISTENT_BAR_WIDTH = 3.0f; // Solid edge on the root and every entity of its carried tree
+        constexpr float VISIBILITY_SLOT_PADDING = 4.0f; // Eye and lock buttons: the glyph's size + this
 
         // The DontDestroyOnLoad root e is carried by, if any (the tag counts on roots only)
         NODISCARD Entity FindPersistentRoot(Entity e)
@@ -122,7 +123,6 @@ namespace Surge
     {
         mCode = GetStaticCode();
         mSceneContext = nullptr;
-        mSelectedEntity = {};
     }
 
     void SceneHierarchyPanel::OnEvent(Event&)
@@ -146,14 +146,15 @@ namespace Surge
             mHierarchyHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
             mHierarchyFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 
-            if(!mRenamingEntity || mRenamingEntity != mSelectedEntity)
+            const Entity active = editor->GetSelectedEntity();
+            if(!mRenamingEntity || mRenamingEntity != active)
                 mRenamingEntity = {}; // Selection moved on, or the entity is gone
 
             const bool typing = ImGui::GetIO().WantTextInput;
             if((mHierarchyFocused || mHierarchyHovered) && !typing)
             {
-                if(mSelectedEntity && !mRenamingEntity && ImGui::IsKeyPressed(ImGuiKey_F2, false))
-                    StartRename(mSelectedEntity);
+                if(active && !mRenamingEntity && ImGui::IsKeyPressed(ImGuiKey_F2, false))
+                    StartRename(active);
                 if(ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false))
                     mFocusSearch = true;
             }
@@ -211,7 +212,7 @@ namespace Surge
                 if(emptySpace.y > 0.0f && emptySpace.x > 0.0f)
                 {
                     ImGui::InvisibleButton("##EmptySpace", emptySpace);
-                    if(ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                    if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift)
                         Select({}, false);
                     if(ImGui::IsItemClicked(ImGuiMouseButton_Right))
                         mOpenSpacePopup = true;
@@ -219,6 +220,17 @@ namespace Surge
                 }
             }
             ImGui::EndChild();
+
+            // A press whose row was gone at the release (collapsed, scrolled away) must not select it at a later release
+            if(!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+                mPressedEntity = entt::null;
+
+            // Every row is listed now: a Shift+click can select the rows in between
+            if(mPendingClick.Handle != entt::null)
+            {
+                ApplyClick(std::exchange(mPendingClick, {}));
+                ShowInspectorTab();
+            }
 
             // State requested for this frame was consumed by the rows, what the code below asks for applies next frame
             mRevealSelection = false;
@@ -246,7 +258,9 @@ namespace Surge
             if(ImGui::BeginPopup("##HierarchySpace"))
             {
                 if(EditorUI::StyledMenuItem("Paste", "Ctrl+V", nullptr, editor->HasEntityInClipboard() && !editor->IsPlaying()))
-                    Core::AddFrameEndCallback([editor]() { editor->PasteEntity(); });
+                    Core::AddFrameEndCallback([editor]() { editor->PasteEntities(); });
+                if(EditorUI::StyledMenuItem("Select All", "Ctrl+A"))
+                    editor->SelectAll();
                 EditorUI::StyledSeparator();
 
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
@@ -262,6 +276,17 @@ namespace Surge
                     mSetAllOpen = 1;
                 if(EditorUI::StyledMenuItem("Collapse All"))
                     mSetAllOpen = 0;
+
+                // Scene view visibility (edit mode)
+                SceneVisibility& visibility = editor->GetVisibility();
+                if(!editor->IsPlaying() && (visibility.HasHidden() || visibility.HasLocked() || visibility.IsIsolating()))
+                {
+                    EditorUI::StyledSeparator();
+                    if(EditorUI::StyledMenuItem("Show All", "Alt+H", nullptr, visibility.HasHidden() || visibility.IsIsolating()))
+                        visibility.ShowAll();
+                    if(EditorUI::StyledMenuItem("Unlock All", nullptr, nullptr, visibility.HasLocked()))
+                        visibility.UnlockAll();
+                }
                 EditorUI::EndStyledPopup();
             }
             else
@@ -404,16 +429,19 @@ namespace Surge
             child = static_cast<entt::entity>(mSceneContext->GetRegistry().get<RelationshipComponent>(child).NextSibling))
             hasChildren = !searching || mSearchVisible.contains(child);
 
-        const bool isSelected = mSelectedEntity == e;
+        Editor* editor = static_cast<Editor*>(Core::GetClient());
+        const EditorSelection& selection = editor->GetSelection();
+        const Entity active = selection.GetActive();
+        const bool isSelected = selection.Contains(e);
         const bool isRenaming = mRenamingEntity == e;
+        const bool hasVisibilityButtons = !editor->IsPlaying() && editor->GetVisibility().IsEnabled(e);
 
-        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_DrawLinesFull;
+        // Overlap: the rename field and the eye/lock buttons sit on top of the row
+        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_DrawLinesFull | ImGuiTreeNodeFlags_AllowOverlap;
         if(isSelected)
             flags |= ImGuiTreeNodeFlags_Selected;
         if(!hasChildren)
             flags |= ImGuiTreeNodeFlags_Leaf;
-        if(isRenaming)
-            flags |= ImGuiTreeNodeFlags_AllowOverlap; // The rename field sits on top of the row
 
         // Row first: SetNextItemOpen() is ignored while SkipItems is set, which BeginTable()/TableNextRow() do until TableNextColumn() (the first row lost it)
         ImGui::TableNextRow();
@@ -424,7 +452,7 @@ namespace Surge
         {
             if(searching && mSearchChanged)
                 ImGui::SetNextItemOpen(true);
-            if(mRevealSelection && !isSelected && mSelectedEntity && SceneEditUtils::IsDescendantOf(mSelectedEntity, e))
+            if(mRevealSelection && active && active != e && SceneEditUtils::IsDescendantOf(active, e))
                 ImGui::SetNextItemOpen(true);
             for(const auto& [entity, open] : mOpenRequests)
             {
@@ -443,47 +471,56 @@ namespace Surge
             ImGui::PushStyleColor(ImGuiCol_HeaderHovered, Colors::Selection);
             ImGui::PushStyleColor(ImGuiCol_HeaderActive, Colors::Selection);
         }
+        // The item flag too: the tree node flag only reaches its own press logic, IsItemHovered/Clicked would still see the row under the buttons
+        ImGui::SetNextItemAllowOverlap();
         const bool opened = ImGui::TreeNodeEx(reinterpret_cast<void*>(static_cast<uint64_t>(static_cast<Uint>(handle))), flags, "%s", ""); // Label drawn below, with the icon
         ImGui::PopStyleColor(isSelected ? 3 : 1);
 
+        const ImVec2 rowMin = ImGui::GetItemRectMin();
+        const ImVec2 rowMax = ImGui::GetItemRectMax();
+        const float buttonsWidth = hasVisibilityButtons ? (ImGui::GetFontSize() + VISIBILITY_SLOT_PADDING) * 2.0f : 0.0f;
+
         // Read before the drag & drop source opens its tooltip window.
-        // Selected on release, not on press: dragging a row onto an Inspector field must not switch the Inspector to the dragged entity
+        // Selected on release, not on press: dragging a row onto an Inspector field must not switch the Inspector to the dragged entity.
+        // The release, not the item's deactivation: ImGui's tree nodes don't activate while Ctrl or Shift is held (left to its own multi-select API)
+        const ImGuiIO& io = ImGui::GetIO();
         if(ImGui::IsItemClicked(ImGuiMouseButton_Left))
             mPressedEntity = ImGui::IsItemToggledOpen() ? entt::null : handle;
         bool clicked = false;
-        if(mPressedEntity == handle && ImGui::IsItemDeactivated())
+        if(mPressedEntity == handle && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
         {
             clicked = !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
             mPressedEntity = entt::null;
         }
         const bool doubleClicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-        const ImVec2 rowMin = ImGui::GetItemRectMin();
-        const ImVec2 rowMax = ImGui::GetItemRectMax();
 
         mVisibleRows.push_back({ handle, static_cast<entt::entity>(rel.Parent), hasChildren, opened });
 
-        if(isSelected && mRevealSelection)
+        if(e == active && mRevealSelection)
             ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
 
-        DrawRowContents(e, rowMin, rowMax, labelX, isSelected, isRenaming);
+        DrawRowContents(e, rowMin, rowMax, labelX, isSelected, isRenaming, buttonsWidth);
 
+        // Dragging one of several selected rows moves them all, an unselected row moves alone
         if(!isRenaming && ImGui::BeginDragDropSource())
         {
             ImGui::SetDragDropPayload(IMGUI_ENTITY_PAYLOAD, &handle, sizeof(entt::entity));
-            ImGui::Text("Move %s", e.GetComponent<NameComponent>().Name.c_str());
+            if(isSelected && selection.GetCount() > 1)
+                ImGui::Text("Move %zu entities", selection.GetCount());
+            else
+                ImGui::Text("Move %s", e.GetComponent<NameComponent>().Name.c_str());
             ImGui::EndDragDropSource();
         }
         AcceptDrop(e, rowMin, rowMax, labelX, opened && hasChildren);
 
         if(clicked)
-        {
-            Select(e, false);
-            ShowInspectorTab();
-        }
+            mPendingClick = { .Handle = handle, .Ctrl = io.KeyCtrl, .Shift = io.KeyShift };
         if(doubleClicked && !isRenaming)
-            static_cast<Editor*>(Core::GetClient())->FocusEntity(e);
+            editor->FocusEntity(e);
 
-        DrawEntityContextMenu(e);
+        DrawEntityContextMenu(e); // Right after the row: it opens on the last item
+        if(hasVisibilityButtons && !isRenaming)
+            DrawVisibilityButtons(e, rowMin, rowMax, isSelected);
 
         if(isRenaming)
             DrawRenameField(e, ImVec2(labelX + ImGui::GetFontSize() + 1.0f, rowMin.y));
@@ -502,7 +539,7 @@ namespace Surge
         }
     }
 
-    void SceneHierarchyPanel::DrawRowContents(Entity e, const ImVec2& rowMin, const ImVec2& rowMax, float labelX, bool isSelected, bool isRenaming)
+    void SceneHierarchyPanel::DrawRowContents(Entity e, const ImVec2& rowMin, const ImVec2& rowMax, float labelX, bool isSelected, bool isRenaming, float buttonsWidth)
     {
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         const float fontSize = ImGui::GetFontSize();
@@ -532,11 +569,12 @@ namespace Surge
         const ImU32 background = isSelected ? ImGui::GetColorU32(Colors::Selection) : ImGui::GetColorU32(ImGuiCol_WindowBg);
         GizmoIcons::DrawGlyph(drawList, ImVec2(labelX + fontSize * 0.5f, centerY), fontSize * 0.86f, icon.Icon, isSelected ? EditorUI::ToU32(Colors::Tone96) : icon.Color, background);
 
-        // Script indicator on the right edge
-        float textClipX = rowMax.x - 4.0f;
+        // Script indicator on the right edge, left of the eye and lock buttons
+        const float rightEdge = rowMax.x - buttonsWidth;
+        float textClipX = rightEdge - 4.0f;
         if(const ScriptComponent* scripts = e.TryGetComponent<ScriptComponent>(); scripts && !scripts->Scripts.empty())
         {
-            const ImVec2 center(rowMax.x - fontSize * 0.5f - 6.0f, centerY);
+            const ImVec2 center(rightEdge - fontSize * 0.5f - 6.0f, centerY);
             GizmoIcons::DrawGlyph(drawList, center, fontSize * 0.72f, GizmoIcon::SCRIPT, isSelected ? EditorUI::ToU32(Colors::Tone96) : ImGui::GetColorU32(ImGuiCol_TextDisabled), background);
             textClipX = center.x - fontSize * 0.5f - 4.0f;
 
@@ -555,14 +593,18 @@ namespace Surge
         ImFont* font = isSelected ? EditorUI::BoldFont() : ImGui::GetFont();
         ImU32 textColor = isSelected ? EditorUI::ToU32(Colors::Tone96) : ImGui::GetColorU32(ImGuiCol_Text);
 
-        // Prefab instances: the root in the prefab color, its prefab entities a bit dimmer (entities added on the instance stay plain)
-        if(!isSelected && !static_cast<Editor*>(Core::GetClient())->IsPlaying())
+        // Prefab instances: the root in the prefab color, its prefab entities a bit dimmer (entities added on the instance stay plain).
+        // Hidden in the Scene views: dimmed
+        Editor* editor = static_cast<Editor*>(Core::GetClient());
+        if(!isSelected && !editor->IsPlaying())
         {
             const PrefabEditing::InstanceInfo prefab = PrefabEditing::Describe(e);
             if(prefab.Root && !prefab.Asset)
                 textColor = EditorUI::ToU32(Colors::Error); // The prefab is missing
             else if(prefab.Root && (prefab.IsRoot || prefab.Source.IsValid()))
                 textColor = EditorUI::ToU32(Colors::Asset::Prefab);
+            if(editor->GetVisibility().IsHiddenInScene(e))
+                textColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
         }
 
         if(IsSearching())
@@ -590,6 +632,109 @@ namespace Surge
         drawList->AddText(font, fontSize, textPos, textColor, name.c_str(), nullptr, 0.0f, &clip);
     }
 
+    void SceneHierarchyPanel::GetGroup(Entity e, Vector<Entity>& outGroup) const
+    {
+        outGroup.clear();
+        const EditorSelection& selection = static_cast<Editor*>(Core::GetClient())->GetSelection();
+        if(selection.GetCount() > 1 && selection.Contains(e))
+            selection.GetRoots(outGroup);
+        else if(e)
+            outGroup.push_back(e);
+    }
+
+    void SceneHierarchyPanel::ApplyClick(const ClickRequest& click)
+    {
+        if(!mSceneContext->GetRegistry().valid(click.Handle))
+            return;
+
+        EditorSelection& selection = static_cast<Editor*>(Core::GetClient())->GetSelection();
+        const Entity clicked(click.Handle, mSceneContext);
+
+        // Shift: every listed row from the anchor to the clicked one (Ctrl+Shift adds them), the clicked one active. The anchor stays
+        if(click.Shift && mRangeAnchor != entt::null)
+        {
+            const auto findRow = [this](entt::entity handle) {
+                return std::find_if(mVisibleRows.begin(), mVisibleRows.end(), [handle](const VisibleRow& row) { return row.Handle == handle; });
+            };
+            const auto anchor = findRow(mRangeAnchor);
+            const auto target = findRow(click.Handle);
+            if(anchor != mVisibleRows.end() && target != mVisibleRows.end())
+            {
+                if(!click.Ctrl)
+                    selection.Clear();
+                for(auto row = std::min(anchor, target); row != std::max(anchor, target) + 1; ++row)
+                    selection.Add(Entity(row->Handle, mSceneContext));
+                selection.Add(clicked);
+                return;
+            }
+        }
+
+        if(click.Ctrl)
+            selection.Toggle(clicked);
+        else if(click.Shift)
+            selection.Add(clicked);
+        else
+            selection.Select(clicked);
+        mRangeAnchor = click.Handle;
+    }
+
+    void SceneHierarchyPanel::DrawVisibilityButtons(Entity e, const ImVec2& rowMin, const ImVec2& rowMax, bool isSelected)
+    {
+        // Shown while the row is hovered, and always when the state is set (own: bright, from a parent or Isolate: dimmed).
+        // Hovered also while a button is held (an active item blocks plain window hover): a button gone mid click loses the click
+        SceneVisibility& visibility = static_cast<Editor*>(Core::GetClient())->GetVisibility();
+        const bool hidden = visibility.IsHidden(e);
+        const bool locked = visibility.IsLocked(e);
+        const bool hiddenInScene = visibility.IsHiddenInScene(e);
+        const bool lockedInScene = visibility.IsLockedInScene(e);
+        const bool rowHovered = !ImGui::GetDragDropPayload() && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(rowMin, rowMax);
+        if(!rowHovered && !hiddenInScene && !lockedInScene)
+            return;
+
+        const float fontSize = ImGui::GetFontSize();
+        const float slot = fontSize + VISIBILITY_SLOT_PADDING;
+        const float centerY = (rowMin.y + rowMax.y) * 0.5f;
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImU32 background = isSelected ? ImGui::GetColorU32(Colors::Selection) : ImGui::GetColorU32(ImGuiCol_WindowBg);
+        const ImU32 bright = isSelected ? EditorUI::ToU32(Colors::Tone96) : ImGui::GetColorU32(ImGuiCol_Text);
+        const ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+
+        auto button = [&](const char* id, float x, GizmoIcon icon, bool own, const char* tip) -> bool {
+            ImGui::SetCursorScreenPos(ImVec2(x, rowMin.y));
+            const bool pressed = ImGui::InvisibleButton(id, ImVec2(slot, rowMax.y - rowMin.y));
+            const bool hovered = ImGui::IsItemHovered();
+            GizmoIcons::DrawGlyph(drawList, ImVec2(x + slot * 0.5f, centerY), fontSize * 0.8f, icon, own || hovered ? bright : dim, background);
+            if(hovered)
+                EditorUI::DelayedToolTip(tip);
+            return pressed;
+        };
+
+        ImGui::PushID(static_cast<int>(static_cast<Uint>(e.Raw())));
+        if(rowHovered || hiddenInScene)
+        {
+            const char* tip = hidden          ? "Hidden in the Scene views with its children (H). Click to show it.\nThe game still shows it in Play"
+                              : !hiddenInScene ? "Hide it and its children in the Scene views (H). Its lights and sounds keep working.\nThe game still shows it in Play"
+                              : visibility.IsIsolating() ? "Hidden by Isolate: Shift+H shows everything again"
+                                                         : "Hidden with its parent";
+            const bool pressed = button("##Eye", rowMax.x - slot, hiddenInScene ? GizmoIcon::EYE_HIDDEN : GizmoIcon::EYE, hidden, tip);
+            if(pressed && (hidden || !hiddenInScene))
+            {
+                const Entity entities[] = { e };
+                visibility.SetHidden(entities, !hidden);
+            }
+        }
+        if(rowHovered || lockedInScene)
+        {
+            const char* tip = locked          ? "Locked: Scene view clicks and box selection pass through it and its children. Click to unlock it"
+                              : !lockedInScene ? "Lock it: Scene view clicks and box selection pass through it and its children.\nThe Hierarchy still selects it"
+                                               : "Locked with its parent";
+            const bool pressed = button("##Lock", rowMax.x - slot * 2.0f, lockedInScene ? GizmoIcon::LOCK : GizmoIcon::LOCK_OPEN, locked, tip);
+            if(pressed && (locked || !lockedInScene))
+                visibility.SetLocked(e, !locked);
+        }
+        ImGui::PopID();
+    }
+
     void SceneHierarchyPanel::DrawEntityContextMenu(Entity e)
     {
         if(!EditorUI::BeginStyledPopupContextItem())
@@ -597,39 +742,70 @@ namespace Surge
 
         Editor* editor = static_cast<Editor*>(Core::GetClient());
         const RelationshipComponent& rel = e.GetComponent<RelationshipComponent>();
+        const EditorSelection& selection = editor->GetSelection();
 
-        EditorUI::MenuHeader(e.GetComponent<NameComponent>().Name.c_str());
+        // One of several selected: the items act on the selection
+        Vector<Entity> group;
+        GetGroup(e, group);
+        const bool multi = selection.GetCount() > 1 && selection.Contains(e);
+        const Entity rootLevel = editor->GetRootLevelParent();
 
-        if(EditorUI::StyledMenuItem("Rename", "F2"))
+        if(multi)
+            EditorUI::MenuHeader(std::format("{} selected", selection.GetCount()).c_str());
+        else
+            EditorUI::MenuHeader(e.GetComponent<NameComponent>().Name.c_str());
+
+        if(!multi && EditorUI::StyledMenuItem("Rename", "F2"))
         {
             editor->SelectEntity(e); // Renames are recorded through the selection tracker
             StartRename(e);
         }
         if(EditorUI::StyledMenuItem("Focus", "F"))
-            editor->FocusEntity(e);
-
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
-        if(ImGui::BeginMenu("Create Child"))
         {
-            DrawCreateMenu(e);
-            ImGui::EndMenu();
+            if(multi)
+                editor->FocusSelection();
+            else
+                editor->FocusEntity(e);
         }
-        ImGui::PopStyleVar();
 
-        if(rel.FirstChild != entt::null && EditorUI::StyledMenuItem("Expand All Children"))
-            mNextExpandSubtree = e.Raw();
+        if(!multi)
+        {
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 4.0f));
+            if(ImGui::BeginMenu("Create Child"))
+            {
+                DrawCreateMenu(e);
+                ImGui::EndMenu();
+            }
+            ImGui::PopStyleVar();
+
+            if(rel.FirstChild != entt::null && EditorUI::StyledMenuItem("Expand All Children"))
+                mNextExpandSubtree = e.Raw();
+        }
+
+        SceneVisibility& visibility = editor->GetVisibility();
+        if(!editor->IsPlaying() && visibility.IsEnabled(e))
+        {
+            const bool allHidden = std::all_of(group.begin(), group.end(), [&visibility](Entity entity) { return visibility.IsHidden(entity); });
+            if(EditorUI::StyledMenuItem(allHidden ? "Show in Scene View" : "Hide in Scene View", "H"))
+                visibility.SetHidden(group, !allHidden);
+        }
         EditorUI::StyledSeparator();
 
-        if(rel.Parent != entt::null && SceneEditUtils::GetParent(e) != editor->GetRootLevelParent()) // Prefab Mode: unparenting stops at the root
+        // Prefab Mode: unparenting stops at the root
+        const bool canUnparent = std::any_of(group.begin(), group.end(), [&rootLevel](Entity entity) {
+            const Entity parent = SceneEditUtils::GetParent(entity);
+            return parent && parent != rootLevel;
+        });
+        if(canUnparent)
         {
             if(EditorUI::StyledMenuItem("Unparent"))
                 mPendingMove = { .Target = e, .Parent = {}, .InsertAfter = {}, .KeepOrder = true };
             EditorUI::StyledSeparator();
         }
 
-        // Prefabs (edit mode). The separator only follows items: in Prefab Mode the prefab's own entities show none
-        const PrefabEditing::InstanceInfo prefab = editor->IsPlaying() ? PrefabEditing::InstanceInfo {} : PrefabEditing::Describe(e);
-        const bool hasPrefabItems = !editor->IsPlaying() && ((prefab.Root && prefab.Asset) || prefab.IsRoot || !editor->IsEditingPrefab());
+        // Prefabs (edit mode, one entity). The separator only follows items: in Prefab Mode the prefab's own entities show none
+        const PrefabEditing::InstanceInfo prefab = editor->IsPlaying() || multi ? PrefabEditing::InstanceInfo {} : PrefabEditing::Describe(e);
+        const bool hasPrefabItems = !editor->IsPlaying() && !multi && ((prefab.Root && prefab.Asset) || prefab.IsRoot || !editor->IsEditingPrefab());
         if(hasPrefabItems)
         {
             if(prefab.Root && prefab.Asset)
@@ -662,19 +838,19 @@ namespace Surge
 
         // Creating entities while the tree is being drawn is not safe, these run at the end of the frame
         if(EditorUI::StyledMenuItem("Copy", "Ctrl+C"))
-            editor->CopyEntity(e);
+            editor->CopyEntities(group);
         if(EditorUI::StyledMenuItem("Paste", "Ctrl+V", nullptr, editor->HasEntityInClipboard() && !editor->IsPlaying()))
         {
             Entity target = e;
             Core::AddFrameEndCallback([editor, target]() {
                 editor->SelectEntity(target); // Pastes right after the clicked entity
-                editor->PasteEntity();
+                editor->PasteEntities();
             });
         }
         if(EditorUI::StyledMenuItem("Duplicate", "Ctrl+D"))
-            Core::AddFrameEndCallback([editor, e]() { editor->DuplicateEntity(e); });
+            Core::AddFrameEndCallback([editor, group]() { editor->DuplicateEntities(group); });
         if(EditorUI::StyledMenuItem("Delete", "Del"))
-            editor->DeleteEntity(e);
+            editor->DeleteEntities(group);
         EditorUI::EndStyledPopup();
     }
 
@@ -686,14 +862,18 @@ namespace Surge
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         if(const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(IMGUI_ENTITY_PAYLOAD, ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect))
         {
+            // The whole group must be able to go there: not onto or into one of the moved trees
             Entity dragged(*static_cast<const entt::entity*>(payload->Data), mSceneContext);
-            if(dragged && dragged != target && !(target && SceneEditUtils::IsDescendantOf(target, dragged)))
+            GetGroup(dragged, mDragGroup);
+            const bool fits = std::none_of(mDragGroup.begin(), mDragGroup.end(), [&target](Entity moved) { return moved == target || (target && SceneEditUtils::IsDescendantOf(target, moved)); });
+            if(dragged && fits)
             {
                 if(!target)
                 {
                     // Root level: roots have no sibling order (registry order), so this only unparents. Prefab Mode: back under the prefab's root
                     const Entity rootLevel = static_cast<Editor*>(Core::GetClient())->GetRootLevelParent();
-                    if(dragged != rootLevel && SceneEditUtils::GetParent(dragged) != rootLevel)
+                    const bool unparents = std::any_of(mDragGroup.begin(), mDragGroup.end(), [&rootLevel](Entity moved) { return moved != rootLevel && SceneEditUtils::GetParent(moved) != rootLevel; });
+                    if(unparents)
                     {
                         drawList->AddRect(rowMin, rowMax, DROP_INDICATOR, 3.0f, ImDrawFlags_None, 2.0f);
                         if(payload->IsDelivery())
@@ -749,10 +929,11 @@ namespace Surge
 
     void SceneHierarchyPanel::HandleKeyboardNavigation()
     {
-        if(!mHierarchyFocused || ImGui::GetIO().WantTextInput || mRenamingEntity || !mSelectedEntity)
+        const Entity active = static_cast<Editor*>(Core::GetClient())->GetSelectedEntity();
+        if(!mHierarchyFocused || ImGui::GetIO().WantTextInput || mRenamingEntity || !active)
             return;
 
-        const entt::entity selected = mSelectedEntity.Raw();
+        const entt::entity selected = active.Raw();
         const auto it = std::find_if(mVisibleRows.begin(), mVisibleRows.end(), [selected](const VisibleRow& row) { return row.Handle == selected; });
         if(it == mVisibleRows.end())
             return;
@@ -787,12 +968,9 @@ namespace Surge
 
         if(mPendingMove.Target)
         {
-            MoveRequest move = mPendingMove;
-            mPendingMove = {};
-            if(move.KeepOrder)
-                editor->ReparentEntity(move.Target, move.Parent);
-            else
-                editor->MoveEntity(move.Target, move.Parent, move.InsertAfter);
+            const MoveRequest move = std::exchange(mPendingMove, {});
+            GetGroup(move.Target, mDragGroup);
+            editor->MoveEntities(mDragGroup, move.Parent, move.InsertAfter, move.KeepOrder);
 
             if(move.Parent)
                 RequestOpen(move.Parent.Raw(), true); // Keep the moved entity in sight
@@ -911,8 +1089,9 @@ namespace Surge
 
     void SceneHierarchyPanel::Select(Entity e, bool reveal)
     {
-        mSelectedEntity = e;
+        static_cast<Editor*>(Core::GetClient())->GetSelection().Select(e);
         mRevealSelection = reveal;
+        mRangeAnchor = e ? e.Raw() : entt::null;
     }
 
     void SceneHierarchyPanel::UpdateSearch()

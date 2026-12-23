@@ -130,6 +130,42 @@ namespace Surge
         return exporter ? exporter->GetBaseSettings().OutputPath : sEmpty;
     }
 
+    void ExportManager::CheckProject()
+    {
+        mCheckReport = ProjectCheck::Run(mCommon.StartScene);
+        const ProjectCheckReport& report = *mCheckReport;
+        const String summary = std::format("[Project Check] {} error{}, {} warning{} in {} scene{} and {} prefab{} ({:.2f} s)", report.Errors, report.Errors == 1 ? "" : "s",
+                                           report.Warnings, report.Warnings == 1 ? "" : "s", report.Scenes, report.Scenes == 1 ? "" : "s", report.Prefabs,
+                                           report.Prefabs == 1 ? "" : "s", report.Seconds);
+        if(report.Errors > 0)
+            Log<Severity::Error>("{}", summary);
+        else if(report.Warnings > 0)
+            Log<Severity::Warn>("{}", summary);
+        else
+            Log<Severity::Info>("{}", summary);
+    }
+
+    bool ExportManager::CheckBeforeBuild(ExportPlatform platform)
+    {
+        if(IsBusy())
+            return false;
+
+        CheckProject();
+        const size_t errors = mCheckReport->Errors;
+        if(errors > 0)
+            FailBeforeStart(platform, std::format("The project check found {} error{}: fix {} (PROJECT CHECK lists them), then build again", errors, errors == 1 ? "" : "s", errors == 1 ? "it" : "them"));
+        return errors == 0;
+    }
+
+    void ExportManager::FailBeforeStart(ExportPlatform platform, const String& reason)
+    {
+        mSession.Reset();
+        mSession.Error(reason);
+        mSession.SetState(ExportState::FAILED);
+        mRunPlatform = platform;
+        mFinishHandled = true; // Shown in the panel, nothing else to do
+    }
+
     bool ExportManager::Preflight(ExportPlatform platform)
     {
         PlatformExporter* exporter = GetExporter(platform);
@@ -148,13 +184,7 @@ namespace Surge
         }
 
         if(!ok)
-        {
-            mSession.Reset();
-            mSession.Error(reason);
-            mSession.SetState(ExportState::FAILED);
-            mRunPlatform = platform;
-            mFinishHandled = true; // Shown in the panel, nothing else to do
-        }
+            FailBeforeStart(platform, reason);
         return ok;
     }
 
@@ -368,12 +398,8 @@ namespace Surge
         if(text == mLastSavedSettings)
             return; // Don't touch the file (or its VCS status) when nothing changed
 
-        std::ofstream file(mSettingsProjectDir / SETTINGS_FILE_NAME);
-        if(file)
-        {
-            file << text;
+        if(Filesystem::WriteTextFile(mSettingsProjectDir / SETTINGS_FILE_NAME, text))
             mLastSavedSettings = text;
-        }
     }
 
     void ExportManager::LoadSettings(const Path& projectDir)

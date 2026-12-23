@@ -5,6 +5,7 @@
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/ECS/Components/ScriptComponent.hpp"
 #include <glm/glm.hpp>
+#include <glm/gtc/constants.hpp>
 
 namespace Surge::GizmoIcons
 {
@@ -258,6 +259,34 @@ namespace Surge::GizmoIcons
         drawList->AddLine(p(0.0f, -0.70f), p(0.0f, 0.70f), color, p(0.3f));
     }
 
+    static void DrawEye(ImDrawList* drawList, const GlyphFrame& p, ImU32 color, ImU32 cutoutColor, float stroke, bool hidden)
+    {
+        // Almond outline (two arcs meeting at the corners) + iris. Hidden: crossed out, with a gap cut around the slash
+        drawList->PathArcTo(p(0.0f, 0.56f), p(1.06f), glm::pi<float>() * 1.177f, glm::pi<float>() * 1.823f, 12);
+        drawList->PathArcTo(p(0.0f, -0.56f), p(1.06f), glm::pi<float>() * 0.177f, glm::pi<float>() * 0.823f, 12);
+        drawList->PathStroke(color, ImDrawFlags_Closed, stroke);
+        drawList->AddCircleFilled(p(0.0f, 0.0f), p(0.32f), color, 16);
+        if(hidden)
+        {
+            drawList->AddLine(p(-0.78f, -0.78f), p(0.78f, 0.78f), cutoutColor, stroke * 3.0f);
+            drawList->AddLine(p(-0.78f, -0.78f), p(0.78f, 0.78f), color, stroke);
+        }
+    }
+
+    static void DrawLock(ImDrawList* drawList, const GlyphFrame& p, ImU32 color, ImU32 cutoutColor, float stroke, bool open)
+    {
+        // Shackle (lifted with its left leg out when open), body and keyhole
+        const float shackleY = open ? -0.54f : -0.30f;
+        if(!open)
+            drawList->PathLineTo(p(-0.40f, 0.0f));
+        drawList->PathArcTo(p(0.0f, shackleY), p(0.40f), glm::pi<float>(), glm::pi<float>() * 2.0f, 12);
+        drawList->PathLineTo(p(0.40f, 0.0f));
+        drawList->PathStroke(color, ImDrawFlags_None, stroke * 1.2f);
+        drawList->AddRectFilled(p(-0.66f, -0.02f), p(0.66f, 0.86f), color, p(0.14f));
+        drawList->AddCircleFilled(p(0.0f, 0.34f), p(0.12f), cutoutColor, 12);
+        drawList->AddRectFilled(p(-0.05f, 0.38f), p(0.05f, 0.62f), cutoutColor);
+    }
+
     static void DrawStop(ImDrawList* drawList, const GlyphFrame& p, ImU32 color)
     {
         drawList->AddRectFilled(p(-0.70f, -0.70f), p(0.70f, 0.70f), color, p(0.22f));
@@ -307,6 +336,10 @@ namespace Surge::GizmoIcons
             case GizmoIcon::PAUSE: DrawPause(drawList, frame, color); break;
             case GizmoIcon::STEP: DrawStep(drawList, frame, color); break;
             case GizmoIcon::ADD: DrawAdd(drawList, frame, color); break;
+            case GizmoIcon::EYE: DrawEye(drawList, frame, color, cutoutColor, stroke, false); break;
+            case GizmoIcon::EYE_HIDDEN: DrawEye(drawList, frame, color, cutoutColor, stroke, true); break;
+            case GizmoIcon::LOCK: DrawLock(drawList, frame, color, cutoutColor, stroke, false); break;
+            case GizmoIcon::LOCK_OPEN: DrawLock(drawList, frame, color, cutoutColor, stroke, true); break;
         }
     }
 

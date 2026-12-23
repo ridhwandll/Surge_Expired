@@ -2,6 +2,7 @@
 #include "Panels/UIEditorPanel.hpp"
 #include "Asset/AssetDatabase.hpp"
 #include "Asset/AssetExtensions.hpp"
+#include "Asset/SourceIO/UILayoutSourceIO.hpp"
 #include "Surge/Core/Core.hpp"
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
@@ -10,6 +11,7 @@
 
 #include "Editor.hpp"
 #include "Panels/ContentBrowserPanel.hpp"
+#include "StatusBar/EditorStatusBar.hpp"
 #include "Utility/EditorUI.hpp"
 
 #include <imgui_stdlib.h>
@@ -242,33 +244,48 @@ namespace Surge
             LoadFromAsset();
         };
 
-        if(mLayout && mUnsaved)
-            EditorUI::ShowConfirmationBox("Unsaved UI Layout", "The open UI Layout has unsaved changes.\nDiscard them and open the other layout?", open);
-        else
-            open();
+        Vector<UnsavedDocument> unsaved;
+        CollectUnsaved(unsaved);
+        Editor::AskToSave(std::move(unsaved), "Open the other layout", open);
     }
 
     void UIEditorPanel::CloseLayout()
     {
-        auto close = [this]() {
-            Core::GetRenderer()->GetUIManager().ClearEditorPreview();
-            if(mPreviewRoot)
-                mPreviewRoot->Destroy();
-            mPreviewRoot = nullptr;
-            mPreviewWidgets.clear();
-            mResourceCache.Clear();
-            mUndoStack.clear();
-            mRedoStack.clear();
-            mLayout = nullptr;
-            mUnsaved = false;
-            mDocumentChanged = false;
-            mDragMode = DragMode::NONE;
-        };
+        Vector<UnsavedDocument> unsaved;
+        CollectUnsaved(unsaved);
+        Editor::AskToSave(std::move(unsaved), "Close the layout", [this]() { CloseWithoutAsking(); });
+    }
 
-        if(mUnsaved)
-            EditorUI::ShowConfirmationBox("Unsaved UI Layout", "Discard unsaved changes?", close);
-        else
-            close();
+    void UIEditorPanel::CloseWithoutAsking()
+    {
+        Core::GetRenderer()->GetUIManager().ClearEditorPreview();
+        if(mPreviewRoot)
+            mPreviewRoot->Destroy();
+        mPreviewRoot = nullptr;
+        mPreviewWidgets.clear();
+        mResourceCache.Clear();
+        mUndoStack.clear();
+        mRedoStack.clear();
+        mLayout = nullptr;
+        mUnsaved = false;
+        mDocumentChanged = false;
+        mDragMode = DragMode::NONE;
+    }
+
+    void UIEditorPanel::CollectUnsaved(Vector<UnsavedDocument>& out)
+    {
+        if(!mLayout || !mUnsaved)
+            return;
+
+        out.push_back({ .Kind = "UI layout",
+                        .RelativePath = Core::GetAssetManager()->GetMetadata(mLayout->GetID()).RelativePath,
+                        .Save = [this]() { return Save(); },
+                        .GetSourceText = [this]() {
+                            Ref<UILayout> layout = UILayout::Create(); // The asset only changes on Save
+                            layout->Root = mRoot;
+                            layout->Scaler = mScaler;
+                            return UILayoutSourceIO::ToJson(*layout);
+                        } });
     }
 
     void UIEditorPanel::LoadFromAsset()
@@ -286,16 +303,23 @@ namespace Surge
         mNeedsRebuild = true;
     }
 
-    void UIEditorPanel::Save()
+    bool UIEditorPanel::Save()
     {
         if(!mLayout)
-            return;
+            return false;
 
         mLayout->Root = mRoot;
         mLayout->Scaler = mScaler;
-        AssetDatabase::Get().Save(mLayout->GetID());
+        const String path = Core::GetAssetManager()->GetMetadata(mLayout->GetID()).RelativePath;
+        if(!AssetDatabase::Get().Save(mLayout->GetID()))
+        {
+            EditorStatusBar::Get().Notify(Severity::Error, std::format("Failed to save {}", Filesystem::GetFilenameWithExt(path)));
+            return false;
+        }
+
         mUnsaved = false;
-        Log<Severity::Info>("[UIEditor] Saved {}", Core::GetAssetManager()->GetMetadata(mLayout->GetID()).RelativePath);
+        Log<Severity::Info>("[UIEditor] Saved {}", path);
+        return true;
     }
 
     // -----------------------------------------------------------------------------------------------
