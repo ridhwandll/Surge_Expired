@@ -77,9 +77,10 @@ namespace Surge
         // The submeshes of 'materialSlot' (NO_MATERIAL_SLOT: all) with other vertices: world space, the vertices of each submesh one after the
         // other. They are read at EndFrame. version: changes when they do (cached shadows)
         void SubmitCloth(const Mesh* mesh, int materialSlot, const Vector<Vertex>& vertices, const AABB& worldBounds, Uint version, bool dropShadow, MeshSubmitFlags flags = MeshSubmitFlags::NONE);
-        // id: stable across frames (the entity), keys the cached local shadow tiles. castShadows: point/spot lights that may get a local shadow
-        FORCEINLINE void SubmitLight(const Light& light) { SubmitLight(light, 0, false, 1.0f); }
-        FORCEINLINE void SubmitLight(const Light& light, Uint id, bool castShadows, float shadowBias)
+        // id: stable across frames (the entity), keys the cached local shadow tiles. castShadows: point/spot lights that may get a local shadow,
+        // affectsGI: point/spot lights the real-time GI bounces
+        FORCEINLINE void SubmitLight(const Light& light) { SubmitLight(light, 0, false, 1.0f, true); }
+        FORCEINLINE void SubmitLight(const Light& light, Uint id, bool castShadows, float shadowBias, bool affectsGI)
         {
             FrameBlackboard& bb = mMainRenderGraph.GetBlackboard();
             if(light.PositionType.w == (float)LightType::DIRECTIONAL)
@@ -87,7 +88,7 @@ namespace Surge
                 bb.Submissions.HasDirectionalLight = true;
                 bb.Submissions.DirectionalLightDir = glm::vec3(light.PositionType);
             }
-            bb.Submissions.LightList.emplace_back(LightSubmitCmd { light, id, castShadows, shadowBias });
+            bb.Submissions.LightList.emplace_back(LightSubmitCmd { light, id, castShadows, shadowBias, affectsGI });
         }
         // Reserves 'count' records for one emitter (ParticleRuntime::Submit packs into them). view: an isolated Editor view (previews),
         // INVALID_RENDER_VIEW = the frame's scene. Records = null when nothing could be reserved

@@ -82,6 +82,13 @@ namespace Surge
         ETC2_RGBA8_UNORM
     };
 
+    // Sampling decodes these to linear light: a pass writing display values (UI.glsl) encodes them back
+    constexpr bool IsSRGBFormat(ImageFormat format)
+    {
+        return format == ImageFormat::RGBA8_SRGB || format == ImageFormat::BGRA8_SRGB || format == ImageFormat::ASTC4x4_SRGB ||
+               format == ImageFormat::BC7_SRGB || format == ImageFormat::ETC2_RGBA8_SRGB;
+    }
+
     enum class ImageUsage : Uint
     {
         SAMPLED = BIT(0),

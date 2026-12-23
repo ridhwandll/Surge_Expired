@@ -108,6 +108,7 @@ SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::LightComponent)
     .AddVariable<&Surge::LightComponent::OuterAngle>("OuterAngle")
     .AddVariable<&Surge::LightComponent::CastShadows>("CastShadows")
     .AddVariable<&Surge::LightComponent::ShadowBias>("ShadowBias")
+    .AddVariable<&Surge::LightComponent::AffectsGI>("AffectsGI")
 SURGE_REFLECT_CLASS_REGISTER_END()
 
 SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::EnvironmentComponent)

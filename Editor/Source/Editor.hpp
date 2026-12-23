@@ -138,6 +138,7 @@ namespace Surge
         void EnterPrefabMode(AssetID prefabID);
         void LeavePrefabMode();
         void SyncSceneContext(); // The Hierarchy and the viewports follow the SceneManager's active scene (Play, Stop, Scene.Load, a scene opened)
+        void ApplyRecookedAssets(); // Loaded assets a cook rewrote (AssetDatabase::TakeRecooked): the scenes' meshes move to the new version
     private:
         bool mShowTitlebar = true;
         Uint mPanelShowMask = 0; // Open panels at the last save: a panel opened or closed saves the settings
@@ -177,6 +178,7 @@ namespace Surge
         PrefabStage mPrefabStage;
 
         Vector<AssetID> mScenesToUnload;   // Scenes whose unsaved edits were discarded, dropped from the asset cache next OnUpdate()
+        Vector<AssetID> mRecookedAssets;   // Reused by ApplyRecookedAssets
 
         Path mProjectFilePath;
         EditorSettings mSettings;

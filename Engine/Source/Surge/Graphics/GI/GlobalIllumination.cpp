@@ -29,22 +29,29 @@ namespace Surge
         constexpr float MIN_VOLUME_SIZE = 0.1f;
         constexpr float BOUNCE_RESIDUAL = 0.02f; // The share of the old bounce light left when a change's fast refresh ends
 
+        // A lamp within these of the one the probes last reacted to is the same lamp: a torch's flicker is left to the still refresh
+        constexpr float LAMP_POWER_TOLERANCE = 0.25f; // Of its light
+        constexpr float LAMP_RANGE_TOLERANCE = 0.05f; // Of its range
+        constexpr float LAMP_MOVE_TOLERANCE = 0.05f;  // Meters
+        constexpr float LAMP_TURN_TOLERANCE = 0.999f; // Cosine, ~2.5 degrees
+
         // Integrated GPUs play with GI off (the Mobile preset on Windows), the rest scale up with dedicated memory: the closest cheap
         // proxy for its class that every vendor reports the same way
         constexpr std::array<GIQualityPreset, 5> PRESETS = { {
             { 2.0f, 0, 0, 0.0f, 0, 60 },                         // OFF
             { 2.0f, 4096, 96, 1.0f / 16.0f, 100'000, 60 },       // LOW: GTX 1650, RX 550
-            { 1.5f, 8192, 128, 1.0f / 16.0f, 300'000, 30 },      // MEDIUM: GTX 1660, RTX 2060, RX 5600
+            { 1.5f, 8192, 128, 1.0f / 16.0f, 150'000, 30, 0.7f }, // MEDIUM: GTX 1660, RTX 2060, RX 5600
             { 1.0f, 16384, 192, 1.0f / 8.0f, 800'000, 20 },      // HIGH: RTX 3060, RX 6600
             { 0.75f, 32768, 256, 1.0f / 16.0f, 800'000, 20 },    // ULTRA: RTX 4070, RX 7800 XT and up. Finer, not faster to react
         } };
 
         float MinComponent(const glm::vec3& v) { return glm::min(v.x, glm::min(v.y, v.z)); }
 
-        // How much of its old light a probe keeps per refresh, from how often it is refreshed: 5% is left after settleFrames
-        float GetHysteresis(float framesPerRefresh, float settleFrames)
+        // How much of its old light a probe keeps per refresh, from how often it is refreshed: 5% is left after settleFrames,
+        // later where minimum holds it back
+        float GetHysteresis(float framesPerRefresh, float settleFrames, float minimum)
         {
-            return glm::clamp(std::pow(0.05f, framesPerRefresh / settleFrames), 0.5f, 0.97f);
+            return glm::clamp(std::pow(0.05f, framesPerRefresh / settleFrames), minimum, 0.97f);
         }
 
         // Frames of fast refresh after a change: the light bouncing between the probes has to die down too. A refresh keeps the hysteresis
@@ -56,6 +63,32 @@ namespace Surge
             const float keptPerRefresh = hysteresis + (1.0f - hysteresis) * GIScene::MAX_ALBEDO;
             const float refreshes = std::log(BOUNCE_RESIDUAL) / std::log(keptPerRefresh);
             return static_cast<Uint>(std::ceil(refreshes * framesPerRefresh));
+        }
+
+        bool IsSameLamp(const Light& a, const Light& b)
+        {
+            const glm::vec3 move = glm::vec3(a.PositionType) - glm::vec3(b.PositionType);
+            if(a.PositionType.w != b.PositionType.w || glm::dot(move, move) > LAMP_MOVE_TOLERANCE * LAMP_MOVE_TOLERANCE)
+                return false;
+            if(glm::abs(a.Radius - b.Radius) > LAMP_RANGE_TOLERANCE * glm::max(a.Radius, b.Radius) || a.Falloff != b.Falloff)
+                return false;
+            if(a.ConeOffset != b.ConeOffset || a.DirectionScale.w != b.DirectionScale.w)
+                return false;
+            if(a.PositionType.w == static_cast<float>(LightType::SPOT) && glm::dot(glm::vec3(a.DirectionScale), glm::vec3(b.DirectionScale)) < LAMP_TURN_TOLERANCE)
+                return false;
+            const glm::vec3 powerA = a.Color * a.Intensity;
+            const glm::vec3 powerB = b.Color * b.Intensity;
+            const glm::vec3 brightest = glm::max(powerA, powerB);
+            const glm::vec3 change = glm::abs(powerA - powerB);
+            return glm::max(change.x, glm::max(change.y, change.z)) <= LAMP_POWER_TOLERANCE * glm::max(brightest.x, glm::max(brightest.y, brightest.z));
+        }
+
+        // Matched by what they are, not by index: over MAX_LOCAL_LIGHTS the list is sorted by brightness, a flicker reorders it
+        bool AreSameLamps(const Vector<Light>& lamps, const Vector<Light>& reference)
+        {
+            return lamps.size() == reference.size() && std::all_of(lamps.begin(), lamps.end(), [&](const Light& lamp) {
+                       return std::any_of(reference.begin(), reference.end(), [&](const Light& other) { return IsSameLamp(lamp, other); });
+                   });
         }
     }
 
@@ -82,7 +115,8 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("GlobalIllumination::Initialize");
         if constexpr(!FULL_PBR_AVAILABLE)
-            return; // Nothing on phones: the Mobile shading never reads it
+            return;
+
         mRHI = rhi;
 
         SamplerDesc samplerDesc = {};
@@ -143,6 +177,7 @@ namespace Surge
             for(BufferHandle& buffer : mLightBuffers)
                 buffer = mRHI->CreateBuffer(lightDesc);
             mLocalLights.reserve(MAX_LOCAL_LIGHTS);
+            mReferenceLights.reserve(MAX_LOCAL_LIGHTS);
             mScene.Initialize(mRHI);
         }
         mStats.Quality = mQuality;
@@ -303,13 +338,13 @@ namespace Surge
 
     uint64_t GlobalIllumination::GatherLocalLights(const FrameBlackboard& blackBoard, const glm::vec3& boxMin, const glm::vec3& boxMax)
     {
-        // Point + spot lights whose range reaches the volume. Over the cap, the brightest over the largest area win (intensity x range^2)
+        // Point + spot lights with AffectsGI whose range reaches the volume. Over the cap, the brightest over the largest area win (intensity x range^2)
         mLightOrder.clear();
         const Vector<LightSubmitCmd>& list = blackBoard.Submissions.LightList;
         for(Uint i = 0; i < static_cast<Uint>(list.size()); i++)
         {
             const Light& light = list[i].GPULight;
-            if(light.PositionType.w == static_cast<float>(LightType::DIRECTIONAL) || light.Radius <= 0.0f || light.Intensity <= 0.0f)
+            if(!list[i].AffectsGI || light.PositionType.w == static_cast<float>(LightType::DIRECTIONAL) || light.Radius <= 0.0f || light.Intensity <= 0.0f)
                 continue;
             const glm::vec4 sphere = GetLightBoundingSphere(light);
             const glm::vec3 offset = glm::clamp(glm::vec3(sphere), boxMin, boxMax) - glm::vec3(sphere);
@@ -391,19 +426,23 @@ namespace Surge
             mVolumeQuality = mQuality;
             mActive = true;
         }
-        // The frame counts are at 60 fps: at 120 fps a probe takes the same time in seconds to settle, from twice as many refreshes that
-        // each keep more (half the noise variance per frame). Tied to frames, 120 fps reacted twice as fast as meant and boiled for it
+        // The preset's frame and probe counts are at 60 fps. Above it a frame refreshes fewer probes, so the rays per second, the settling
+        // time in seconds and the noise stay the same: a higher frame rate costs no extra GI. Below it the budget per frame holds
         const auto now = std::chrono::steady_clock::now();
         if(mLastUpdate != std::chrono::steady_clock::time_point {})
         {
             const float framesPerTick = 1.0f / glm::max(std::chrono::duration<float>(now - mLastUpdate).count() * 60.0f, 1e-3f);
-            mFrameRateScale = glm::mix(mFrameRateScale, glm::clamp(framesPerTick, 0.5f, 4.0f), 0.05f); // 30..240 fps, hitches smoothed out
+            mFrameRateScale = glm::mix(mFrameRateScale, glm::clamp(framesPerTick, 0.5f, 16.0f), 0.05f); // 30..960 fps, hitches smoothed out
         }
         mLastUpdate = now;
         const float changeSettleFrames = static_cast<float>(preset.SettleFrames) * mFrameRateScale;
 
-        const float changingFramesPerRefresh = static_cast<float>(layout.ProbeCount) / static_cast<float>(mMaxProbesPerFrame);
-        const float changingHysteresis = GetHysteresis(changingFramesPerRefresh, changeSettleFrames);
+        const auto probesThisFrame = [&](float probesAt60) {
+            return glm::clamp(static_cast<Uint>(std::ceil(probesAt60 / glm::max(mFrameRateScale, 1.0f))), 1u, mMaxProbesPerFrame);
+        };
+        const Uint changingProbes = probesThisFrame(static_cast<float>(mMaxProbesPerFrame));
+        const float changingFramesPerRefresh = static_cast<float>(layout.ProbeCount) / static_cast<float>(changingProbes);
+        const float changingHysteresis = GetHysteresis(changingFramesPerRefresh, changeSettleFrames, preset.MinHysteresis);
         const Uint changeFrames = std::max(static_cast<Uint>(static_cast<float>(CHANGE_FRAMES) * mFrameRateScale), GetBounceSettleFrames(changingHysteresis, changingFramesPerRefresh));
 
         // What rays see: the scene's static meshes, the sun, the lamps reaching the volume, the sky. Any change refreshes probes at the
@@ -411,24 +450,31 @@ namespace Surge
         const glm::vec3 boxSize = glm::max(volume.Size, glm::vec3(MIN_VOLUME_SIZE));
         const glm::vec3 lightMargin = glm::vec3(2.0f * glm::max(layout.Spacing.x, glm::max(layout.Spacing.y, layout.Spacing.z))); // Walls just outside bounce in
         const bool sceneChanged = mScene.Update(ctx.FrameIndex, blackBoard.Submissions.MeshList, sceneMeshCount);
-        LightState lights = ReadLights(blackBoard);
-        lights.LocalLightHash = GatherLocalLights(blackBoard, origin - lightMargin, origin + boxSize + lightMargin);
-        lights.LocalLights = static_cast<Uint>(mLocalLights.size());
-        if(newVolume || sceneChanged || !(lights == mLights))
+        const LightState lights = ReadLights(blackBoard);
+        const uint64_t lampHash = GatherLocalLights(blackBoard, origin - lightMargin, origin + boxSize + lightMargin);
+        const bool lampsTouched = lampHash != mLampHash;
+        // Lamps are compared with the ones of the last change, not of the last frame: a slow fade adds up and counts
+        if(newVolume || sceneChanged || !(lights == mLights) || (lampsTouched && !AreSameLamps(mLocalLights, mReferenceLights)))
+        {
             mChangeFrames = changeFrames;
+            mReferenceLights = mLocalLights;
+        }
         mLights = lights;
+        mLampHash = lampHash;
         const bool changing = mChangeFrames > 0;
         if(mChangeFrames > 0)
             mChangeFrames--;
-        mStillFrames = changing ? 0u : mStillFrames + 1u;
+        mStillFrames = changing || lampsTouched ? 0u : mStillFrames + 1u; // A flicker costs no extra rays, but keeps the running mean below from freezing
 
-        const Uint stillProbes = glm::clamp(static_cast<Uint>(std::ceil(layout.ProbeCount * preset.StillFraction)), 1u, mMaxProbesPerFrame);
-        const Uint probeCount = changing ? mMaxProbesPerFrame : stillProbes;
+        // The light settled long ago: more rays would only repeat it. The probes keep what they have until a change (or a flicker) resets this
+        const bool paused = static_cast<float>(mStillFrames) > static_cast<float>(STILL_PAUSE_FRAMES) * mFrameRateScale;
+
+        const Uint probeCount = changing ? changingProbes : probesThisFrame(static_cast<float>(layout.ProbeCount) * preset.StillFraction);
 
         // Hysteresis from how often one probe is refreshed: it keeps 5% of its old light after SettleFrames (changing) or 10 s (still)
         const float framesPerRefresh = static_cast<float>(layout.ProbeCount) / static_cast<float>(probeCount);
         const float settleFrames = changing ? changeSettleFrames : static_cast<float>(STILL_SETTLE_FRAMES) * mFrameRateScale;
-        float hysteresis = GetHysteresis(framesPerRefresh, settleFrames);
+        float hysteresis = GetHysteresis(framesPerRefresh, settleFrames, preset.MinHysteresis);
         if(!changing)
         {
             // Still: nothing the rays see changes, so every refresh is one more sample of the same light. A running mean over the refreshes
@@ -447,6 +493,26 @@ namespace Surge
         mVolumeData.Atlas = glm::vec4(1.0f / static_cast<float>(layout.TilesPerRow * IRRADIANCE_TILE), 1.0f / static_cast<float>(layout.Rows * IRRADIANCE_TILE),
                                       1.0f / static_cast<float>(layout.TilesPerRow * DISTANCE_TILE), 1.0f / static_cast<float>(layout.Rows * DISTANCE_TILE));
         mRHI->UploadBuffer(mVolumeUBOs[ctx.FrameIndex], &mVolumeData, static_cast<Uint>(sizeof(DDGIVolumeUBO)));
+
+        mStats.Active = true;
+        mStats.ProbeCounts = layout.Counts;
+        mStats.ProbeCount = layout.ProbeCount;
+        mStats.ProbeSpacing = layout.Spacing;
+        mStats.RaysPerProbe = raysPerProbe;
+        mStats.ProbesUpdated = paused ? 0u : probeCount;
+        mStats.Lights = static_cast<Uint>(mLocalLights.size());
+        mStats.Changing = changing;
+        mStats.Paused = paused;
+        mStats.Hysteresis = hysteresis;
+        mStats.Instances = mScene.GetInstanceCount();
+        mStats.Meshes = mScene.GetMeshCount();
+        mStats.Triangles = mScene.GetTriangleCount();
+        mStats.EmissiveMaterials = mScene.GetEmissiveSlotCount();
+        mStats.GPUBytes = mScene.GetGPUBytes() + (static_cast<uint64_t>(layout.TilesPerRow) * layout.Rows * (IRRADIANCE_TILE * IRRADIANCE_TILE + DISTANCE_TILE * DISTANCE_TILE + 1) +
+                                                  static_cast<uint64_t>(raysPerProbe + FIXED_RAYS) * mMaxProbesPerFrame) * 8ull;
+
+        if(paused)
+            return; // The images stay sampled as they are
 
         DDGIUpdateUBO update = {};
         FillRotation(update);
@@ -493,22 +559,6 @@ namespace Surge
         }
         mRHI->CmdEndGPUScope(ctx);
         mFirstProbe = (mFirstProbe + probeCount) % layout.ProbeCount;
-
-        mStats.Active = true;
-        mStats.ProbeCounts = layout.Counts;
-        mStats.ProbeCount = layout.ProbeCount;
-        mStats.ProbeSpacing = layout.Spacing;
-        mStats.RaysPerProbe = raysPerProbe;
-        mStats.ProbesUpdated = probeCount;
-        mStats.Lights = static_cast<Uint>(mLocalLights.size());
-        mStats.Changing = changing;
-        mStats.Hysteresis = hysteresis;
-        mStats.Instances = mScene.GetInstanceCount();
-        mStats.Meshes = mScene.GetMeshCount();
-        mStats.Triangles = mScene.GetTriangleCount();
-        mStats.EmissiveMaterials = mScene.GetEmissiveSlotCount();
-        mStats.GPUBytes = mScene.GetGPUBytes() + (static_cast<uint64_t>(layout.TilesPerRow) * layout.Rows * (IRRADIANCE_TILE * IRRADIANCE_TILE + DISTANCE_TILE * DISTANCE_TILE + 1) +
-                                                  static_cast<uint64_t>(raysPerProbe + FIXED_RAYS) * mMaxProbesPerFrame) * 8ull;
     }
 
     void GlobalIllumination::WriteSets(const FrameContext& ctx, const FrameBlackboard& blackBoard)

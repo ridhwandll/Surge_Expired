@@ -62,6 +62,7 @@ namespace Surge
         Uint mWrittenVersion[RHISettings::FRAMES_IN_FLIGHT];
         bool mWrittenDepth[RHISettings::FRAMES_IN_FLIGHT] = {};
         bool mWrittenAntiAliased[RHISettings::FRAMES_IN_FLIGHT] = {};
+        Uint mGrainSeed = 0; // Counts frames: the film grain is a new pattern every frame
 
         // Color grading: uploaded to a frame slot when the settings moved since it was written
         BufferHandle mGradingUBOs[RHISettings::FRAMES_IN_FLIGHT];

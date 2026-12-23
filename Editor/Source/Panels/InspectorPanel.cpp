@@ -227,7 +227,10 @@ namespace Surge
 
             String buttonText = dropHint;
             if(hasAsset)
-                buttonText = Filesystem::GetFilenameWithExt(am->GetMetadata(assetPtr->GetID()).RelativePath);
+            {
+                String text = Filesystem::GetFilenameWithExt(am->GetMetadata(assetPtr->GetID()).RelativePath);
+                buttonText = text.empty() ? "ENGINE DEFAULT" : std::move(text);
+            }
 
             // Highlight while a matching asset is dragged over the Inspector
             bool acceptsDrag = false;
@@ -256,7 +259,6 @@ namespace Surge
                 editor->GetPanelManager().GetPanel<ContentBrowserPanel>()->SetSelectedAsset(assetPtr->GetID());
             }
             ImGui::PopStyleColor(5);
-            EditorUI::DelayedToolTip(hasAsset ? "Click: show in the Content Browser\nDrop another asset here to replace it" : "Drop an asset from the Content Browser");
 
             if(ImGui::BeginDragDropTarget())
             {
@@ -1082,35 +1084,21 @@ namespace Surge
 
             bool generate = sGenerate;
             const bool playing = static_cast<Editor*>(Core::GetClient())->IsPlaying();
-            ImGui::BeginDisabled(playing);
-            const bool changed = EditorUI::TCheckbox("Generate LODs", &generate);
+            const bool cooking = AssetDatabase::Get().IsCooking(id);
+            ImGui::BeginDisabled(playing || cooking);
+            const bool changed = EditorUI::TCheckbox(cooking ? "Generate LODs (importing...)" : "Generate LODs", &generate);
             ImGui::EndDisabled();
             EditorUI::TRowHelp("Simpler copies of this model that far away entities draw instead (Renderer Settings > Level of Detail). Made when the model "
                                "is imported: half, a quarter and an eighth of the triangles of every part with at least 512. Turn it off for a model whose "
-                               "copies look wrong from afar, it then always draws in full detail.\n\nChanging it imports the model again, for every entity "
-                               "using it. Not while playing.",
+                               "copies look wrong from afar, it then always draws in full detail.\n\nChanging it imports the model again in the background "
+                               "(the status bar shows it), then every entity using it shows the new one. Not while playing.",
                                generate, true);
             if(changed)
             {
                 ImportSettings settings = AssetDatabase::Get().GetImportSettings(id);
                 settings.GenerateLods = generate;
-                if(AssetDatabase::Get().SetImportSettings(id, settings)) // Re-cooks it
-                {
-                    // Holders of the old mesh keep it until they load it again: the scene's Mesh components move to the new one
-                    if(Ref<Mesh> reloaded = am->Load<Mesh>(id))
-                    {
-                        if(Scene* scene = Core::GetSceneManager()->GetActiveScene())
-                        {
-                            for(auto [entity, meshComponent] : scene->GetRegistry().view<MeshComponent>().each())
-                            {
-                                if(meshComponent.MeshAsset && meshComponent.MeshAsset->GetID() == id)
-                                    meshComponent.MeshAsset = reloaded;
-                            }
-                        }
-                    }
-                }
+                AssetDatabase::Get().SetImportSettings(id, settings); // Queues the cook, the Editor moves the scene's meshes to the new one when it's done
                 sCachedSerial = 0;
-                return; // The rows below would show the old mesh
             }
 
             if(levels == 0)
@@ -1734,13 +1722,13 @@ namespace Surge
                         EditorUI::THint("Half angles of the cone, it shines along the entity's +Z (blue axis). Full light inside Inner, none past Outer", Colors::TextMuted, 14.0f, "Hint");
                     }
 
-                    EditorUI::TSeparator("Shadows");
+                    EditorUI::TSeparator("Settings");
+                    EditorUI::TProperty<bool>("Affects GI", &component.AffectsGI);
                     EditorUI::TProperty<bool>("Cast Shadows", &component.CastShadows);
                     ImGui::BeginDisabled(!component.CastShadows);
                     EditorUI::TSlider<float>("Shadow Bias", &component.ShadowBias, 0.0f, 4.0f, "%.2f");
                     ImGui::EndDisabled();
-                    EditorUI::THint("Desktop + Full PBR only (mobile never draws local shadows). Renderer Settings > Local Shadows caps how many lights get one: the largest on screen first. A shadow is only redrawn when the light or an object in its range moves",
-                                    Colors::TextMuted, 14.0f, "Hint");
+                    EditorUI::THint("Desktop + Full PBR only (mobile never draws local shadows). Renderer Settings > Local Shadows caps how many lights get one: the largest on screen first. A shadow is only redrawn when the light or an object in its range moves", Colors::TextMuted, 14.0f, "Hint");
                 }
                 else
                 {
@@ -1804,14 +1792,10 @@ namespace Surge
                 }
 
                 // The scene's Renderer Settings debug view (never saved), here too: the volume is where one looks for its probes
-                Scene* scene = entity.GetScene();
-                auto settingsView = scene->GetRegistry().view<RendererSettingsComponent>();
-                const entt::entity settingsEntity = scene->FindSceneWide(settingsView, [&settingsView](entt::entity e) { return settingsView.get<RendererSettingsComponent>(e).Active; });
-                if(settingsEntity != entt::null)
+                if(RenderSettings* profile = RendererSettingsInspector::FindActiveSettings(*entity.GetScene()))
                 {
-                    RenderSettings& profile = settingsView.get<RendererSettingsComponent>(settingsEntity).GetProfileSettings(renderer->GetRenderProfile());
                     ImGui::BeginDisabled(!stats.Active);
-                    EditorUI::TCheckbox("Show Probes", &profile.GI.ShowProbes);
+                    EditorUI::TCheckbox("Show Probes", &profile->GI.ShowProbes);
                     EditorUI::TRowHelp("Draws the light probes as small balls. Each side of a ball shows the light its probe learned arrives from that direction: "
                                        "a probe next to a red wall is red on that side, one in a dark room is black. Pink balls are inside walls or floors "
                                        "(surfaces ignore them), black ones haven't been traced yet.\n\nThe same switch as Renderer Settings > Debug Views > "
@@ -2230,10 +2214,7 @@ namespace Surge
             DrawComponent<TextComponent>(entity, "Text", [&component]() {
                 DrawAssetDropSlot<Font>("Font", component.FontAsset, AssetType::FONT, "None (Font)");
                 if(!component.FontAsset)
-                {
-                    EditorUI::THint("Drop a FONT to edit the text", Colors::TextMuted, 14.0f, "Hint");
                     return;
-                }
 
                 ImGui::TableNextColumn();
                 ImGui::AlignTextToFramePadding();

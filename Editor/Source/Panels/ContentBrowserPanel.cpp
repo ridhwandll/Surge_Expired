@@ -2323,18 +2323,17 @@ namespace Surge
 
     void ContentBrowserPanel::Reimport(const Vector<const Item*>& items)
     {
+        // Cooked in the background: the status bar shows the progress and the result, models in the scene move to their new version
         AssetDatabase& database = AssetDatabase::Get();
-        size_t succeeded = 0, failed = 0;
+        size_t queued = 0;
         for(const Item* item : items)
         {
             if(!item->IsRegistered || !IsCookable(item->Type))
                 continue;
-            database.Cook(item->ID).Success ? succeeded++ : failed++;
+            database.CookAsync(item->ID);
+            queued++;
         }
-        if(failed > 0)
-            Notify(std::format("Reimported {}, {} failed (see the Console)", succeeded, failed), true);
-        else
-            Notify(std::format("Reimported {} asset{} (assets in use update when reloaded)", succeeded, succeeded == 1 ? "" : "s"));
+        Notify(std::format("Reimporting {} asset{}", queued, queued == 1 ? "" : "s"));
         mNeedsRefresh = true;
     }
 

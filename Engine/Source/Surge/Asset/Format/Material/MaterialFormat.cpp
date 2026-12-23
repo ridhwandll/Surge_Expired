@@ -35,6 +35,22 @@ namespace Surge
             }
         }
 
+        void Write(Rapt0R::Writer& writer, const Data& data)
+        {
+            Uint texCount = 0;
+            for(const Data::TextureSlot& slot : data.Textures)
+                texCount += slot.Texture.IsValid() ? 1 : 0;
+
+            writer.Write(true, data.Name, data.Surface, data.DoubleSided);
+            writer.WriteSpan(std::span<const Byte>(data.Properties));
+            writer.Write(texCount);
+            for(const Data::TextureSlot& slot : data.Textures)
+            {
+                if(slot.Texture.IsValid())
+                    writer.Write(slot.Name, slot.Texture.Get());
+            }
+        }
+
         Ref<Material> Read(const AssetContext& context, Rapt0R::Reader& reader)
         {
             bool hasData = false;

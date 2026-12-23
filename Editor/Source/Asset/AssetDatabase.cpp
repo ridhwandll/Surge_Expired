@@ -15,6 +15,7 @@
 #include "Asset/SourceIO/PrefabSourceIO.hpp"
 #include "Asset/SourceIO/SceneSourceIO.hpp"
 #include "Asset/SourceIO/UILayoutSourceIO.hpp"
+#include "StatusBar/EditorStatusBar.hpp"
 
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Registry/RegistryFormat.hpp"
@@ -23,16 +24,21 @@
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Graphics/Particles/ParticleEffect.hpp"
 #include "Surge/Graphics/UISystem/UILayout.hpp"
+#include "Surge/Core/Profiler.hpp"
 #include "Surge/Utility/Filesystem.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 namespace Surge
 {
     static constexpr const char* REGISTRY_FILENAME = "AssetRegistry.surge";
     static constexpr const char* REGISTRY_DELIMITER = "|";
+    static constexpr const char* COOK_STATUS_TASK_KEY = "AssetCooking";
+    static constexpr float MAIN_THREAD_COOK_BUDGET_MS = 8.0f; // Queued main thread cooks per frame (scenes, prefabs, materials...), at least one
 
     class EditorCookHook final : public AssetCookHook
     {
@@ -64,15 +70,28 @@ namespace Surge
         RegisterCooker(CreateScope<PrefabCooker>());
         mAssetManager->SetCookHook(CreateScope<EditorCookHook>());
         mAssetManager->SetEditorDataEnabled(true); // Prefab links and overrides of the scenes it loads
+
+        // Half the cores at most: basisu and the mesh optimizer use whole cores, the Editor keeps the rest. Below normal priority, so the
+        // frame always comes first
+        const Uint workers = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+        mQueue.Start(workers);
+        mInitialized = true;
     }
 
     void AssetDatabase::Shutdown()
     {
+        if(!mInitialized)
+            return;
+
+        CancelAllCooks();
+        mQueue.Stop(); // Before the cookers go: the workers hold them
+        mInitialized = false;
         if(mProjectOpen)
             SaveRegistry();
         mProjectOpen = false;
         mCookers.clear();
         mVerifiedModTimes.clear();
+        mRecooked.clear();
     }
 
     void AssetDatabase::OpenProject(const Path& assetsDirectory)
@@ -81,11 +100,14 @@ namespace Surge
         if(mProjectOpen)
             SaveRegistry();
 
+        CancelAllCooks(); // The last project's cooks must not finish into the new registry
         mAssetManager->Shutdown();
         mAssetManager->Initialize(assetsDirectory, context, false); // AssetRegistry.surge only: an export's Internal/Registry.rREG may be stale
         mVerifiedModTimes.clear();
+        mRecooked.clear();
         LoadRegistry();
         mProjectOpen = true;
+        QueueBackgroundChecks();
     }
 
     String AssetDatabase::GetAbsolutePath(const String& relativePath) const
@@ -227,6 +249,11 @@ namespace Surge
         if(saveRegistry)
             SaveRegistry();
         Log<Severity::Info>("[AssetDatabase] Imported '{}' | ID: {} | Type: {}", relativePath, meta.ID.Get(), SurgeReflect::EnumToString(type).data());
+
+        // Worker cooked types (textures, models, fonts, audio) are cooked in the background right away, ready by the time they're used. The
+        // others (scenes, prefabs...) load what they reference while they cook: on their first Load, as before
+        if(const AssetCooker* cooker = GetCooker(type); cooker && cooker->RunsOnWorker())
+            CookAsync(meta.ID, CookPriority::LOW, true);
         return meta.ID;
     }
 
@@ -317,7 +344,7 @@ namespace Surge
         }
 
         // The source was just written: the header's input time and hash match it, so the next Load doesn't re-cook
-        const CookedHeader header = BuildHeader(metadata, GetCooker(metadata.Type));
+        const CookedHeader header = BuildHeader(metadata, GetCooker(metadata.Type), GetAbsolutePath(metadata.RelativePath));
         const String sidecarPath = mAssetManager->GetSidecarPath(id);
         if(!CookedFileIO::Write(sidecarPath, header, format->GetFormatVersion(), payload.WrittenSpan()))
         {
@@ -330,12 +357,22 @@ namespace Surge
 
     bool AssetDatabase::SetPath(AssetID id, const String& newRelativePath, bool saveRegistry)
     {
-        if(!mAssetManager->SetPath(id, newRelativePath))
+        // A cook in progress reads the old path: cancelled, queued again from the new one
+        const bool cooking = IsCooking(id);
+        CancelCook(id);
+        const bool moved = mAssetManager->SetPath(id, newRelativePath);
+        if(!moved)
+        {
+            if(cooking)
+                CookAsync(id, CookPriority::HIGH, true);
             return false;
+        }
 
         mVerifiedModTimes.erase(id);
         if(mAssetManager->GetMetadata(id).Type == AssetType::SCRIPT)
             Cook(id);
+        else if(cooking)
+            CookAsync(id, CookPriority::HIGH, true);
         if(saveRegistry)
             SaveRegistry();
         return true;
@@ -343,6 +380,7 @@ namespace Surge
 
     void AssetDatabase::Unregister(AssetID id, bool saveRegistry)
     {
+        CancelCook(id);
         mAssetManager->Unregister(id);
         mVerifiedModTimes.erase(id);
         if(saveRegistry)
@@ -360,9 +398,10 @@ namespace Surge
     bool AssetDatabase::SetImportSettings(AssetID id, const ImportSettings& settings)
     {
         const AssetMetadata& metadata = mAssetManager->GetMetadata(id);
-        if(!metadata.IsValid() || HasFlag(metadata.Flags, AssetFlags::MEMORY))
+        if(!metadata.IsValid() || HasFlag(metadata.Flags, AssetFlags::MEMORY) || !ImportSettings::Save(GetAbsolutePath(metadata.RelativePath), settings))
             return false;
-        return ImportSettings::Save(GetAbsolutePath(metadata.RelativePath), settings) && Cook(id).Success;
+        CookAsync(id); // A model's LODs take seconds: the Editor keeps running, the scene's meshes move to the new one when it's done (TakeRecooked)
+        return true;
     }
 
     //////////////////////////////////////////////////////////////////////////
@@ -386,6 +425,7 @@ namespace Surge
 
     void AssetDatabase::RegisterCooker(Scope<AssetCooker> cooker)
     {
+        SG_ASSERT(!mInitialized || mQueue.IsEmpty(), "[AssetDatabase] RegisterCooker: cookers can't change while cooks are queued");
         const AssetType type = cooker->GetAssetType();
         mCookers[type] = std::move(cooker);
     }
@@ -396,16 +436,14 @@ namespace Surge
         return it != mCookers.end() ? it->second.get() : nullptr;
     }
 
-    uint64_t AssetDatabase::GetInputModTime(const AssetMetadata& metadata) const
+    uint64_t AssetDatabase::GetInputModTime(const Path& sourcePath)
     {
-        const Path sourcePath = GetAbsolutePath(metadata.RelativePath);
         return std::max(GetFileModTime(sourcePath), GetFileModTime(ImportSettings::GetPath(sourcePath)));
     }
 
-    uint64_t AssetDatabase::HashInputs(const AssetMetadata& metadata, const AssetCooker* cooker) const
+    uint64_t AssetDatabase::HashInputs(const AssetMetadata& metadata, const AssetCooker* cooker, const Path& sourcePath)
     {
         uint64_t hash = 14695981039346656037ull;
-        const Path sourcePath = GetAbsolutePath(metadata.RelativePath);
         Vector<Byte> bytes;
         if(Filesystem::ReadBinaryFile(sourcePath, bytes))
             HashBytes(hash, bytes.data(), bytes.size());
@@ -422,17 +460,17 @@ namespace Surge
         return hash;
     }
 
-    CookedHeader AssetDatabase::BuildHeader(const AssetMetadata& metadata, const AssetCooker* cooker) const
+    CookedHeader AssetDatabase::BuildHeader(const AssetMetadata& metadata, const AssetCooker* cooker, const Path& sourcePath)
     {
         CookedHeader header;
         header.Type = metadata.Type;
         header.CookerVersion = cooker ? cooker->GetCookerVersion() : 0;
-        header.SourceModTime = GetInputModTime(metadata);
-        header.InputHash = HashInputs(metadata, cooker);
+        header.SourceModTime = GetInputModTime(sourcePath);
+        header.InputHash = HashInputs(metadata, cooker, sourcePath);
         return header;
     }
 
-    bool AssetDatabase::NeedsCook(AssetID id)
+    bool AssetDatabase::MakeCookContext(AssetID id, CookContext& outContext, const AssetCooker*& outCooker, uint16_t& outFormatVersion) const
     {
         const AssetMetadata& metadata = mAssetManager->GetMetadata(id);
         const AssetCooker* cooker = GetCooker(metadata.Type);
@@ -440,59 +478,92 @@ namespace Surge
         if(!metadata.IsValid() || HasFlag(metadata.Flags, AssetFlags::MEMORY) || !cooker || !format)
             return false;
 
-        const String sidecarPath = mAssetManager->GetSidecarPath(id);
+        outContext.ID = id;
+        outContext.Metadata = metadata;
+        outContext.AssetsDirectory = mAssetManager->GetAssetsDirectory();
+        outContext.SourcePath = GetAbsolutePath(metadata.RelativePath);
+        outContext.OutputPath = mAssetManager->GetSidecarPath(id);
+        outCooker = cooker;
+        outFormatVersion = format->GetFormatVersion();
+        return true;
+    }
+
+    bool AssetDatabase::CheckNeedsCook(const CookContext& context, const AssetCooker& cooker, uint16_t formatVersion, uint64_t& outInputModTime)
+    {
+        outInputModTime = 0;
+        const String sidecarPath = context.OutputPath.generic_string();
         CookedHeader header;
-        if(!CookedFileIO::ReadHeader(sidecarPath, header) || header.Type != metadata.Type || header.FormatVersion != format->GetFormatVersion() ||
-           header.CookerVersion != cooker->GetCookerVersion())
+        if(!CookedFileIO::ReadHeader(sidecarPath, header) || header.Type != context.Metadata.Type || header.FormatVersion != formatVersion ||
+           header.CookerVersion != cooker.GetCookerVersion())
             return true;
 
         // Fast path: no input was written since the cook
-        const uint64_t modTime = GetInputModTime(metadata);
-        if(modTime == header.SourceModTime)
+        outInputModTime = GetInputModTime(context.SourcePath);
+        if(outInputModTime == header.SourceModTime)
             return false;
 
         // New write times, same content (a fresh clone, a branch switch): only the header's time is updated
-        if(HashInputs(metadata, cooker) != header.InputHash)
+        if(HashInputs(context.Metadata, &cooker, context.SourcePath) != header.InputHash)
         {
-            Log<Severity::Debug>("[AssetDatabase] Asset {} needs cook, source modified!", metadata.RelativePath);
+            Log<Severity::Debug>("[AssetDatabase] Asset {} needs cook, source modified!", context.Metadata.RelativePath);
             return true;
         }
 
-        header.SourceModTime = modTime;
+        header.SourceModTime = outInputModTime;
         std::fstream file(sidecarPath, std::ios::in | std::ios::out | std::ios::binary);
         if(file.is_open())
             file.write(reinterpret_cast<const char*>(&header), sizeof(CookedHeader));
         return false;
     }
 
-    CookResult AssetDatabase::CookInternal(AssetID id)
+    CookResult AssetDatabase::RunCook(CookContext& context, const AssetCooker& cooker)
     {
-        const AssetMetadata metadata = mAssetManager->GetMetadata(id);
-        const AssetCooker* cooker = GetCooker(metadata.Type);
         CookResult result;
-        if(!metadata.IsValid() || HasFlag(metadata.Flags, AssetFlags::MEMORY) || !cooker)
-            return result;
-
-        CookContext context;
-        context.ID = id;
-        context.Metadata = metadata;
-        context.SourcePath = GetAbsolutePath(metadata.RelativePath);
-        context.OutputPath = mAssetManager->GetSidecarPath(id);
-        context.Settings = ImportSettings::Load(context.SourcePath);
-        context.Header = BuildHeader(metadata, cooker);
-
         result.OutputPath = context.OutputPath.generic_string();
+        context.Settings = ImportSettings::Load(context.SourcePath);
+        context.Header = BuildHeader(context.Metadata, &cooker, context.SourcePath); // Before the cooker reads them: an edit during the cook re-cooks
+
         Filesystem::CreateOrEnsureDirectories(context.OutputPath.parent_path()); // Cookers write temporary files next to their output
-        result.Success = cooker->Cook(context);
+        result.Success = cooker.Cook(context);
         if(!result.Success)
         {
-            Log<Severity::Error>("[AssetDatabase] Cook failed: '{}'", metadata.RelativePath);
+            result.Cancelled = context.IsCancelled();
+            if(!result.Cancelled)
+                Log<Severity::Error>("[AssetDatabase] Cook failed: '{}'", context.Metadata.RelativePath);
             return result;
         }
 
+        result.InputModTime = context.Header.SourceModTime;
         result.InputMegaBytes = Filesystem::FileSizeInMB(context.SourcePath);
         result.OutputMegaBytes = Filesystem::FileSizeInMB(context.OutputPath);
-        mVerifiedModTimes[id] = context.Header.SourceModTime;
+        return result;
+    }
+
+    bool AssetDatabase::NeedsCook(AssetID id)
+    {
+        CookContext context;
+        const AssetCooker* cooker = nullptr;
+        uint16_t formatVersion = 0;
+        if(!MakeCookContext(id, context, cooker, formatVersion))
+            return false;
+
+        uint64_t inputModTime = 0;
+        return CheckNeedsCook(context, *cooker, formatVersion, inputModTime);
+    }
+
+    CookResult AssetDatabase::CookInternal(AssetID id)
+    {
+        SettleCook(id); // Never two cooks writing one file
+
+        CookContext context;
+        const AssetCooker* cooker = nullptr;
+        uint16_t formatVersion = 0;
+        if(!MakeCookContext(id, context, cooker, formatVersion))
+            return {};
+
+        const CookResult result = RunCook(context, *cooker); // On this thread: its main thread calls run inline
+        if(result.Success)
+            mVerifiedModTimes[id] = result.InputModTime;
         return result;
     }
 
@@ -500,28 +571,206 @@ namespace Surge
     {
         const CookResult result = CookInternal(id);
         if(result.Success)
-            mAssetManager->Invalidate(id);
+            OnRecooked(id);
         return result;
     }
 
-    void AssetDatabase::CookAllOutdated()
+    void AssetDatabase::OnRecooked(AssetID id)
     {
-        Vector<AssetID> ids;
-        ids.reserve(mAssetManager->GetRegistryMap().size());
-        for(const auto& [id, meta] : mAssetManager->GetRegistryMap())
-            ids.push_back(id); // Cooking a mesh can register its textures, the map must not be walked while it happens
+        const bool loaded = mAssetManager->IsLoaded(id);
+        mAssetManager->Invalidate(id);
+        if(loaded && std::find(mRecooked.begin(), mRecooked.end(), id) == mRecooked.end())
+            mRecooked.push_back(id);
+    }
 
-        Uint cooked = 0, skipped = 0, failed = 0;
-        for(AssetID id : ids)
+    void AssetDatabase::TakeRecooked(Vector<AssetID>& outIDs)
+    {
+        outIDs.clear();
+        outIDs.swap(mRecooked);
+    }
+
+    void AssetDatabase::CookAsync(AssetID id, CookPriority priority, bool checkFirst)
+    {
+        if(!mInitialized)
+            return;
+
+        Scope<CookQueue::Job> job = CreateScope<CookQueue::Job>();
+        if(!MakeCookContext(id, job->Context, job->Cooker, job->FormatVersion))
+            return;
+
+        job->CheckFirst = checkFirst;
+        job->Priority = priority;
+        if(mQueue.Add(std::move(job)))
+            mBatch.Queued++;
+    }
+
+    void AssetDatabase::CookAllOutdatedAsync()
+    {
+        for(const auto& [id, meta] : mAssetManager->GetRegistryMap())
+            CookAsync(id, CookPriority::HIGH, true); // Queuing registers nothing, the map can be walked
+    }
+
+    void AssetDatabase::QueueBackgroundChecks()
+    {
+        // Only the worker cooked types: a stale scene or prefab loads everything it references while it cooks, it waits for its first Load
+        for(const auto& [id, meta] : mAssetManager->GetRegistryMap())
         {
-            if(!NeedsCook(id))
-            {
-                skipped++;
-                continue;
-            }
-            Cook(id).Success ? cooked++ : failed++;
+            const AssetCooker* cooker = GetCooker(meta.Type);
+            if(cooker && cooker->RunsOnWorker())
+                CookAsync(id, CookPriority::LOW, true);
         }
-        Log<Severity::Info>("[AssetDatabase] Cooked: {} | Already up to date: {} | Failed: {}", cooked, skipped, failed);
+    }
+
+    void AssetDatabase::CancelCook(AssetID id)
+    {
+        if(mQueue.TakeQueued(id))
+        {
+            mBatch.Finished++;
+            return;
+        }
+
+        mQueue.Cancel(id);
+        if(Scope<CookQueue::Job> job = mQueue.TakeDone(id))
+        {
+            job->Again = false;
+            FinishCook(std::move(job));
+        }
+    }
+
+    void AssetDatabase::CancelAllCooks()
+    {
+        mQueue.CancelAll();
+        mQueue.TakeAllDone(mDoneJobs);
+        for(Scope<CookQueue::Job>& job : mDoneJobs)
+        {
+            job->Again = false;
+            FinishCook(std::move(job));
+        }
+        mDoneJobs.clear();
+        UpdateStatus(); // The queue is empty: ends the status bar task
+    }
+
+    bool AssetDatabase::SettleCook(AssetID id)
+    {
+        bool wrote = false;
+        for(;;)
+        {
+            switch(mQueue.GetState(id))
+            {
+                case CookQueue::State::NONE:
+                    return wrote;
+                case CookQueue::State::QUEUED:
+                    if(mQueue.TakeQueued(id)) // Not started: the caller cooks it on this thread instead of waiting for a worker
+                    {
+                        mBatch.Finished++;
+                        return wrote;
+                    }
+                    break; // A worker took it meanwhile: look again
+                case CookQueue::State::RUNNING:
+                    mQueue.Wait(id);
+                    if(mQueue.GetState(id) == CookQueue::State::RUNNING)
+                        return wrote; // A main thread cook further up this stack
+                    break;
+                case CookQueue::State::DONE:
+                {
+                    Scope<CookQueue::Job> job = mQueue.TakeDone(id);
+                    SG_ASSERT(job, "[AssetDatabase] SettleCook: a done job could not be taken out");
+                    if(!job)
+                        return wrote;
+                    wrote |= FinishCook(std::move(job)); // A job asked for again comes back QUEUED, taken out above
+                    break;
+                }
+            }
+        }
+    }
+
+    bool AssetDatabase::FinishCook(Scope<CookQueue::Job> job)
+    {
+        SG_ASSERT(job && job->JobState == CookQueue::State::DONE, "[AssetDatabase] FinishCook: the job is not done");
+        mBatch.Finished++;
+
+        const AssetID id = job->Context.ID;
+        const CookResult& result = job->Result;
+        bool wrote = false;
+        if(!result.Cancelled && mAssetManager->IsRegistered(id))
+        {
+            if(result.Success)
+            {
+                mVerifiedModTimes[id] = result.InputModTime;
+                if(!result.UpToDate)
+                {
+                    wrote = true;
+                    mBatch.Cooked++;
+                    OnRecooked(id);
+                }
+            }
+            else
+                mBatch.Failed++;
+        }
+
+        if(job->Again)
+            CookAsync(id, job->AgainPriority, job->AgainCheckFirst);
+        return wrote;
+    }
+
+    void AssetDatabase::Update()
+    {
+        SURGE_PROFILE_FUNC("AssetDatabase::Update");
+        if(mBatch.Queued == 0 && mQueue.IsEmpty())
+            return;
+
+        mQueue.RunMainThreadCalls();
+        mQueue.RunMainJobs(MAIN_THREAD_COOK_BUDGET_MS);
+
+        mQueue.TakeAllDone(mDoneJobs);
+        for(Scope<CookQueue::Job>& job : mDoneJobs)
+            FinishCook(std::move(job));
+        mDoneJobs.clear();
+
+        UpdateStatus();
+    }
+
+    void AssetDatabase::UpdateStatus()
+    {
+        EditorStatusBar& statusBar = EditorStatusBar::Get();
+        if(mQueue.IsEmpty())
+        {
+            if(mBatch.Shown)
+                statusBar.EndTask(COOK_STATUS_TASK_KEY);
+            if(mBatch.Failed > 0)
+                statusBar.Notify(Severity::Warn, std::format("Cooked {} asset{}, {} failed (see the Console)", mBatch.Cooked, mBatch.Cooked == 1 ? "" : "s", mBatch.Failed));
+            else if(mBatch.Cooked > 0)
+                statusBar.Notify(Severity::Info, std::format("Cooked {} asset{}", mBatch.Cooked, mBatch.Cooked == 1 ? "" : "s"));
+            mBatch = {};
+            return;
+        }
+
+        // Shown once something is really cooked: a check that finds every file fresh (a project that opens) stays quiet
+        Uint cooking = 0;
+        AssetID shownID = AssetID(AssetID::INVALID);
+        mQueue.ForEachCooking([&cooking, &shownID](const CookQueue::Job& job) {
+            if(cooking++ == 0)
+                shownID = job.Context.ID;
+        });
+        if(cooking == 0 && !mBatch.Shown)
+            return;
+        mBatch.Shown = true;
+
+        const Uint queued = std::max(mBatch.Queued, 1u);
+        const Uint finished = std::min(mBatch.Finished, queued);
+        const uint64_t key = (static_cast<uint64_t>(finished) << 40) ^ (static_cast<uint64_t>(queued) << 20) ^ cooking ^ (shownID.Get() * 31);
+        if(key == mBatch.ShownKey)
+            return;
+        mBatch.ShownKey = key;
+
+        String detail = std::format("{} of {}", finished, queued);
+        if(shownID.IsValid())
+        {
+            detail += ": " + Filesystem::GetFilenameWithExt(mAssetManager->GetMetadata(shownID).RelativePath);
+            if(cooking > 1)
+                detail += std::format(" (+{} more)", cooking - 1);
+        }
+        statusBar.SetTask(COOK_STATUS_TASK_KEY, "Cooking assets", static_cast<float>(finished) / static_cast<float>(queued), detail);
     }
 
     bool AssetDatabase::EnsureCooked(AssetID id, const AssetMetadata& metadata, bool cached)
@@ -529,18 +778,21 @@ namespace Surge
         if(HasFlag(metadata.Flags, AssetFlags::MEMORY) || !GetCooker(metadata.Type))
             return false;
 
-        // Cached and verified: one write time check of the source and its .import
+        // Cached and verified: one write time check of the source and its .import. A cook queued meanwhile is not waited for
+        const Path sourcePath = GetAbsolutePath(metadata.RelativePath);
         if(cached)
         {
             auto it = mVerifiedModTimes.find(id);
-            if(it != mVerifiedModTimes.end() && it->second == GetInputModTime(metadata))
+            if(it != mVerifiedModTimes.end() && it->second == GetInputModTime(sourcePath))
                 return false;
         }
 
+        // Load needs the asset now: a queued cook of it is cooked here instead, a running one is waited for
+        const bool settled = SettleCook(id);
         if(!NeedsCook(id))
         {
-            mVerifiedModTimes[id] = GetInputModTime(metadata);
-            return false;
+            mVerifiedModTimes[id] = GetInputModTime(sourcePath);
+            return settled;
         }
 
         Log<Severity::Trace>("[AssetDatabase] Cooked file outdated/missing on Load, cooking now: {}", metadata.RelativePath);

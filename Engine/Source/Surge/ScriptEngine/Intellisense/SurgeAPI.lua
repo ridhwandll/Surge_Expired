@@ -3109,6 +3109,7 @@ function MeshComponent:HasOverride(index) end
 ---@field OuterAngle number Spot: half angle in degrees where the light reaches 0
 ---@field CastShadows boolean Point/spot: may get a local shadow (desktop Full PBR, RenderSettings.LocalShadows.MaxShadowedLights)
 ---@field ShadowBias number Scales the local shadow normal bias of this light
+---@field AffectsGI boolean Point/spot: the real-time GI bounces its light (true by default). Turn it off for short lived lights like muzzle flashes, they keep the GI's rays busy
 local LightComponent = {}
 
 --- Sky (sun, moon, stars, clouds), sun position and ambient light of the scene. The first active one is used.

@@ -123,10 +123,16 @@ namespace Surge::GizmoIcons
 
     static void DrawTextGlyph(ImDrawList* drawList, const GlyphFrame& p, ImU32 color)
     {
-        drawList->AddRectFilled(p(-0.72f, -0.80f), p(0.72f, -0.50f), color, p(0.06f));
-        drawList->AddRectFilled(p(-0.16f, -0.80f), p(0.16f, 0.80f), color, p(0.06f));
-        drawList->AddRectFilled(p(-0.38f, 0.56f), p(0.38f, 0.80f), color, p(0.06f));
+        const float legStroke = p(0.30f);
+
+        // The letter R
+        drawList->AddRectFilled(p(-0.56f, -0.80f), p(-0.26f, 0.9f), color);
+        drawList->AddRectFilled(p(-0.56f, -0.80f), p(0.46f, -0.52f), color);
+        drawList->AddRectFilled(p(-0.56f, -0.14f), p(0.46f, 0.14f), color);
+        drawList->AddRectFilled(p(0.18f, -0.80f), p(0.46f, 0.14f), color);
+        drawList->AddLine(p(-0.2f, 0.0f), p(0.5f, 1.0f), color, legStroke);
     }
+
 
     static void DrawUICanvas(ImDrawList* drawList, const GlyphFrame& p, ImU32 color, float stroke)
     {
@@ -139,13 +145,30 @@ namespace Surge::GizmoIcons
 
     static void DrawScript(ImDrawList* drawList, const GlyphFrame& p, ImU32 color, float stroke)
     {
-        // </>
-        const ImVec2 left[] = { p(-0.34f, -0.52f), p(-0.84f, 0.0f), p(-0.34f, 0.52f) };
-        const ImVec2 right[] = { p(0.34f, -0.52f), p(0.84f, 0.0f), p(0.34f, 0.52f) };
-        drawList->AddPolyline(left, 3, color, ImDrawFlags_None, stroke);
-        drawList->AddPolyline(right, 3, color, ImDrawFlags_None, stroke);
-        drawList->AddLine(p(0.16f, -0.72f), p(-0.16f, 0.72f), color, stroke);
+        // LUA Logo
+        const ImVec2 origin = p(0.0f, 0.0f);
+        const float unit = std::abs(p(1.0f, 0.0f).x - origin.x);
+
+        const ImVec2 planetPos = p(-0.14f, 0.14f);
+        const float planetR = std::round(unit * 0.58f);
+        drawList->AddCircleFilled(planetPos, planetR, color, 28);
+
+        const ImU32 bgCol = IM_COL32(43, 43, 43, 255);
+        const ImVec2 holePos = p(0.08f, -0.08f);
+        const float holeR = std::max(1.5f, std::round(planetR * 0.30f));
+        drawList->AddCircleFilled(holePos, holeR, bgCol, 16);
+
+        constexpr float pi = 3.14159265f;
+        const float orbitR = std::round(unit * 0.84f);
+        const float orbitThickness = std::max(1.0f, stroke * 0.85f);
+        drawList->PathArcTo(planetPos, orbitR, -0.10f * pi, 1.40f * pi, 28);
+        drawList->PathStroke(color, ImDrawFlags_None, orbitThickness);
+
+        const ImVec2 moonPos = p(0.62f, -0.62f);
+        const float moonR = std::max(2.0f, std::round(unit * 0.22f));
+        drawList->AddCircleFilled(moonPos, moonR, color, 16);
     }
+
 
     static void DrawTransform(ImDrawList* drawList, const GlyphFrame& p, ImU32 color, float stroke)
     {

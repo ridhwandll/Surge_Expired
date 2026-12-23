@@ -6,6 +6,7 @@
 #include "Surge/Graphics/Renderer/Renderer.hpp"
 #include "SurgeMath/Math.hpp"
 #include "Editor.hpp"
+#include "Panels/RendererSettingsInspector.hpp"
 #include "Utility/EditorUI.hpp"
 #include "Gizmos/GizmoIcons.hpp"
 
@@ -147,7 +148,7 @@ namespace Surge
         // Toolbar
         constexpr float padding = 3.0f;
         ImGui::SetCursorScreenPos(ImVec2(imageMin.x + padding, imageMin.y + padding));
-        DrawToolbar(settings);
+        DrawToolbar(settings, RendererSettingsInspector::FindActiveSettings(scene));
 
         // Scene name (* = unsaved changes), the running world while playing
         const ViewportManager& viewports = editor->GetViewports();
@@ -243,7 +244,7 @@ namespace Surge
             editor->SelectEntity(picked); // Empty space clears the selection
     }
 
-    void SceneViewport::DrawToolbar(EditorSettings& settings)
+    void SceneViewport::DrawToolbar(EditorSettings& settings, RenderSettings* renderSettings)
     {
         struct Tool
         {
@@ -319,6 +320,12 @@ namespace Surge
         if(toggleButton("Camera", false, "Scene camera settings"))
             ImGui::OpenPopup("CameraSettingsPopup");
 
+        // Stays lit while a debug view is on: it explains why the scene looks odd
+        ImGui::SameLine(0.0f, 8.0f);
+        const bool debugViewOn = renderSettings && RendererSettingsInspector::HasDebugViewOn(*renderSettings);
+        if(toggleButton("Debug", debugViewOn, "Renderer debug views: shadow cascades, AO, light clusters, LODs, GI"))
+            ImGui::OpenPopup("DebugViewsPopup");
+
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(2);
 
@@ -352,6 +359,24 @@ namespace Surge
             ImGui::SameLine();
             if(ImGui::Button("Side"))
                 mCamera.SetView(mCamera.GetFocalPoint(), mCamera.GetDistance(), 0.0f, glm::half_pi<float>());
+            ImGui::EndPopup();
+        }
+        ImGui::SetNextWindowSize(ImVec2(320.0f, 0.0f)); // The table's value column stretches: it needs a width, the height fits the rows
+        if(ImGui::BeginPopup("DebugViewsPopup"))
+        {
+            if(!renderSettings)
+                ImGui::TextWrapped("This scene has no active Renderer Settings component. Add one to an entity (the Environment is a good place) to use the debug views.");
+            else if(EditorUI::BeginPropertyTable("##DebugViews", 150.0f))
+            {
+                RendererSettingsInspector::DrawDebugRows(*renderSettings);
+                ImGui::EndTable();
+
+                ImGui::BeginDisabled(!debugViewOn);
+                if(ImGui::Button("TURN ALL OFF", ImVec2(-FLT_MIN, 0.0f)))
+                    RendererSettingsInspector::TurnOffDebugViews(*renderSettings);
+                ImGui::EndDisabled();
+                ImGui::TextDisabled("Shown in every viewport, never saved");
+            }
             ImGui::EndPopup();
         }
         EditorUI::StyledPopupVars::Pop();

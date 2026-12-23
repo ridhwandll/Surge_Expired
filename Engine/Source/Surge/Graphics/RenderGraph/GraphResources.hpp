@@ -16,7 +16,7 @@ namespace Surge
         MAIN_DEPTH,         // Scene depth, a graph target: lazily allocated (transient, never stored) while no pass may sample it
         SHADOW_ATLAS,       // ShadowPass, D16 cascades side by side
         LOCAL_SHADOW_ATLAS, // LocalShadowPass (desktop), D16 tiles
-        ANTI_ALIASED_COLOR, // SMAAPass (desktop), MAIN_COLOR with smooth edges: what PostProcess samples on the frames it ran
+        ANTI_ALIASED_COLOR, // SMAAPass (desktop), MAIN_COLOR with smooth edges: what Bloom and PostProcess sample on the frames it ran
         AO,                 // AmbientOcclusionPass, R8, 1 = unoccluded
         AO_LINEAR_DEPTH,    // AmbientOcclusionPass, R32F positive view depth
         BLOOM,              // BloomPass, top mip of the upsample chain

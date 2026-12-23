@@ -301,10 +301,14 @@ namespace Surge::AssetFileOps
         AssetManager* assetManager = Core::GetAssetManager();
         const Vector<AssetID> assets = CollectAssets(path);
 
+        // A cook in progress holds the source open (basisu) and would write its cooked file after it's removed: stopped first
         Vector<String> cookedFiles;
         cookedFiles.reserve(assets.size());
         for(AssetID id : assets)
-            cookedFiles.push_back(assetManager->GetSidecarPath(id));
+        {
+            AssetDatabase::Get().CancelCook(id);
+            cookedFiles.emplace_back(assetManager->GetSidecarPath(id));
+        }
 
         if(!Platform::MoveToRecycleBin(path.string()))
         {

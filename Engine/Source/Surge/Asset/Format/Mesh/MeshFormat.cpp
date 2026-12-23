@@ -105,7 +105,9 @@ namespace Surge::MeshBinary
         return true;
     }
 
-    void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides)
+    // The layout once for both entry points: materials is a span of the live Materials or of their cooked data
+    template<typename T>
+    static void WriteMesh(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides, std::span<const T> materials)
     {
         Uint overrideCount = 0;
         for(const AssetID& id : overrides)
@@ -115,9 +117,14 @@ namespace Surge::MeshBinary
         const size_t start = writer.Size();
         writer.Write(Uint(0));
 
-        writer.Write(spec.Vertices, spec.Indices, spec.Submeshes, static_cast<Uint>(spec.Materials.size()));
-        for(const Ref<Material>& mat : spec.Materials)
-            MaterialBinary::Write(writer, mat.Raw());
+        writer.Write(spec.Vertices, spec.Indices, spec.Submeshes, static_cast<Uint>(materials.size()));
+        for(const T& material : materials)
+        {
+            if constexpr(std::is_same_v<T, Ref<Material>>)
+                MaterialBinary::Write(writer, material.Raw());
+            else
+                MaterialBinary::Write(writer, material);
+        }
 
         writer.Write(overrideCount);
         for(Uint i = 0; i < static_cast<Uint>(overrides.size()); i++)
@@ -138,6 +145,16 @@ namespace Surge::MeshBinary
             std::memcpy(writer.Data() + start, &mobileSize, sizeof(mobileSize));
         }
         writer.Write(spec.GIPositions, spec.GIIndices, spec.GIMaterials);
+    }
+
+    void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides)
+    {
+        WriteMesh(writer, spec, overrides, std::span<const Ref<Material>>(spec.Materials));
+    }
+
+    void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides, std::span<const MaterialBinary::Data> materials)
+    {
+        WriteMesh(writer, spec, overrides, materials);
     }
 
     bool ReadMobileSize(Rapt0R::Reader reader, Uint& outSize)

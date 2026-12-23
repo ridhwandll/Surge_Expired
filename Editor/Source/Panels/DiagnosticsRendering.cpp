@@ -156,7 +156,7 @@ namespace Surge
                 { "Probes", std::format("{}  ({} x {} x {})", gi.ProbeCount, gi.ProbeCounts.x, gi.ProbeCounts.y, gi.ProbeCounts.z) },
                 { "Spacing", std::format("{:.2f} x {:.2f} x {:.2f} m", gi.ProbeSpacing.x, gi.ProbeSpacing.y, gi.ProbeSpacing.z) },
                 { "Refreshed", std::format("{} probes x {} rays", gi.ProbesUpdated, gi.RaysPerProbe) },
-                { "Light", std::format("{}  hysteresis {:.2f}", gi.Changing ? "changing" : "still", gi.Hysteresis) },
+                { "Light", std::format("{}  hysteresis {:.2f}", gi.Changing ? "changing" : (gi.Paused ? "settled, rays paused" : "still"), gi.Hysteresis) },
                 { "Traced", std::format("{} instances, {} meshes", gi.Instances, gi.Meshes) },
                 { "Lamps", std::format("{} / {}", gi.Lights, GlobalIllumination::MAX_LOCAL_LIGHTS) },
                 { "Glowing", std::format("{} material slots", gi.EmissiveMaterials) },

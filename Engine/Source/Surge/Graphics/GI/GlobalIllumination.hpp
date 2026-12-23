@@ -42,15 +42,17 @@ namespace Surge
     static_assert(sizeof(DDGIUpdateUBO) == 176 && sizeof(DDGIUpdateUBO) % 16 == 0, "'DDGIUpdateUBO' is mirrored by DDGIVolume.glsli (std140)");
 
     // What a GIQuality spends. While the light is still, StillFraction of the probes is traced per frame; while it changes, as many as
-    // RayBudget allows (a small volume: all of them). Frame counts are at 60 fps, scaled with the frame rate (the same reaction in seconds)
+    // RayBudget allows (a small volume: all of them). Everything per frame is at 60 fps: above it a frame traces less (the same rays and the
+    // same reaction per second)
     struct GIQualityPreset
     {
         float Spacing = 2.0f;        // Meters between probes, grown when the volume would need more than MaxProbes
         Uint MaxProbes = 4096;
         Uint RaysPerProbe = 96;      // A multiple of 32 (DDGITrace.glsl's group), at most DDGI_MAX_RAYS
         float StillFraction = 1.0f / 16.0f;
-        Uint RayBudget = 100000;     // Rays per frame at most
+        Uint RayBudget = 100000;     // Rays per frame at most, at 60 fps
         Uint SettleFrames = 60;      // While changing, a probe keeps 5% of its old light after this many frames
+        float MinHysteresis = 0.5f;  // But never less than this per refresh: a big volume on a small budget settles later instead of boiling
     };
 
     struct GIStats
@@ -64,6 +66,7 @@ namespace Surge
         Uint ProbesUpdated = 0; // This frame
         Uint Lights = 0;        // Point + spot lights the rays see (at most GlobalIllumination::MAX_LOCAL_LIGHTS)
         bool Changing = false;  // The light or the scene changed lately: probes refresh at the fast rate
+        bool Paused = false;    // Still for so long that the light settled: no rays until something changes
         float Hysteresis = 0.0f;
         Uint Instances = 0;
         Uint Meshes = 0;
@@ -84,8 +87,8 @@ namespace Surge
     *            + 32 fixed rays per probe, never turned and distance only, for relocation and classification (RTXGI's rule: decided by the
     *            turned rays, probes by a wall moved a little at every refresh)
     *   Blend  : DDGIBlend.glsl, into the irradiance + distance atlases with hysteresis, plus relocation out of walls and classification
-    * The probes refresh round robin: a small share per frame while nothing changes, a big one after the sun, a lamp, the sky,
-    * the environment, a material's color or emission or an instance (a door) changed. The Full PBR fragment reads them instead of the sky's
+    * The probes refresh round robin: a small share per frame while nothing changes, a big one after the sun, a lamp (by more than a flicker), the sky,
+    * the environment, a material's color or emission or an instance (a door) changed, and none at all once the light settled. The Full PBR fragment reads them instead of the sky's
     * diffuse light (set 2 bindings 11-14, FrameBlackboard::Resources.GI*), dims its reflections where they are darker, and fades back to the
     * sky outside. GIProbeViewPass draws the probes as spheres (GISettings::ShowProbes).
     * One volume at a time: another box (a second GIVolumeComponent turned on, the volume moved or resized, a Scene.Load) starts its probes
@@ -96,6 +99,7 @@ namespace Surge
     public:
         static constexpr Uint CHANGE_FRAMES = 120; // At least: longer while the bounce light of the change settles (GetBounceSettleFrames)
         static constexpr Uint STILL_SETTLE_FRAMES = 600;
+        static constexpr Uint STILL_PAUSE_FRAMES = 900; // 15 s at 60 fps without a change: the rays pause until the next one
         static constexpr float STILL_MAX_HYSTERESIS = 0.98f; // A running mean while still stops here: fp16 rounding freezes a texel ~2.5% off
         static constexpr Uint MAX_LOCAL_LIGHTS = 64; // Point + spot lights the rays see, the brightest first. A hit loops them all, shadows one
 
@@ -139,8 +143,6 @@ namespace Surge
             glm::vec3 GroundAmbient = glm::vec3(0.0f);
             float SkyLight = -1.0f;
             Uint EnvironmentVersion = 0;
-            Uint LocalLights = 0;
-            uint64_t LocalLightHash = 0; // Of the point/spot lights the rays see: a lamp turned on, moved or dimmed
             bool operator==(const LightState&) const = default;
         };
 
@@ -190,7 +192,7 @@ namespace Surge
         glm::vec3 mOrigin = glm::vec3(0.0f);
         GIQuality mVolumeQuality = GIQuality::OFF;
         Uint mRaysPerProbe = 0;
-        Uint mMaxProbesPerFrame = 0;
+        Uint mMaxProbesPerFrame = 0; // At 60 fps and below, the height of mRays
         bool mActive = false;
         float mFrameRateScale = 1.0f; // Frames per 1/60 s, smoothed: the frame counts' scale
         std::chrono::steady_clock::time_point mLastUpdate;
@@ -200,7 +202,9 @@ namespace Surge
         Uint mStillFrames = 0; // Since the last change settled
         Uint mFrame = 0;
         LightState mLights;
+        uint64_t mLampHash = 0; // Of mLocalLights: any difference, a flicker too
         Vector<Light> mLocalLights;                  // This frame's, uploaded to mLightBuffers
+        Vector<Light> mReferenceLights;              // mLocalLights when the light last changed: a lamp has to differ clearly from these to count
         Vector<std::pair<float, Uint>> mLightOrder;  // Importance, LightList index
         Uint mVersion = 1; // Bumped when an image handle the graphs bind changes
         std::mt19937 mRandom { 0x5EEDu };

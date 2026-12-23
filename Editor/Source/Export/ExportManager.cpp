@@ -66,12 +66,14 @@ namespace Surge
 
         const ExportState state = mSession.GetState();
 
-        // Cook at the end of a later frame, so "Cooking assets" is on screen before the main thread blocks on it
+        // Cooks are queued at the end of a later frame (scenes are saved first), the Editor keeps running while the workers cook them
         if(state == ExportState::COOKING && !mCookScheduled && mFrame > mCookRequestFrame + 1)
         {
             mCookScheduled = true;
-            Core::AddFrameEndCallback([this]() { StartWorker(); });
+            Core::AddFrameEndCallback([this]() { BeginCooking(); });
         }
+        if(mWaitingForCooks)
+            UpdateCooking();
 
         if(IsExportBusy(state))
         {
@@ -170,6 +172,7 @@ namespace Surge
         mRunPlatform = platform;
         mCookRequestFrame = mFrame;
         mCookScheduled = false;
+        mWaitingForCooks = false;
         mFinishHandled = false;
         mFailurePending = false;
         mSession.Start("Cooking assets");
@@ -185,6 +188,44 @@ namespace Surge
         return failed;
     }
 
+    void ExportManager::BeginCooking()
+    {
+        if(mSession.IsCancelled())
+        {
+            mSession.Finish(false);
+            return;
+        }
+
+        mSession.Log(Severity::Info, "> Cooking assets");
+        PrefabEditing::SyncScenesOnDisk(); // Scenes whose prefab instances are older than the prefab (changed outside the Editor) are saved first
+        AssetDatabase::Get().CookAllOutdatedAsync();
+        mWaitingForCooks = true;
+        mCooksLeft = 0;
+    }
+
+    void ExportManager::UpdateCooking()
+    {
+        // Cancelling leaves the cooks running: the Editor wants them anyway
+        if(mSession.IsCancelled())
+        {
+            mWaitingForCooks = false;
+            mSession.Finish(false);
+            return;
+        }
+
+        const Uint left = AssetDatabase::Get().GetPendingCookCount();
+        if(left > 0)
+        {
+            if(left != mCooksLeft)
+                mSession.SetDetail(std::format("{} asset{} left", left, left == 1 ? "" : "s"));
+            mCooksLeft = left;
+            return;
+        }
+
+        mWaitingForCooks = false;
+        Core::AddFrameEndCallback([this]() { StartWorker(); });
+    }
+
     void ExportManager::StartWorker()
     {
         if(mSession.IsCancelled())
@@ -193,11 +234,7 @@ namespace Surge
             return;
         }
 
-        // Cooking touches editor-side state, so it stays on the main thread
-        mSession.Log(Severity::Info, "> Cooking assets");
         Editor* editor = static_cast<Editor*>(Core::GetClient());
-        PrefabEditing::SyncScenesOnDisk(); // Scenes whose prefab instances are older than the prefab (changed outside the Editor) are saved first
-        AssetDatabase::Get().CookAllOutdated();
 
         Vector<String> failedShaders;
         if(!ShaderCompiler::CookLoadedShaders(failedShaders))

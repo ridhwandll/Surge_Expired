@@ -225,6 +225,8 @@ namespace Surge
         Uint flags = 0u;
         if(sprite.CornerRadius > 0.0f)
             flags = static_cast<Uint>(glm::clamp(sprite.CornerRadius * CORNER_RADIUS_SCALE, 1.0f, 65535.0f)) << CORNER_RADIUS_SHIFT;
+        if(!sprite.Texture.IsNull() && IsSRGBFormat(mRHI->GetDesc(sprite.Texture).Format))
+            flags |= SRGB_TEXTURE_FLAG; // Color images are cooked sRGB: without it a PNG would show darker than it is
 
         PushQuad(positions, uvs, glm::packUnorm4x8(sprite.Color), sprite.Texture, flags, clip);
     }

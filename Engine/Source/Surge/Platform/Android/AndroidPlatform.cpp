@@ -7,10 +7,12 @@
 #include "Surge/Platform/Android/AndroidWindow.hpp"
 #include <android/log.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <sys/resource.h>
 #include <sys/system_properties.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 #include <algorithm>
 
@@ -95,6 +97,14 @@ namespace Surge
 
         const auto seconds = [](const timeval& time) { return static_cast<double>(time.tv_sec) + static_cast<double>(time.tv_usec) * 1e-6; };
         return seconds(usage.ru_utime) + seconds(usage.ru_stime);
+    }
+
+    void Platform::SetCurrentThreadBackground(const char* name)
+    {
+        char shortName[16] = {}; // The kernel keeps 15 characters, longer names are refused
+        std::strncpy(shortName, name, sizeof(shortName) - 1);
+        pthread_setname_np(pthread_self(), shortName);
+        setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10); // Linux: per thread nice value, 0 is the default
     }
 
     uint64_t Platform::GetProcessMemoryBytes()

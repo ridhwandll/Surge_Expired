@@ -111,6 +111,7 @@ namespace Surge
     {
         UploadGrading(ctx, blackBoard.Settings.ColorGrading);
         WriteImages(ctx, blackBoard);
+        mGrainSeed++;
     }
 
     void PostProcessPass::UploadGrading(const FrameContext& ctx, const ColorGradingSettings& settings)
@@ -174,7 +175,8 @@ namespace Surge
             glm::vec4 DepthParams; // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic, w: first person meshes are below this depth
             glm::vec4 BloomTint; // rgb: tint * intensity
             glm::vec2 ScreenResolution;
-            glm::vec2 CameraNearFar;
+            Uint GrainSeed;
+            float _pad0;
             glm::vec2 AOResolution;
             glm::vec2 BloomTexelSize;
             float VignetteIntensity;
@@ -196,7 +198,7 @@ namespace Surge
         pc.Grain = blackBoard.Settings.PostProcess.Grain;
         pc.Exposure = std::exp2(blackBoard.Settings.PostProcess.Exposure); // Once here instead of per pixel
         pc.Tonemapper = static_cast<int>(blackBoard.Settings.PostProcess.Tonemap);
-        pc.CameraNearFar = blackBoard.Camera.NearFar;
+        pc.GrainSeed = mGrainSeed;
 
         const glm::mat4& proj = blackBoard.Camera.Projection;
         pc.DepthParams = glm::vec4(proj[2][2], proj[3][2], proj[2][3] != 0.0f ? 1.0f : 0.0f, blackBoard.GetFirstPersonDepth());

@@ -45,12 +45,19 @@ layout(std140, set = 2, binding = 1) uniform ShadowUBO
 void WriteVertexOutput(mat4 model)
 {
     vec4 worldPos = model * vec4(aPosition, 1.0);
+    mat3 linear = mat3(model);
+
+    // Tangents lie in the surface and move with it. The normal needs the inverse transpose, or a mesh scaled along one axis shades as
+    // if it were not squashed: the cofactor matrix is that times the determinant (no inverse needed, the length is normalized away), the
+    // determinant's sign keeps the normals of a mirrored (negative scale) mesh pointing out
+    mat3 cofactor = mat3(cross(linear[1], linear[2]), cross(linear[2], linear[0]), cross(linear[0], linear[1]));
+    float handedness = dot(linear[0], cofactor[0]) < 0.0 ? -1.0 : 1.0;
 
     vOutput.TexCoord = aTexCoord;
     vOutput.WorldPos = worldPos.xyz;
-    vOutput.Tangent = mat3(model) * normalize(aTangent);
-    vOutput.BiTangent = mat3(model) * normalize(aBiTangent);
-    vOutput.Normal = mat3(model) * normalize(aNormal);
+    vOutput.Tangent = linear * normalize(aTangent);
+    vOutput.BiTangent = linear * normalize(aBiTangent);
+    vOutput.Normal = cofactor * (normalize(aNormal) * handedness);
 
     vOutput.ViewDepth = -(uFrame.View * worldPos).z;
     vOutput.ShadowCoord = (uShadowParams.LightSpaceMatrix * worldPos).xyz; // Orthographic, w == 1

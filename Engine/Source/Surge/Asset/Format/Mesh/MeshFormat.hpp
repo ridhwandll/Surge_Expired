@@ -1,7 +1,9 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #pragma once
 #include "Surge/Asset/Format/AssetFormat.hpp"
+#include "Surge/Asset/Format/Material/MaterialFormat.hpp"
 #include "Surge/Graphics/HighLevel/Mesh.hpp"
+#include <span>
 
 namespace Rapt0R
 {
@@ -32,6 +34,8 @@ namespace Surge
 
         // overrides: one AssetID per material slot, INVALID = the slot keeps its glTF material
         void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides);
+        // The same with the transient materials given as cooked data, spec.Materials is ignored (Editor: MeshCooker on a worker thread)
+        void Write(Rapt0R::Writer& writer, const MeshSpecification& spec, const Vector<AssetID>& overrides, std::span<const MaterialBinary::Data> materials);
         bool Read(const AssetContext& context, Rapt0R::Reader& reader, MeshSpecification& outSpec); // context creates the transient materials
 
         // MobileSize of a payload (Android export: the payload cut to this size has no desktop only data). False on a bad size

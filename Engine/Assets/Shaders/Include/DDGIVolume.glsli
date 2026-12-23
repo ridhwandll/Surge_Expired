@@ -39,7 +39,7 @@ const float DDGI_MISS_DISTANCE = 65000.0; // A ray that hit nothing (fits the ra
 //   GroundAmbient   rgb, w: bounce (scales the light hits receive from the probes)
 //   Rays            x: turned rays per probe (DDGI_FIXED_RAYS follow them in the ray image), y: first probe of this frame, z: probes this frame,
 //                   w: probe count
-//   Params          x: frame (random seed), y: instance count
+//   Params          x: frame (random seed), y: instance count, z: point/spot lights in the trace's light buffer (binding 13)
 //   Relocation      x: closest a surface may come to a probe, y: share of backface hits that puts a probe inside geometry
 #define DDGI_UPDATE_MEMBERS \
     vec4 RayRotation0;      \

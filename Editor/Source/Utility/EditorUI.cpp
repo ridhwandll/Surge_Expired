@@ -85,7 +85,7 @@ namespace Surge
                 if(modified)
                 {
                     ImGui::Spacing();
-                    ImGui::TextColored(EditorUI::Colors::TextMuted, "Changed: the arrow next to the name brings the default back");
+                    ImGui::TextColored(EditorUI::Colors::TextMuted, "Value Changed");
                 }
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();

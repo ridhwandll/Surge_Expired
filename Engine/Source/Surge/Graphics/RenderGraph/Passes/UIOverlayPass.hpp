@@ -38,8 +38,9 @@ namespace Surge
         static constexpr Uint MAX_TEX_SLOTS_PER_BATCH = 16;
 
         // Packed into QuadVertex::TextureIndex, must match UI.glsl
-        // bits 0-7: texture slot, bits 8-23: MSDF px range * 256 (text) or corner radius * 4 (sprites), bit 31: MSDF text glyph
+        // bits 0-7: texture slot, bits 8-23: MSDF px range * 256 (text) or corner radius * 4 (sprites), bit 30: sRGB texture (sprites), bit 31: MSDF text glyph
         static constexpr Uint TEXT_GLYPH_FLAG = 0x80000000u;
+        static constexpr Uint SRGB_TEXTURE_FLAG = 0x40000000u; // The sampler decodes it to linear, UI.glsl encodes it back: the UI blends display values
         static constexpr Uint PX_RANGE_SHIFT = 8;
         static constexpr Uint CORNER_RADIUS_SHIFT = 8;
         static constexpr float CORNER_RADIUS_SCALE = 4.0f; // Quarter pixel precision, up to 16383 px

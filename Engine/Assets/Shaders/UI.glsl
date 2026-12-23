@@ -6,7 +6,7 @@
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in uint inColor;
 layout(location = 2) in vec2 inUV;
-layout(location = 3) in uint inTextureIndex; // bits 0-7: texture slot, bits 8-23: MSDF px range * 256, bit 31: MSDF text glyph
+layout(location = 3) in uint inTextureIndex; // bits 0-7: texture slot, bits 8-23: MSDF px range * 256 or corner radius * 4, bit 30: sRGB texture, bit 31: MSDF text glyph
 
 layout(push_constant) uniform PushConstants
 {
@@ -39,10 +39,18 @@ layout(location = 2) flat in uint inTextureIndex;
 layout(location = 0) out vec4 outColor;
 
 const uint TEXT_FLAG = 0x80000000u;
+const uint SRGB_FLAG = 0x40000000u; // UIOverlayPass::SRGB_TEXTURE_FLAG
 
 float Median(float r, float g, float b)
 {
     return max(min(r, g), min(max(r, g), b));
+}
+
+// The exact inverse of the hardware's sRGB decode, so a texel comes out as the value stored in the image
+vec3 LinearToSRGB(vec3 color)
+{
+    color = clamp(color, 0.0, 1.0);
+    return mix(color * 12.92, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), color));
 }
 
 void main()
@@ -57,7 +65,11 @@ void main()
 
     if((inTextureIndex & TEXT_FLAG) == 0u)
     {
-        outColor = SampleTextureSlot(slot, inUV, uvDx, uvDy) * color;
+        // An sRGB image was decoded to linear by the sampler (filtered in linear light), encoded back to the display values it holds
+        vec4 texel = SampleTextureSlot(slot, inUV, uvDx, uvDy);
+        if((inTextureIndex & SRGB_FLAG) != 0u)
+            texel.rgb = LinearToSRGB(texel.rgb);
+        outColor = texel * color;
 
         // Rounded rect: bits 8-23 hold the corner radius in quarter pixels. The quad is axis aligned and its UVs map it linearly,
         // so the rect size in pixels is 1 / (UV change per pixel), this also holds for quads clipped on the CPU (same mapping)

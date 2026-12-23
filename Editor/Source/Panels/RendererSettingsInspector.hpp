@@ -15,6 +15,14 @@ namespace Surge
     public:
         void Draw(Entity entity, RendererSettingsComponent& component);
 
+        // The settings 'scene' renders with: its active component's, the previewed profile. Null without one (it renders with the defaults)
+        static RenderSettings* FindActiveSettings(Scene& scene);
+
+        // Debug views (never saved), the same switches in the Inspector and the Scene view's toolbar. Rows of a property table
+        static void DrawDebugRows(RenderSettings& settings);
+        static bool HasDebugViewOn(const RenderSettings& settings);
+        static void TurnOffDebugViews(RenderSettings& settings);
+
     private:
         void DrawProfile(RendererSettingsComponent& component);
         // One section each. defaults: the profile's own (RenderSettings::GetDefault)

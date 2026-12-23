@@ -468,6 +468,7 @@ namespace Surge::ScriptBinding
                                          "OuterAngle", BIND_PROP(LightComponent, OuterAngle),
                                          "CastShadows", BIND_PROP(LightComponent, CastShadows),
                                          "ShadowBias", BIND_PROP(LightComponent, ShadowBias),
+                                         "AffectsGI", BIND_PROP(LightComponent, AffectsGI),
                                          STRICT_READ(LightComponent));
 
         lua.new_usertype<EnvironmentComponent>("EnvironmentComponent", sol::no_constructor,

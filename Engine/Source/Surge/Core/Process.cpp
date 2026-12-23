@@ -175,7 +175,7 @@ namespace Surge
 #endif
 
     int Process::Run([[maybe_unused]] const String& commandLine, [[maybe_unused]] const String& workDir, [[maybe_unused]] OutputCallback onOutput,
-                     [[maybe_unused]] void* userData, [[maybe_unused]] const std::atomic<bool>* cancel)
+                     [[maybe_unused]] void* userData, [[maybe_unused]] const std::atomic<bool>* cancel, [[maybe_unused]] ProcessFlags flags)
     {
 #if defined(SURGE_PLATFORM_WINDOWS)
         SECURITY_ATTRIBUTES securityAttributes = {};
@@ -203,12 +203,16 @@ namespace Surge
         startupInfo.hStdError = writePipe;
 
         // /S: cmd strips only the outer quote pair, the command itself is passed through untouched
-        std::wstring command = L"cmd.exe /S /C \"" + Utf8ToWide(commandLine) + L"\"";
+        std::wstring command = (flags & ProcessFlags::NO_SHELL) ? Utf8ToWide(commandLine) : L"cmd.exe /S /C \"" + Utf8ToWide(commandLine) + L"\"";
         const std::wstring directory = Utf8ToWide(workDir);
+
+        DWORD creationFlags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+        if(flags & ProcessFlags::BELOW_NORMAL_PRIORITY)
+            creationFlags |= BELOW_NORMAL_PRIORITY_CLASS;
 
         HANDLE job = CreateJobObjectW(nullptr, nullptr);
         PROCESS_INFORMATION processInfo = {};
-        const BOOL started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
+        const BOOL started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, creationFlags, nullptr,
                                             directory.empty() ? nullptr : directory.c_str(), &startupInfo, &processInfo);
 
         CloseHandle(writePipe); // The children hold their own copies now

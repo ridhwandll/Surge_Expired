@@ -51,7 +51,7 @@ namespace Surge
             return preset;
         }
 
-        // Overall Quality: AO stops at High like the Desktop defaults do, its Ultra costs ~10x for a small difference
+        // Overall Quality: AO stops at High like the Desktop defaults do, its Ultra takes 5x the samples for a small difference
         constexpr AOQuality GetOverallAOQuality(int level) { return static_cast<AOQuality>(std::min(level, static_cast<int>(AOQuality::HIGH))); }
 
         // Index into OVERALL_QUALITY_NAMES, 0 = the sections' presets don't match
@@ -170,7 +170,7 @@ namespace Surge
             ApplyOverallQuality(settings, overall - 1);
         EditorUI::TRowHelp("Sets the Quality of Shadows, Ambient Occlusion and Bloom in one go. It doesn't switch them on or off.\n\n"
                            "Low is made for phones, Ultra for gaming PCs. Custom = the three don't match.\n\n"
-                           "Ultra keeps Ambient Occlusion at High: its own Ultra costs about 10 times more.");
+                           "Ultra keeps Ambient Occlusion at High: its own Ultra costs a lot more for a small difference.");
 
         // Applied on release: each change rebuilds the scene targets of every graph
         if(!mEditingRenderScale)
@@ -346,8 +346,9 @@ namespace Surge
 
         ImGui::BeginDisabled(!ao.Enable);
         QualityRow(ao, defaults.AO,
-                   "How clean the effect is.\n\nLow: the fastest, can look a little noisy. For phones\nMedium: cleaner\nHigh: clean, the best choice for PCs\n"
-                   "Ultra: full resolution, costs about 10 times as much as High\n\nPicking one also resets the rows it drives under Advanced.");
+                   "How clean the effect is, and how still it stays while the camera moves.\n\nLow: the fastest, can look a little noisy. For phones\n"
+                   "Medium: cleaner, but thin things like railings and chair legs can shimmer. For slower PCs\n"
+                   "High: full resolution, steady. The best choice for PCs\nUltra: slightly steadier and more exact, costs a lot more\n\nPicking one also resets the rows it drives under Advanced.");
         EditorUI::TSliderFloat("Intensity", &ao.Intensity, 0.1f, 4.0f, "%.2f");
         EditorUI::TRowHelp("How dark the corners get. 1 = natural, high values soon look dirty.", ao.Intensity, defaults.AO.Intensity);
         EditorUI::TDragFloat("Radius", &ao.Radius, 0.01f, 0.01f, 10.0f, "%.2f m");
@@ -362,13 +363,14 @@ namespace Surge
             EditorUI::TDragFloat("Max Distance", &ao.MaxDistance, 0.5f, 1.0f, 1000.0f, "%.1f m");
             EditorUI::TRowHelp("Objects farther from the camera than this don't get the effect.", ao.MaxDistance, preset.MaxDistance);
             EditorUI::TSliderFloat("Resolution", &ao.ResolutionScale, 0.25f, 1.0f, "%.2fx");
-            EditorUI::TRowHelp("Resolution the effect is calculated at. 0.50 = a quarter of the pixels: hard to see and a lot faster.\n\nIn scripts: ResolutionScale", ao.ResolutionScale, preset.ResolutionScale);
+            EditorUI::TRowHelp("Resolution the effect is calculated at. 0.50 = a quarter of the pixels: a lot faster, but thin things like railings can shimmer when the camera moves.\n\n"
+                               "In scripts: ResolutionScale", ao.ResolutionScale, preset.ResolutionScale);
             EditorUI::TSliderInt("Directions", &ao.SliceCount, 1, 8);
             EditorUI::TRowHelp("In how many directions each pixel looks for nearby surfaces. More = less noise, and the cost grows with it.\n\nIn scripts: SliceCount", ao.SliceCount, preset.SliceCount);
             EditorUI::TSliderInt("Steps", &ao.StepsPerSlice, 1, 16);
             EditorUI::TRowHelp("How many points are checked along each direction. Raise it together with a large Radius.\n\nIn scripts: StepsPerSlice", ao.StepsPerSlice, preset.StepsPerSlice);
             EditorUI::TSliderInt("Blur Radius", &ao.BlurRadius, 0, 6);
-            EditorUI::TRowHelp("Smooths the noise away. 0 = no blur.", ao.BlurRadius, preset.BlurRadius);
+            EditorUI::TRowHelp("Smooths the noise away and keeps the effect still while the camera moves. High values soften fine creases. 0 = no blur.", ao.BlurRadius, preset.BlurRadius);
             EditorUI::TSliderFloat("Blur Sharpness", &ao.BlurSharpness, 0.0f, 32.0f, "%.1f");
             EditorUI::TRowHelp("Keeps the blur from running over the edges of objects. Raise it when you see a soft rim around them.", ao.BlurSharpness, preset.BlurSharpness);
             EditorUI::TCheckbox("Accurate Normals", &ao.AccurateNormals);
@@ -660,7 +662,7 @@ namespace Surge
             const String emissive = stats.EmissiveMaterials > 0 ? std::format(", {} glowing material{}", stats.EmissiveMaterials, stats.EmissiveMaterials == 1 ? "" : "s") : String();
             const String text = std::format("{} x {} x {} probes {:.2f} m apart, {} rays each, {} refreshed this frame{}{}", stats.ProbeCounts.x, stats.ProbeCounts.y, stats.ProbeCounts.z,
                                             std::min(stats.ProbeSpacing.x, std::min(stats.ProbeSpacing.y, stats.ProbeSpacing.z)), stats.RaysPerProbe, stats.ProbesUpdated,
-                                            emissive, stats.Changing ? " (light changing)" : "");
+                                            emissive, stats.Changing ? " (light changing)" : (stats.Paused ? " (settled: the rays pause until something changes)" : ""));
             EditorUI::THint(text.c_str());
         }
         ImGui::EndDisabled();
@@ -668,13 +670,41 @@ namespace Surge
 
     void RendererSettingsInspector::DrawDebugViews(RenderSettings& settings, const RenderSettings&)
     {
+        if(EditorUI::TSection({ .Title = "Debug Views",
+                                .Help = "Pictures that show how the renderer works, to find out why something looks wrong or runs slowly. They are never saved with the scene.\n\n"
+                                        "The Debug button over the Scene view has the same switches.",
+                                .Summary = HasDebugViewOn(settings) ? "On" : nullptr }))
+            DrawDebugRows(settings);
+    }
+
+    RenderSettings* RendererSettingsInspector::FindActiveSettings(Scene& scene)
+    {
+        auto view = scene.GetRegistry().view<RendererSettingsComponent>();
+        const entt::entity entity = scene.FindSceneWide(view, [&view](entt::entity e) { return view.get<RendererSettingsComponent>(e).Active; }); // Like Scene::UpdateRendering
+        return entity != entt::null ? &view.get<RendererSettingsComponent>(entity).GetProfileSettings(Core::GetRenderer()->GetRenderProfile()) : nullptr;
+    }
+
+    bool RendererSettingsInspector::HasDebugViewOn(const RenderSettings& settings)
+    {
+        return settings.Shadows.ShowCascades || settings.PostProcess.ShowAOOnly || settings.Occlusion.ShowBuffer || settings.Lod.ForceLod >= 0 ||
+               (UsesFullPBR(settings) && (settings.Lighting.ShowClusters || settings.GI.ShowIrradiance || settings.GI.ShowProbes));
+    }
+
+    void RendererSettingsInspector::TurnOffDebugViews(RenderSettings& settings)
+    {
+        settings.Shadows.ShowCascades = false;
+        settings.PostProcess.ShowAOOnly = false;
+        settings.Lighting.ShowClusters = false;
+        settings.Occlusion.ShowBuffer = false;
+        settings.Lod.ForceLod = -1;
+        settings.GI.ShowIrradiance = false;
+        settings.GI.ShowProbes = false;
+    }
+
+    // A new debug view also goes into HasDebugViewOn and TurnOffDebugViews
+    void RendererSettingsInspector::DrawDebugRows(RenderSettings& settings)
+    {
         const bool fullPBR = UsesFullPBR(settings);
-        const bool anyOn = settings.Shadows.ShowCascades || settings.PostProcess.ShowAOOnly || settings.Occlusion.ShowBuffer || settings.Lod.ForceLod >= 0 || (fullPBR && settings.Lighting.ShowClusters) ||
-                           (fullPBR && (settings.GI.ShowIrradiance || settings.GI.ShowProbes));
-        if(!EditorUI::TSection({ .Title = "Debug Views",
-                                 .Help = "Pictures that show how the renderer works, to find out why something looks wrong or runs slowly. They are never saved with the scene.",
-                                 .Summary = anyOn ? "On" : nullptr }))
-            return;
 
         ImGui::BeginDisabled(!settings.Shadows.Enable);
         EditorUI::TCheckbox("Show Cascades", &settings.Shadows.ShowCascades);

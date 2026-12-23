@@ -247,6 +247,14 @@ vec3 CalculateNormal()
         vec3 tangent = normalize(vInput.Tangent);
         vec3 bitangent = normalize(vInput.BiTangent);
 
+        // The back of a double sided surface flips its whole frame (glTF), not only the normal: with the tangents kept, its bumps would
+        // be lit from the wrong side
+        if (DOUBLE_SIDED && !gl_FrontFacing)
+        {
+            tangent = -tangent;
+            bitangent = -bitangent;
+        }
+
         vec3 bumpMapNormal = texture(NormalMap, vInput.TexCoord).xyz;
         bumpMapNormal = 2.0 * bumpMapNormal - vec3(1.0);
 

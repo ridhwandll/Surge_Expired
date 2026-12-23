@@ -7,6 +7,7 @@
 namespace Surge
 {
     struct EditorSettings;
+    struct RenderSettings;
     struct ViewportSettings;
     class Entity;
 
@@ -35,7 +36,7 @@ namespace Surge
         virtual bool GetDropPosition(const ImVec2& imageMin, const ImVec2& imageSize, glm::vec3& outPosition) override;
 
     private:
-        void DrawToolbar(EditorSettings& settings);
+        void DrawToolbar(EditorSettings& settings, RenderSettings* renderSettings); // renderSettings: null when the scene has no active Renderer Settings
         void HandleSelectionClick(Entity& selectedEntity, bool manipulatorActive, const ImVec2& imageMin, const ImVec2& imageSize);
 
     private:

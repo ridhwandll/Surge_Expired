@@ -6,6 +6,7 @@
 
 #include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Graphics/Renderer/Renderer.hpp"
+#include "Surge/Graphics/HighLevel/Mesh.hpp"
 #include "Surge/Physics/Physics.hpp"
 #include "Surge/Audio/AudioEngine.hpp"
 
@@ -175,8 +176,12 @@ namespace Surge
             mAssetManager->Unload(sceneID);
         mScenesToUnload.clear();
 
+        // Queued cooks: the workers' main thread steps, the main thread cooks of this frame, the finished ones
+        AssetDatabase::Get().Update();
+
         if(mCurrentProject.IsValid())
         {
+            ApplyRecookedAssets();
             SyncSceneContext(); // A Play deferred to the last frame end (Stop + Play in one frame) started the runtime scene there
             mScriptChecker.Update();
             mViewports.OnUpdate();
@@ -187,6 +192,29 @@ namespace Surge
         }
         else
             mScenes->Update({ .Camera = &mFrameCamera }); // The Project Browser's ImGui renders in the Renderer's frame
+    }
+
+    void Editor::ApplyRecookedAssets()
+    {
+        AssetDatabase::Get().TakeRecooked(mRecookedAssets);
+        for(AssetID id : mRecookedAssets)
+        {
+            // Holders of the old version keep it until they load it again. The edited scene's meshes are moved here (a reimport, Generate LODs),
+            // a running Play session keeps its own (animators and cloth were built from them) and shows the new one from the next Play.
+            // Other types show their new version once loaded again (scene reopened, Play)
+            if(!mEditScene || !mAssetManager->IsRegistered(id) || mAssetManager->GetMetadata(id).Type != AssetType::MESH)
+                continue;
+
+            Ref<Mesh> reloaded = mAssetManager->Load<Mesh>(id);
+            if(!reloaded)
+                continue;
+
+            for(auto [entity, meshComponent] : mEditScene->GetRegistry().view<MeshComponent>().each())
+            {
+                if(meshComponent.MeshAsset && meshComponent.MeshAsset->GetID() == id)
+                    meshComponent.MeshAsset = reloaded;
+            }
+        }
     }
 
     void Editor::OnImGuiRender()
@@ -676,6 +704,7 @@ namespace Surge
             OnRuntimeEnd();
 
         auto leave = [this]() {
+            AssetDatabase::Get().CancelAllCooks(); // The project's background cooks stop with it
             mPrefabStage = {}; // The scene behind Prefab Mode goes with the project
             SaveSettings(); // With the open script tabs, reopened next time
             mPanelManager.GetPanel<ScriptEditorPanel>()->CloseAll();

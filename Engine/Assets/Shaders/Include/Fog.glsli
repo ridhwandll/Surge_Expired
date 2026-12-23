@@ -10,8 +10,10 @@ float GetFogAmount(vec3 ray, float distanceToCamera)
     float travelled = distanceToCamera - clear;
 
     // The density falls off exponentially with the height: its integral along the ray is density * travelled * (1 - exp(-x)) / x
+    // The exponent is capped: looking steeply down with a far start, exp() overflows to infinity, and infinity times travelled = 0 (a
+    // surface before the start) is NaN, a black pixel. exp(80) is still far past opaque wherever travelled > 0
     float climb = uFrame.FogHeightFalloff * ray.y;
-    float density = uFrame.FogGlow.a * exp(-climb * clear);
+    float density = uFrame.FogGlow.a * exp(min(-climb * clear, 80.0));
     float x = max(climb * travelled, -60.0); // Looking far down: exp(60) is opaque already, exp(90) would be infinite
     float average = abs(x) > 0.001 ? (1.0 - exp(-x)) / x : 1.0 - 0.5 * x;
     return uFrame.FogColor.a * (1.0 - exp(-density * travelled * average));

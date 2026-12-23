@@ -218,51 +218,31 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("ShadowPass::BuildCascades");
 
-        constexpr Uint NUM_FRUSTUM_CORNERS = 8;
         const ShadowSettings& settings = bb.Settings.Shadows;
         const float resolution = static_cast<float>(mResolution);
 
         // Cascades only cover [near, Distance] instead of the whole view frustum, that's where the texels are worth spending
         const float minZ = bb.Camera.NearFar.x;
         const float maxZ = bb.Camera.NearFar.y;
-        const float clipRange = maxZ - minZ;
         mShadowDistance = std::clamp(settings.Distance, minZ, maxZ);
         const float shadowRange = mShadowDistance - minZ;
         const float ratio = mShadowDistance / minZ;
 
-        // Practical split scheme: blend of logarithmic and uniform splits, as fractions of the view frustum's depth
-        std::array<float, MAX_SHADOW_CASCADE_COUNT> splits = {};
+        // Practical split scheme: blend of logarithmic and uniform splits
         for(Uint i = 0; i < cascadeCount; i++)
         {
             const float p = (i + 1.0f) / static_cast<float>(cascadeCount);
             const float log = minZ * glm::pow(ratio, p);
             const float uniform = minZ + shadowRange * p;
-            const float d = settings.CascadeSplitLambda * (log - uniform) + uniform;
-            splits[i] = (d - minZ) / clipRange;
-            mCascadeEnds[i] = d;
+            mCascadeEnds[i] = settings.CascadeSplitLambda * (log - uniform) + uniform;
         }
 
-        // Reconstruct master view frustum in world space
-        glm::vec4 frustumCorners[NUM_FRUSTUM_CORNERS] =
-        {
-            // Near Plane
-            { 1.0f,  1.0f, 0.0f, 1.0f },
-            {-1.0f,  1.0f, 0.0f, 1.0f },
-            { 1.0f, -1.0f, 0.0f, 1.0f },
-            {-1.0f, -1.0f, 0.0f, 1.0f },
-
-            // Far Plane
-            { 1.0f,  1.0f, 1.0f, 1.0f },
-            {-1.0f,  1.0f, 1.0f, 1.0f },
-            { 1.0f, -1.0f, 1.0f, 1.0f },
-            {-1.0f, -1.0f, 1.0f, 1.0f },
-        };
-
-        for(glm::vec4& c : frustumCorners)
-        {
-            const glm::vec4 inv = bb.Camera.InverseViewProjection * c;
-            c = inv / inv.w;
-        }
+        // The view frustum from the lens, not from the inverted view projection: that one's rounding (near 0.1, far 1000) resizes the far
+        // cascades by a hair whenever the camera moves, and a new size slides the whole texel grid the snapping below holds still
+        const FrameCamera& camera = bb.Camera;
+        const glm::vec3 forward = -glm::vec3(camera.View[0][2], camera.View[1][2], camera.View[2][2]);
+        const bool perspective = camera.Projection[3][3] == 0.0f; // Orthographic projections keep w = 1
+        const float halfDiagonal = glm::length(glm::vec2(1.0f / camera.Projection[0][0], 1.0f / camera.Projection[1][1])); // Center to corner, perspective: at depth 1
 
         // Every cascade shares the light's rotation, so a cascade is a scale + offset of cascade 0 (Renderer3D.glsl relies on it)
         const glm::vec3 lightDir = glm::normalize(bb.Submissions.DirectionalLightDir);
@@ -272,29 +252,14 @@ namespace Surge
 
         mInstanceData.clear();
         mSkinnedInstanceData.clear();
-        float lastSplitDist = 0.0f;
         for(Uint cascade = 0; cascade < cascadeCount; cascade++)
         {
-            const float splitDist = splits[cascade];
-            glm::vec4 sliceCorners[NUM_FRUSTUM_CORNERS]; // Temporary buffer to protect master frustum
-
-            // Slice the frustum to this cascade's near/far range
-            for(Uint i = 0; i < 4; i++)
-            {
-                const glm::vec4 dist = frustumCorners[i + 4] - frustumCorners[i];
-                sliceCorners[i + 4] = frustumCorners[i] + dist * splitDist;
-                sliceCorners[i] = frustumCorners[i] + dist * lastSplitDist;
-            }
-
-            glm::vec3 frustumCenter = glm::vec3(0.0f);
-            for(const glm::vec4& c : sliceCorners)
-                frustumCenter += glm::vec3(c);
-            frustumCenter /= static_cast<float>(NUM_FRUSTUM_CORNERS);
-
-            // Bounding sphere: the box keeps its size while the camera rotates, so shadow edges don't swim
-            float radius = 0.0f;
-            for(const glm::vec4& c : sliceCorners)
-                radius = glm::max(radius, glm::length(glm::vec3(c) - frustumCenter));
+            // Bounding sphere of this cascade's slice: the box keeps its size while the camera moves and rotates, so shadow edges don't swim
+            const float sliceNear = cascade == 0 ? minZ : mCascadeEnds[cascade - 1];
+            const float sliceFar = mCascadeEnds[cascade];
+            const float centerDepth = (sliceNear + sliceFar) * 0.5f;
+            const glm::vec3 frustumCenter = camera.Position + forward * centerDepth;
+            float radius = glm::length(glm::vec2(sliceFar - centerDepth, perspective ? halfDiagonal * sliceFar : halfDiagonal)); // To the far corners
             radius = std::ceil(radius * 16.0f) / 16.0f;
             const float extent = radius * resolution / (resolution - 2.0f * CASCADE_BORDER_TEXELS);
             const float farPlane = 2.0f * extent;
@@ -337,7 +302,6 @@ namespace Surge
 
             mLightViewProjections[cascade] = shadowMatrix;
             mTexelWorldSizes[cascade] = 2.0f * extent / resolution;
-            lastSplitDist = splitDist;
 
             std::sort(mDrawItems.begin(), mDrawItems.end(), [](const ShadowDrawItem& a, const ShadowDrawItem& b)
             {

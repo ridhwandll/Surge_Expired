@@ -7,7 +7,7 @@
 namespace Surge
 {
     // Owns the platform exporters, the per-project export settings (ExportSettings.json next to the .surgeproj) and the
-    // lifetime of a run: cook on the main thread -> ExportTask on a worker thread -> result handling back on the main thread.
+    // lifetime of a run: queued cooks (the AssetDatabase's workers, the Editor keeps running) -> ExportTask on a worker thread -> result handling back on the main thread.
     // Everything here is main thread only, the worker only sees its ExportTask and the ExportSession
     class ExportManager
     {
@@ -52,7 +52,9 @@ namespace Surge
         template <typename T>
         void Register();
 
-        void StartWorker();
+        void BeginCooking();  // Frame end: saves stale scenes, queues a check of every asset
+        void UpdateCooking(); // Every frame until no cook is left
+        void StartWorker();   // Frame end, every asset cooked: shaders, collect, then the ExportTask on the worker
         void JoinWorker();
         void OnFinished(ExportState state);
         void LoadSettings(const Path& projectDir);
@@ -71,6 +73,8 @@ namespace Surge
         uint64_t mFrame = 0;
         uint64_t mCookRequestFrame = 0;
         bool mCookScheduled = false;
+        bool mWaitingForCooks = false;
+        Uint mCooksLeft = 0;
         bool mFinishHandled = true;
         bool mFailurePending = false;
 

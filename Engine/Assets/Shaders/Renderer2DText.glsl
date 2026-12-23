@@ -70,7 +70,7 @@ void main()
     if (opacity < 0.01)
         discard;
 
+    // Straight alpha: the pipeline blends with SRC_ALPHA, premultiplying here as well would darken the edges by alpha twice
     fillColor.a *= opacity;
-    fillColor.rgb *= fillColor.a;
     o_Color = fillColor;
 }

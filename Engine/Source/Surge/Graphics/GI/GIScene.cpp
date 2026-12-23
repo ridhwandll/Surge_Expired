@@ -13,6 +13,7 @@ namespace Surge
     namespace
     {
         constexpr Uint BLAS_LEAF_SIZE = 4;
+        constexpr float BLAS_SPLIT_SHARE = 0.25f; // Most extra leaf slots for large triangles (BVH::BuildTriangles), more of them hardly help
         constexpr Uint TLAS_LEAF_SIZE = 2;
         constexpr Uint MATERIAL_REFRESH_FRAMES = 15; // Material edits (a screen's glow turned on from Lua) reach the GI within a quarter second
         constexpr float MAX_EMISSION = 10000.0f;     // Per channel: the rays' radiance is stored in half floats
@@ -217,6 +218,7 @@ namespace Surge
         SURGE_PROFILE_FUNC("GIScene::BuildMesh");
         entry.Nodes.clear();
         entry.Triangles.clear();
+        entry.TriangleCount = 0;
         entry.Bounds.Reset();
         const Mesh& mesh = *entry.Mesh_;
         entry.SlotMaterials.assign(mesh.GetMaterials().size(), GIMaterial {}); // Filled by RefreshMaterials
@@ -230,24 +232,27 @@ namespace Surge
         const Uint triangleCount = static_cast<Uint>(indices.size() / 3);
         SG_ASSERT(slots.size() == triangleCount, "[GIScene] One material slot per proxy triangle");
 
-        Vector<AABB> bounds(triangleCount);
-        Vector<GITriangle> triangles(triangleCount);
+        Vector<BVH::Triangle> triangles(triangleCount);
         for(Uint t = 0; t < triangleCount; t++)
         {
-            const glm::vec3& p0 = positions[indices[t * 3]];
-            const glm::vec3& p1 = positions[indices[t * 3 + 1]];
-            const glm::vec3& p2 = positions[indices[t * 3 + 2]];
-            bounds[t] = AABB(glm::min(p0, glm::min(p1, p2)), glm::max(p0, glm::max(p1, p2)));
-            triangles[t] = GITriangle { p0, slots[t], glm::vec4(p1 - p0, 0.0f), glm::vec4(p2 - p0, 0.0f) };
-            entry.Bounds.Min = glm::min(entry.Bounds.Min, bounds[t].Min);
-            entry.Bounds.Max = glm::max(entry.Bounds.Max, bounds[t].Max);
+            for(Uint corner = 0; corner < 3; corner++)
+            {
+                const glm::vec3& position = positions[indices[t * 3 + corner]];
+                triangles[t][corner] = position;
+                entry.Bounds.Min = glm::min(entry.Bounds.Min, position);
+                entry.Bounds.Max = glm::max(entry.Bounds.Max, position);
+            }
         }
 
         Vector<Uint> order;
-        BVH::Build(bounds, BLAS_LEAF_SIZE, entry.Nodes, order);
-        entry.Triangles.resize(triangleCount);
-        for(Uint i = 0; i < triangleCount; i++)
-            entry.Triangles[i] = triangles[order[i]];
+        BVH::BuildTriangles(triangles, BLAS_LEAF_SIZE, BLAS_SPLIT_SHARE, entry.Nodes, order);
+        entry.TriangleCount = triangleCount;
+        entry.Triangles.reserve(order.size());
+        for(const Uint t : order)
+        {
+            const auto& [p0, p1, p2] = triangles[t];
+            entry.Triangles.push_back({ p0, slots[t], p1 - p0, t, p2 - p0 });
+        }
     }
 
     void GIScene::Repack()
@@ -272,8 +277,12 @@ namespace Surge
                 node.LeftFirst += node.Count == 0 ? entry.FirstNode : entry.FirstTriangle;
                 mNodes.push_back(node);
             }
-            mTriangles.insert(mTriangles.end(), entry.Triangles.begin(), entry.Triangles.end());
-            mTriangleCount += static_cast<Uint>(entry.Triangles.size());
+            for(GITriangle triangle : entry.Triangles)
+            {
+                triangle.ID += entry.FirstTriangle; // Unique over all meshes
+                mTriangles.push_back(triangle);
+            }
+            mTriangleCount += entry.TriangleCount;
         }
         UploadDeviceBuffers();
         RefreshMaterials();

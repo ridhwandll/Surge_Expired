@@ -6,7 +6,7 @@ namespace Surge
 {
     /*
     * BloomPass:
-    * Reads : MAIN_COLOR
+    * Reads : ANTI_ALIASED_COLOR (frames SMAA ran: small highlights flicker less when the camera moves), else MAIN_COLOR
     * Writes: BLOOM (+ internal mip chain, self managed)
     *
     * Mip chain at 1/2, 1/4, 1/8 ... resolution (manages its own renderpasses/dispatches, like ShadowPass):
@@ -28,7 +28,7 @@ namespace Surge
         {
             mName = "BloomPass";
             mGroup = PassGroup::BLOOM;
-            mReads = ImageBit(GraphImage::MAIN_COLOR);
+            mReads = ImageBit(GraphImage::MAIN_COLOR) | ImageBit(GraphImage::ANTI_ALIASED_COLOR);
             mWrites = ImageBit(GraphImage::BLOOM);
             mManagesOwnExecution = true;
         }
@@ -57,13 +57,12 @@ namespace Surge
         void BuildChain(const ChainConfig& config);
         void DestroyChain();
         void Rebuild(const ChainConfig& config, GraphResources& resources);
-        void UpdateDescriptorSets(Uint frameIndex);
+        void UpdateDescriptorSets(Uint frameIndex, ImageHandle sceneColor);
         void RecordStep(const FrameContext& ctx, ImageHandle target, const glm::uvec2& targetSize, FramebufferHandle framebuffer, DescriptorSetHandle set, const void* pushConstants, Uint pushConstantsSize);
 
     private:
         GraphicsRHI* mRHI = nullptr;
 
-        ImageHandle mSceneColor;
         ImageHandle mBloomOutput; // == mUpMips[0], GraphImage::BLOOM: stable handle (RecreateImage), a rebuild bumps GraphResources::Version
         SamplerHandle mLinearClampSampler;
 
@@ -83,5 +82,6 @@ namespace Surge
 
         Uint mGraphVersion = 0; // GraphResources::Version the descriptors were written for (the scene color's view)
         bool mDescriptorsDirty[RHISettings::FRAMES_IN_FLIGHT] = {};
+        bool mWrittenAntiAliased[RHISettings::FRAMES_IN_FLIGHT] = {}; // The scene color they were written with was ANTI_ALIASED_COLOR
     };
 }

@@ -16,6 +16,10 @@
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <array>
+#include <cfloat>
+#include <cstring>
+#include <map>
+#include <utility>
 
 namespace Surge
 {
@@ -801,10 +805,77 @@ namespace Surge
             Log<Severity::Info>("[MeshCooker] '{}' is a data map (normal or metallic-roughness): imported as linear", absTexturePath.filename().string());
     }
 
-    static void ExtractMaterials(const String& absPath, cgltf_data* data, MeshSpecification& spec)
+    // The material block of the shader as a new Material has it: what the worker builds the glTF materials' properties from. Snapshot on the
+    // main thread (Material::Create makes GPU resources, the Editor may recompile the shader)
+    struct MaterialLayout
     {
-        AssetManager* assetManager = Core::GetAssetManager();
-        bool importedTextures = false;
+        ShaderBuffer Block;
+        Vector<Byte> Defaults;
+    };
+
+    // A texture slot waiting for its texture's AssetID: registering it is main thread work (ImportTextures)
+    struct PendingTexture
+    {
+        Uint Material = 0;
+        const char* Slot = nullptr; // In the shader: AlbedoMap, RoughnessMetallicMap, NormalMap, EmissionMap
+        String RelativePath;        // To the Assets folder
+        Path AbsolutePath;
+        bool MarkLinear = false;    // A data map whose file name reads as color (MarkLinearDataImage)
+        AssetID Texture = AssetID(AssetID::INVALID);
+    };
+
+    template<typename T>
+    static void SetProperty(MaterialBinary::Data& material, const ShaderBuffer& block, const char* name, const T& value)
+    {
+        static_assert(std::is_trivially_copyable_v<T>, "[MeshCooker] SetProperty: only trivially copyable values");
+        const ShaderBufferMember* member = block.GetMember(name);
+        SG_ASSERT(member, "[MeshCooker] '{}' is not a member of the material block", name);
+        if(!member || sizeof(T) > member->Size || member->MemoryOffset + sizeof(T) > material.Properties.size())
+            return;
+        std::memcpy(material.Properties.data() + member->MemoryOffset, &value, sizeof(T));
+    }
+
+    // (Rid) What a BLEND material is really drawn with. Blender exports BLEND for every material whose Alpha socket is wired to a texture, brick
+    // walls included, and an FBX import wires all of them (Bistro: 205 of 206 materials). Translucent surfaces write no depth and cast no shadow,
+    // so the texture's alpha decides instead of the file's word: all opaque = SOLID (looks the same as blended), holes with thin soft edges
+    // = CUTOUT, anything else is meant to be see-through. Expects a base color factor without transparency
+    static SurfaceType ClassifyBlendTexture(const Path& absTexturePath)
+    {
+        constexpr Byte HOLE_ALPHA = 26;   // Below 10%
+        constexpr Byte SOLID_ALPHA = 250; // Above 98%: not visibly blended
+        constexpr float MAX_SOFT = 0.1f;  // Share of half transparent texels (antialiased edges) a cutout may have
+
+        const TextureSpecification image = Texture2DCooker::LoadFromSource(absTexturePath.string());
+        if(!image.Content)
+            return SurfaceType::TRANSLUCENT; // Unreadable: as the file says
+
+        const Byte* texels = static_cast<const Byte*>(image.Content);
+        const size_t count = static_cast<size_t>(image.Width) * image.Height;
+        size_t holes = 0, opaque = 0;
+        Byte highest = 0;
+        for(size_t i = 0; i < count; i++)
+        {
+            const Byte alpha = texels[i * 4 + 3];
+            holes += alpha < HOLE_ALPHA;
+            opaque += alpha >= SOLID_ALPHA;
+            highest = std::max(highest, alpha);
+        }
+        Texture2DCooker::FreeLoadedSource(image);
+
+        if(opaque == count || highest == 0) // Zero everywhere is an unused channel: nobody ships an invisible material
+            return SurfaceType::SOLID;
+
+        // Fewer holes than soft texels is a window in a solid texture (a car's atlas), not a leaf's edge
+        const size_t soft = count - holes - opaque;
+        return holes > soft && opaque > 0 && static_cast<float>(soft) <= static_cast<float>(count) * MAX_SOFT ? SurfaceType::CUTOUT : SurfaceType::TRANSLUCENT;
+    }
+
+    // Worker side: the glTF materials as cooked data, the properties laid out like Material::Set does. Texture slots are left to the main
+    // thread (ImportTextures), the Use* switches to ApplyTextures once it is known which textures could be imported
+    static void ExtractMaterials(const CookContext& context, cgltf_data* data, const MaterialLayout& layout, Vector<MaterialBinary::Data>& outMaterials,
+                                 Vector<PendingTexture>& outTextures)
+    {
+        const String absPath = context.SourcePath.generic_string();
 
         // Images a material reads as color: never switched to linear even when another one uses them as data
         Vector<const cgltf_image*> colorImages;
@@ -818,116 +889,172 @@ namespace Surge
             }
         }
 
-        auto SetMaterialTexture = [&](const Path& meshPath, cgltf_texture_view& texView, Ref<Material>& material, const String& texName, const char* usage) -> bool {
+        // Returns the image's path, empty when the slot stays without a texture
+        auto AddTexture = [&](Uint materialIndex, const cgltf_texture_view& texView, const char* slot, const char* usage) -> Path {
             if(!texView.texture || !texView.texture->image)
-                return false;
+                return {};
 
             cgltf_image* image = texView.texture->image;
-
             Path absTexturePath;
             if(image->buffer_view || (image->uri && strncmp(image->uri, "data:", 5) == 0))
-                absTexturePath = ExtractEmbeddedImage(meshPath, data, image, usage);
+                absTexturePath = ExtractEmbeddedImage(absPath, data, image, usage); // Files of this model only: safe on the worker
             else if(image->uri)
             {
                 String uri = image->uri;
                 uri.resize(cgltf_decode_uri(uri.data())); // "My%20Texture.png" -> "My Texture.png"
-                absTexturePath = (Filesystem::GetParentPath(meshPath) / uri).lexically_normal();
+                absTexturePath = (Filesystem::GetParentPath(absPath) / uri).lexically_normal();
             }
 
             if(absTexturePath.empty())
-                return false;
+                return {};
 
-            const bool dataMap = strcmp(usage, "Normal") == 0 || strcmp(usage, "MetallicRoughness") == 0;
-            if(dataMap && image->uri && !image->buffer_view && strncmp(image->uri, "data:", 5) != 0 &&
-               std::find(colorImages.begin(), colorImages.end(), image) == colorImages.end())
-                MarkLinearDataImage(absTexturePath); // Extracted images carry their usage in their name already
-
-            const Path relTexturePath = absTexturePath.lexically_relative(Path(assetManager->GetAssetsDirectory()));
+            const Path relTexturePath = absTexturePath.lexically_relative(context.AssetsDirectory);
             if(relTexturePath.empty() || *relTexturePath.begin() == "..")
             {
                 Log<Severity::Warn>("[Mesh] Texture '{}' is outside the assets directory, skipping.", absTexturePath.string());
-                return false;
+                return {};
             }
 
-            const String relativePath = relTexturePath.generic_string();
-            if(!assetManager->GetIDFromPath(relativePath).IsValid())
-                importedTextures = true;
-            const AssetID texID = AssetDatabase::Get().Import(relativePath, AssetType::TEXTURE2D, false);
+            const bool dataMap = strcmp(usage, "Normal") == 0 || strcmp(usage, "MetallicRoughness") == 0;
+            PendingTexture& texture = outTextures.emplace_back();
+            texture.Material = materialIndex;
+            texture.Slot = slot;
+            texture.RelativePath = relTexturePath.generic_string();
+            texture.AbsolutePath = absTexturePath;
+            // Extracted images carry their usage in their name already
+            texture.MarkLinear = dataMap && image->uri && !image->buffer_view && strncmp(image->uri, "data:", 5) != 0 &&
+                                 std::find(colorImages.begin(), colorImages.end(), image) == colorImages.end();
+            return absTexturePath;
+        };
 
-            if(!texID.IsValid())
-                return false;
+        // Several materials share an image: each is decoded once
+        std::map<Path, SurfaceType> blendTextures;
+        std::array<Uint, 3> blendSurfaces = {}; // BLEND materials per SurfaceType they ended up with
 
-            material->SetTexture(texName, assetManager->Load<Texture2D>(texID));
-            return true;
-            };
-
-        if(data->materials_count > 0)
+        outMaterials.resize(data->materials_count);
+        for(size_t i = 0; i < data->materials_count; i++)
         {
-            spec.Materials.resize(data->materials_count);
+            if(context.IsCancelled()) // Cook drops the result
+                return;
 
-            for(size_t i = 0; i < data->materials_count; i++)
+            const cgltf_material& mat = data->materials[i];
+            const Uint materialIndex = static_cast<Uint>(i);
+            MaterialBinary::Data& material = outMaterials[i];
+            material.Name = mat.name ? mat.name : "Unnamed";
+            material.Properties = layout.Defaults;
+            material.DoubleSided = mat.double_sided;
+            if (mat.alpha_mode == cgltf_alpha_mode_opaque)
+                material.Surface = SurfaceType::SOLID;
+            else if(mat.alpha_mode == cgltf_alpha_mode_mask)
             {
-                cgltf_material& mat = data->materials[i];
-                const String materialName = mat.name ? mat.name : "Unnamed";
-
-                Ref<Material> material = Material::Create(*Core::GetRenderer(), materialName);
-                spec.Materials[i] = material;
-
-                ImageHandle whiteTexture = Core::GetRenderer()->GetWhiteTexture();
-                material->SetTexture("AlbedoMap", whiteTexture);
-                material->SetTexture("NormalMap", whiteTexture);
-                material->SetTexture("RoughnessMetallicMap", whiteTexture);
-                material->SetTexture("EmissionMap", whiteTexture);
-
-                material->SetDoubleSided(mat.double_sided);
-                if(mat.alpha_mode == cgltf_alpha_mode_mask)
-                {
-                    material->SetSurface(SurfaceType::CUTOUT);
-                    material->Set<float>("AlphaCutoff", mat.alpha_cutoff);
-                }
-                else if(mat.alpha_mode == cgltf_alpha_mode_blend)
-                    material->SetSurface(SurfaceType::TRANSLUCENT);
-
-                if(mat.has_pbr_metallic_roughness)
-                {
-                    auto& pbr = mat.pbr_metallic_roughness;
-                    material->Set<float>("Opacity", pbr.base_color_factor[3]);
-                    material->Set<glm::vec3>("Albedo", glm::vec3(pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]));
-                    material->Set<float>("Roughness", pbr.roughness_factor);
-                    material->Set<float>("Metallic", pbr.metallic_factor);
-                    material->Set<float>("Reflectance", 0.5f);
-
-                    if(SetMaterialTexture(absPath, pbr.base_color_texture, material, "AlbedoMap", "BaseColor"))
-                        material->Set<int>("UseAlbedoMap", 1);
-                    if(SetMaterialTexture(absPath, pbr.metallic_roughness_texture, material, "RoughnessMetallicMap", "MetallicRoughness"))
-                    {
-                        material->Set<int>("UseRoughnessMap", 1);
-                        material->Set<int>("UseMetallicMap", 1);
-                    }
-
-                    // ORM packing (occlusion in the metallic-roughness image's red channel): Full PBR reads it as material AO. A separate
-                    // occlusion image is not imported, it would cost a texture slot on every material
-                    const cgltf_texture* occlusion = mat.occlusion_texture.texture;
-                    const cgltf_texture* packed = pbr.metallic_roughness_texture.texture;
-                    if(occlusion && packed && occlusion->image && occlusion->image == packed->image)
-                        material->Set<float>("OcclusionStrength", mat.occlusion_texture.scale);
-                }
-                if(SetMaterialTexture(absPath, mat.normal_texture, material, "NormalMap", "Normal"))
-                    material->Set<int>("UseNormalMap", 1);
-                else
-                    material->Set<int>("UseNormalMap", 0);
-
-                material->Set<glm::vec3>("Emission", glm::vec3(mat.emissive_factor[0], mat.emissive_factor[1], mat.emissive_factor[2]));
-                float emissiveStrength = mat.has_emissive_strength ? mat.emissive_strength.emissive_strength : 1.0f;
-                material->Set<float>("EmissionIntensity", emissiveStrength);
-                if(SetMaterialTexture(absPath, mat.emissive_texture, material, "EmissionMap", "Emission"))
-                    material->Set<int>("UseEmissionMap", 1);
+                material.Surface = SurfaceType::CUTOUT;
+                SetProperty(material, layout.Block, "AlphaCutoff", mat.alpha_cutoff);
             }
+
+            Path baseColorPath;
+            if(mat.has_pbr_metallic_roughness)
+            {
+                const auto& pbr = mat.pbr_metallic_roughness;
+                SetProperty(material, layout.Block, "Opacity", pbr.base_color_factor[3]);
+                SetProperty(material, layout.Block, "Albedo", glm::vec3(pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]));
+                SetProperty(material, layout.Block, "Roughness", pbr.roughness_factor);
+                SetProperty(material, layout.Block, "Metallic", pbr.metallic_factor);
+                SetProperty(material, layout.Block, "Reflectance", 0.5f);
+                baseColorPath = AddTexture(materialIndex, pbr.base_color_texture, "AlbedoMap", "BaseColor");
+                AddTexture(materialIndex, pbr.metallic_roughness_texture, "RoughnessMetallicMap", "MetallicRoughness");
+
+                // ORM packing (occlusion in the metallic-roughness image's red channel): Full PBR reads it as material AO. A separate
+                // occlusion image is not imported, it would cost a texture slot on every material
+                const cgltf_texture* occlusion = mat.occlusion_texture.texture;
+                const cgltf_texture* packed = pbr.metallic_roughness_texture.texture;
+                if(occlusion && packed && occlusion->image && occlusion->image == packed->image)
+                    SetProperty(material, layout.Block, "OcclusionStrength", mat.occlusion_texture.scale);
+            }
+            if(mat.alpha_mode == cgltf_alpha_mode_blend)
+            {
+                const float opacity = mat.has_pbr_metallic_roughness ? mat.pbr_metallic_roughness.base_color_factor[3] : 1.0f;
+                if(opacity < 0.99f)
+                    material.Surface = SurfaceType::TRANSLUCENT;
+                else if(baseColorPath.empty())
+                    material.Surface = SurfaceType::SOLID;
+                else
+                {
+                    const auto [known, isNew] = blendTextures.try_emplace(baseColorPath, SurfaceType::TRANSLUCENT);
+                    if(isNew)
+                        known->second = ClassifyBlendTexture(baseColorPath);
+                    material.Surface = known->second;
+                }
+                blendSurfaces[static_cast<size_t>(material.Surface)]++;
+            }
+            AddTexture(materialIndex, mat.normal_texture, "NormalMap", "Normal");
+            SetProperty(material, layout.Block, "UseNormalMap", 0);
+
+            SetProperty(material, layout.Block, "Emission", glm::vec3(mat.emissive_factor[0], mat.emissive_factor[1], mat.emissive_factor[2]));
+            const float emissiveStrength = mat.has_emissive_strength ? mat.emissive_strength.emissive_strength : 1.0f;
+            SetProperty(material, layout.Block, "EmissionIntensity", emissiveStrength);
+            AddTexture(materialIndex, mat.emissive_texture, "EmissionMap", "Emission");
+        }
+
+        const auto [solid, cutout, translucent] = blendSurfaces;
+        if(solid + cutout > 0)
+            Log<Severity::Info>("[MeshCooker] '{}': of {} blended materials {} are solid, {} cutout and {} translucent by their opacity", absPath,
+                                solid + cutout + translucent, solid, cutout, translucent);
+    }
+
+    // Main thread: the registry. Every texture gets its ID; a new one is imported (and queued for a background cook by Import), a known one
+    // gets a freshness check queued (its .import may have just changed), so the textures cook on the workers while the model is not drawn yet
+    static void ImportTextures(Vector<PendingTexture>& textures)
+    {
+        AssetDatabase& database = AssetDatabase::Get();
+        const AssetManager* assetManager = database.GetAssetManager();
+        bool importedTextures = false;
+        for(PendingTexture& texture : textures)
+        {
+            if(texture.MarkLinear)
+                MarkLinearDataImage(texture.AbsolutePath);
+
+            const bool known = assetManager->GetIDFromPath(texture.RelativePath).IsValid();
+            texture.Texture = database.Import(texture.RelativePath, AssetType::TEXTURE2D, false);
+            if(!texture.Texture.IsValid())
+                continue;
+            if(known)
+                database.CookAsync(texture.Texture, CookPriority::LOW, true);
+            importedTextures |= !known;
         }
 
         // The mesh binary references the textures by ID, which must survive an Editor restart
         if(importedTextures)
-            AssetDatabase::Get().SaveRegistry();
+            database.SaveRegistry();
+    }
+
+    // Worker side: the imported textures go into their slots and switch their maps on (a texture that could not be imported leaves the map off)
+    static void ApplyTextures(const Vector<PendingTexture>& textures, const ShaderBuffer& block, Vector<MaterialBinary::Data>& materials)
+    {
+        for(const PendingTexture& texture : textures)
+        {
+            SG_ASSERT(texture.Material < materials.size(), "[MeshCooker] A texture of a material that doesn't exist");
+            if(!texture.Texture.IsValid() || texture.Material >= materials.size())
+                continue;
+
+            MaterialBinary::Data& material = materials[texture.Material];
+            auto slot = std::find_if(material.Textures.begin(), material.Textures.end(), [&texture](const MaterialBinary::Data::TextureSlot& s) { return s.Name == texture.Slot; });
+            if(slot == material.Textures.end())
+                material.Textures.emplace_back(texture.Slot, texture.Texture);
+            else
+                slot->Texture = texture.Texture;
+
+            if(strcmp(texture.Slot, "AlbedoMap") == 0)
+                SetProperty(material, block, "UseAlbedoMap", 1);
+            else if(strcmp(texture.Slot, "RoughnessMetallicMap") == 0)
+            {
+                SetProperty(material, block, "UseRoughnessMap", 1);
+                SetProperty(material, block, "UseMetallicMap", 1);
+            }
+            else if(strcmp(texture.Slot, "NormalMap") == 0)
+                SetProperty(material, block, "UseNormalMap", 1);
+            else if(strcmp(texture.Slot, "EmissionMap") == 0)
+                SetProperty(material, block, "UseEmissionMap", 1);
+        }
     }
 
     static void FreeGLTF(cgltf_data* data)
@@ -1017,8 +1144,8 @@ namespace Surge
     // (Rid) Occlusion proxy for OcclusionBuffer: every static submesh in model space, welded by position (UV/normal seams would stop the
     // simplifier at every seam), then simplified within 1% of the model's size with its open borders locked, so the proxy stays on the
     // surface instead of shrinking or bulging past it. Dense results (foliage, clutter) make poor occluders and cost raster time: dropped.
-    // Only solid submeshes hide what is behind them, materials holds what every slot is drawn with (overrides included)
-    static void BuildOccluder(MeshSpecification& spec, const Vector<Ref<Material>>& materials)
+    // Only solid submeshes hide what is behind them, surfaces holds what every slot is drawn with (overrides included)
+    static void BuildOccluder(MeshSpecification& spec, const Vector<SurfaceType>& surfaces)
     {
         constexpr size_t MAX_OCCLUDER_TRIANGLES = 1024;
         constexpr float MAX_ERROR = 0.01f;
@@ -1032,7 +1159,7 @@ namespace Surge
         Vector<Uint> slots;
         for(const Submesh& sm : spec.Submeshes)
         {
-            if(sm.MaterialIndex >= materials.size() || materials[sm.MaterialIndex]->GetSurface() != SurfaceType::SOLID)
+            if(sm.MaterialIndex >= surfaces.size() || surfaces[sm.MaterialIndex] != SurfaceType::SOLID)
                 continue;
             if(std::find(slots.begin(), slots.end(), sm.MaterialIndex) == slots.end())
                 slots.push_back(sm.MaterialIndex);
@@ -1077,12 +1204,24 @@ namespace Surge
 
     // (Rid) Real-time GI trace proxy (GIScene): every static submesh in model space whatever its surface (the tracer lets light through cutout and
     // translucent materials at runtime, by what the slot is drawn with then). Simplified per material slot, so every triangle keeps its slot, with
-    // the open borders locked: door and window openings stay where they are, the seams between slots stay closed. Within 1% of the model's size
-    // first, a dense model still over budget is simplified harder instead of dropped: every mesh has to block light
+    // the open borders locked: door and window openings stay where they are, the seams between slots stay closed. Within 1% of a slot's size, at
+    // most MAX_DEVIATION. A model still over budget is simplified harder instead of dropped (every mesh has to block light): borders may move and
+    // loose parts too small for the probes to notice go. Never past MAX_DEVIATION though: a percentage of a whole street is meters, its walls
+    // let light through (Bistro: 18% of the rays). A ray's cost hardly follows the triangle count, so a large level stays over budget
     static void BuildGIProxy(MeshSpecification& spec)
     {
         constexpr size_t MAX_GI_TRIANGLES = 16384;
-        constexpr std::array<float, 2> MAX_ERRORS = { 0.01f, 0.04f };
+        constexpr size_t HARD_LIMIT = 512 * 1024; // Past it accuracy gives way: a model in centimeters, or far too dense
+        constexpr float MAX_DEVIATION = 0.05f;    // Meters (glTF's unit)
+        constexpr float MAX_LOOSE_PART = 0.3f;    // Meters
+        struct Pass
+        {
+            float MaxError; // Share of the slot's size
+            size_t Enough;  // Triangles the pass has to get down to, else the next one runs
+            bool Capped;    // MaxError ends at MAX_DEVIATION
+            bool Loose;     // Moves open borders, drops loose parts
+        };
+        constexpr std::array<Pass, 3> PASSES = { Pass { 0.01f, MAX_GI_TRIANGLES, true, false }, Pass { 0.04f, HARD_LIMIT, true, true }, Pass { 0.04f, SIZE_MAX, false, true } };
         if(!spec.Skin.empty() || spec.Indices.empty())
             return;
 
@@ -1129,25 +1268,52 @@ namespace Surge
             geometry.Positions.resize(uniqueCount);
         }
 
+        glm::vec3 modelMin(FLT_MAX);
+        glm::vec3 modelMax(-FLT_MAX);
+        for(const SlotGeometry& geometry : slots)
+        {
+            for(const glm::vec3& position : geometry.Positions)
+            {
+                modelMin = glm::min(modelMin, position);
+                modelMax = glm::max(modelMax, position);
+            }
+        }
+        const glm::vec3 modelSize = modelMax - modelMin;
+        const float loosePart = std::min(MAX_LOOSE_PART, std::max({ modelSize.x, modelSize.y, modelSize.z }) * 0.02f);
+
         // Each slot keeps its share of the budget
         const double budgetScale = std::min(1.0, static_cast<double>(MAX_GI_TRIANGLES) / static_cast<double>(totalTriangles));
         Vector<Vector<uint32_t>> simplified(slots.size());
-        for(const float maxError : MAX_ERRORS)
+        for(const Pass& pass : PASSES)
         {
             size_t resultTriangles = 0;
             for(size_t i = 0; i < slots.size(); i++)
             {
                 const SlotGeometry& geometry = slots[i];
-                simplified[i].clear();
+                Vector<uint32_t>& result = simplified[i];
+                result.clear();
                 if(geometry.Indices.empty())
                     continue;
+
+                const float* positions = &geometry.Positions[0].x;
+                const size_t positionCount = geometry.Positions.size();
+                const float slotSize = std::max(meshopt_simplifyScale(positions, positionCount, sizeof(glm::vec3)), 1e-6f);
+                const float maxError = pass.Capped ? std::min(pass.MaxError, MAX_DEVIATION / slotSize) : pass.MaxError;
+                const unsigned int options = pass.Loose ? meshopt_SimplifyPrune : meshopt_SimplifyLockBorder;
                 const size_t target = std::max<size_t>(3, static_cast<size_t>(static_cast<double>(geometry.Indices.size() / 3) * budgetScale) * 3);
-                simplified[i].resize(geometry.Indices.size());
-                float resultError = 0.0f;
-                simplified[i].resize(meshopt_simplify(simplified[i].data(), geometry.Indices.data(), geometry.Indices.size(), &geometry.Positions[0].x, geometry.Positions.size(), sizeof(glm::vec3), target, maxError, meshopt_SimplifyLockBorder, &resultError));
-                resultTriangles += simplified[i].size() / 3;
+                result.resize(geometry.Indices.size());
+                result.resize(meshopt_simplify(result.data(), geometry.Indices.data(), geometry.Indices.size(), positions, positionCount, sizeof(glm::vec3), target, maxError, options, nullptr));
+                if(pass.Loose && !result.empty())
+                {
+                    Vector<uint32_t> pruned(result.size());
+                    pruned.resize(meshopt_simplifyPrune(pruned.data(), result.data(), result.size(), positions, positionCount, sizeof(glm::vec3), loosePart / slotSize));
+                    result = std::move(pruned);
+                }
+                resultTriangles += result.size() / 3;
             }
-            if(resultTriangles <= MAX_GI_TRIANGLES)
+            if(!pass.Capped)
+                Log<Severity::Warn>("[MeshCooker] A model has {} triangles, its GI proxy lost accuracy ({} left): light may leak through its walls", totalTriangles, resultTriangles);
+            if(resultTriangles <= pass.Enough)
                 break;
         }
 
@@ -1233,13 +1399,31 @@ namespace Surge
 
     bool MeshCooker::Cook(const CookContext& context) const
     {
+        // Main thread first: the material block's layout and what the overridden slots are drawn with (loads the override materials)
+        MaterialLayout layout;
+        Vector<std::pair<Uint, SurfaceType>> overrideSurfaces;
+        const bool prepared = context.RunOnMainThread([&layout, &overrideSurfaces, &context]() {
+            Ref<Material> material = Material::Create(*Core::GetRenderer(), "MeshCooker");
+            layout.Block = material->GetReflectedBuffer();
+            const MemoryBlock& defaults = material->GetCPUData();
+            layout.Defaults.assign(defaults.As<Byte>(), defaults.As<Byte>() + defaults.GetSize());
+
+            AssetManager* assetManager = Core::GetAssetManager();
+            for(const auto& [slot, materialID] : context.Settings.MaterialOverrides)
+            {
+                if(Ref<Material> overrideMaterial = assetManager->Load<Material>(materialID))
+                    overrideSurfaces.emplace_back(slot, overrideMaterial->GetSurface());
+            }
+        });
+        if(!prepared)
+            return false;
+
         const String sourceAbsPath = context.SourcePath.generic_string();
         cgltf_data* data = ParseGLTF(sourceAbsPath);
         if(!data)
             return false;
 
         MeshSpecification spec;
-
         if(SkeletonBuild skeletonBuild; BuildSkeleton(data, spec, skeletonBuild, sourceAbsPath))
         {
             ExtractSkinnedGeometry(data, spec, skeletonBuild);
@@ -1249,32 +1433,51 @@ namespace Surge
         else
             ExtractGeometry(data, spec);
 
-        ExtractMaterials(sourceAbsPath, data, spec);
+        Vector<MaterialBinary::Data> materials;
+        Vector<PendingTexture> textures;
+        ExtractMaterials(context, data, layout, materials, textures);
         FreeGLTF(data);
+        if(context.IsCancelled())
+            return false;
+
+        // The textures are registered on the main thread while the worker goes on
+        if(!textures.empty() && !context.RunOnMainThread([&textures]() { ImportTextures(textures); }))
+            return false;
+        ApplyTextures(textures, layout.Block, materials);
+        if(context.IsCancelled())
+            return false;
+
         OptimizeMesh(spec);
+        if(context.IsCancelled())
+            return false;
 
         // Material overrides are the model's import settings (Inspector), baked into the cooked mesh
-        Vector<AssetID> overrides(spec.Materials.size(), AssetID(AssetID::INVALID));
-        Vector<Ref<Material>> materials = spec.Materials;
+        Vector<AssetID> overrides(materials.size(), AssetID(AssetID::INVALID));
+        Vector<SurfaceType> surfaces(materials.size());
+        for(size_t slot = 0; slot < materials.size(); slot++)
+            surfaces[slot] = materials[slot].Surface;
         for(const auto& [slot, materialID] : context.Settings.MaterialOverrides)
         {
             if(slot < overrides.size())
-            {
                 overrides[slot] = materialID;
-                if(Ref<Material> material = Core::GetAssetManager()->Load<Material>(materialID))
-                    materials[slot] = std::move(material);
-            }
             else
                 Log<Severity::Warn>("[MeshCooker] '{}' has an override for material slot {}, the model only has {}", sourceAbsPath, slot, overrides.size());
         }
+        for(const auto& [slot, surface] : overrideSurfaces)
+        {
+            if(slot < surfaces.size())
+                surfaces[slot] = surface;
+        }
 
-        BuildOccluder(spec, materials);
+        BuildOccluder(spec, surfaces);
         BuildGIProxy(spec);
         if(context.Settings.GenerateLods)
             BuildLods(spec); // Last: appends triangles the proxies must not see
+        if(context.IsCancelled())
+            return false;
 
         Rapt0R::Writer payload(spec.Vertices.size() * (sizeof(Vertex) + sizeof(VertexSkin)) + spec.Indices.size() * sizeof(Index) + 4096);
-        MeshBinary::Write(payload, spec, overrides);
+        MeshBinary::Write(payload, spec, overrides, materials);
         return context.Write(MeshBinary::VERSION, payload);
     }
 }

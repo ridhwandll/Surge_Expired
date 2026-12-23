@@ -23,7 +23,8 @@ PBRParameters gPBRParams;
 
 void PrepareMaterialTerms()
 {
-    mediump vec3 f0 = vec3(0.04) * uMaterial.Reflectance;
+    // Reflectance 0.5 = 4% at normal incidence, the same remap as Full PBR (0.16 * reflectance^2): a material reflects alike on both models
+    mediump vec3 f0 = vec3(0.16 * uMaterial.Reflectance * uMaterial.Reflectance);
     gPBRParams.SpecColor = mix(f0, gPBRParams.Albedo, gPBRParams.Metallic);
     gPBRParams.DiffuseColor = gPBRParams.Albedo * (1.0 - gPBRParams.Metallic) * (1.0 / 3.14159);
 

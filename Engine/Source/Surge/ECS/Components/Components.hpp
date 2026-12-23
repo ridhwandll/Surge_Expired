@@ -269,6 +269,7 @@ namespace Surge
         float OuterAngle = 35.0f; // Spot: half angle where the light reaches 0, shines along the entity's +Z like a directional light
         bool CastShadows = false; // Point + spot, desktop Full PBR: a local shadow (LocalShadowSettings::MaxShadowedLights, the largest on screen first)
         float ShadowBias = 1.0f;  // Scales LocalShadowSettings::NormalBias for this light (acne: raise, peter panning: lower)
+        bool AffectsGI = true;    // Point + spot: the real-time GI bounces its light. Off for short lived lights (muzzle flashes)
         SURGE_REFLECTION_ENABLE;
     };
 

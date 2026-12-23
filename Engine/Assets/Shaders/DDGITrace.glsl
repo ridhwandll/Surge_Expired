@@ -2,10 +2,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-// (Rid) Real-time GI, step 1 of 2 (GlobalIllumination.cpp): every ray of this frame's probes, one thread each. A hit gives off its
-// material's emission and is lit by the sun (one shadow ray), by one of the point/spot lights (one shadow ray) and by last frame's probes
-// (the next bounce, so bounces add up over frames); a miss brings the sky. Writes radiance + hit distance per ray (backfaces: a negative
-// distance, for relocation). After a probe's turned rays come DDGI_FIXED_RAYS that are never turned: distance only, for relocation
+// (Rid) Real-time GI, step 1 of 2 (GlobalIllumination.cpp): every ray of this frame's probes, one thread each. A hit gives off its material's emission and is
+// lit by the sun (one shadow ray), by one of the point/spot lights (one shadow ray) and by last frame's probes (the next bounce, so bounces add up over frames);
+// a miss brings the sky. Writes radiance + hit distance per ray (backfaces: a negative distance, for relocation). After a probe's turned rays come DDGI_FIXED_RAYS that are never turned: distance only, for relocation
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 

@@ -388,7 +388,9 @@ namespace Surge
             {
                 Rapt0R::Reader payload = file.GetPayload();
                 if(FontBinary::Read(payload, spec))
+                {
                     mEngineFont = Font::Create(*this, std::move(spec));
+                }
             }
             if(!mEngineFont)
                 Log<Severity::Warn>("[Renderer] Engine UI font {} is missing, open the Editor once to cook it", EngineFont::COOKED_PATH);

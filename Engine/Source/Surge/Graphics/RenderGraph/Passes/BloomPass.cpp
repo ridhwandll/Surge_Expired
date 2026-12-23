@@ -40,7 +40,6 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("BloomPass::Setup");
         mRHI = rhi;
-        mSceneColor = blackBoard.Resources.Get(GraphImage::MAIN_COLOR); // The graph's: stable handle, its view changes with GraphResources::Version
         mLinearClampSampler = blackBoard.Resources.LinearClampSampler;
         const glm::vec2& windowSize = mContext.WindowSize;
         mFullSize = blackBoard.GetSceneSize(static_cast<Uint>(windowSize.x), static_cast<Uint>(windowSize.y)); // Same as the main pass color
@@ -77,8 +76,12 @@ namespace Surge
                 mDescriptorsDirty[i] = true;
         }
 
-        if(mDescriptorsDirty[ctx.FrameIndex])
-            UpdateDescriptorSets(ctx.FrameIndex);
+        const bool antiAliased = blackBoard.HasAntiAliasedColor; // SMAAPass prepared before
+        if(mDescriptorsDirty[ctx.FrameIndex] || mWrittenAntiAliased[ctx.FrameIndex] != antiAliased)
+        {
+            UpdateDescriptorSets(ctx.FrameIndex, blackBoard.Resources.Get(antiAliased ? GraphImage::ANTI_ALIASED_COLOR : GraphImage::MAIN_COLOR)); // Same size
+            mWrittenAntiAliased[ctx.FrameIndex] = antiAliased;
+        }
     }
 
     BloomPass::ChainConfig BloomPass::ComputeConfig(const BloomSettings& settings) const
@@ -233,7 +236,7 @@ namespace Surge
         mGraphVersion = resources.Version;
     }
 
-    void BloomPass::UpdateDescriptorSets(Uint frameIndex)
+    void BloomPass::UpdateDescriptorSets(Uint frameIndex, ImageHandle sceneColor)
     {
         // Fragment: 0 = source, 1 = same res mip | Compute: 0 = storage target, 1 = source, 2 = same res mip
         const Uint firstSampledBinding = mConfig.UseCompute ? 1 : 0;
@@ -268,7 +271,7 @@ namespace Surge
         // Downsample chain doesn't read a same res mip, bind the source again to keep the descriptor valid
         for(Uint i = 0; i < mDownMips.size(); i++)
         {
-            const ImageHandle source = (i == 0) ? mSceneColor : mDownMips[i - 1];
+            const ImageHandle source = (i == 0) ? sceneColor : mDownMips[i - 1];
             writeSet(mDownSets[i], mDownMips[i], source, source);
         }
 
@@ -298,7 +301,7 @@ namespace Surge
 
         // Downsample chain
         mRHI->CmdBeginDebugLabel(ctx, "Downsample");
-        const ImageDesc& sceneDesc = mRHI->GetDesc(mSceneColor);
+        const ImageDesc& sceneDesc = mRHI->GetDesc(blackBoard.Resources.Get(GraphImage::MAIN_COLOR)); // The anti-aliased color has the same size
         glm::uvec2 sourceSize = { sceneDesc.Width, sceneDesc.Height };
         for(Uint i = 0; i < mDownMips.size(); i++)
         {

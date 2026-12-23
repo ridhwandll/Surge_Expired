@@ -25,8 +25,9 @@ void main()
 {
     gl_Position = pc.LightSpaceTransform * uInstances.Transforms[gl_InstanceIndex] * vec4(aPosition, 1.0);
 
-    // Pancaking: casters beyond the near plane (further toward the light than ShadowPass looks) are flattened onto it instead
-    // of being clipped, done here because depthClamp isn't guaranteed on Android. Orthographic, so w == 1
+    // Pancaking: casters beyond the near plane (further toward the light than the shadow pass looks) are flattened onto it instead
+    // of being clipped, done here because depthClamp isn't guaranteed on Android. Clip z 0 is the near plane whatever w is (local
+    // shadows are perspective), and a vertex behind the light still fails the z <= w clip test
     gl_Position.z = max(gl_Position.z, 0.0);
 
 #ifdef SHADOW_CUTOUT

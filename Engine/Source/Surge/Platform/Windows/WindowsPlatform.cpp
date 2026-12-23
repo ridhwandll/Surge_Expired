@@ -270,6 +270,13 @@ namespace Surge
         return static_cast<uint64_t>(counters.WorkingSetSize);
     }
 
+    void Platform::SetCurrentThreadBackground(const char* name)
+    {
+        const std::wstring wideName(name, name + strlen(name)); // ASCII names
+        SetThreadDescription(GetCurrentThread(), wideName.c_str());
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+
     String Platform::GetClipboardText()
     {
         String result;

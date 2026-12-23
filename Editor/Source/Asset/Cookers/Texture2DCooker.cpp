@@ -1,11 +1,8 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 #include "Texture2DCooker.hpp"
 #include "Surge/Utility/Filesystem.hpp"
-#include "Surge/Core/Process.hpp"
-#include "Surge/Asset/AssetManager.hpp"
 #include "Surge/Asset/Format/BinarySerialization.hpp"
 #include "Surge/Asset/Format/Texture2D/Texture2DFormat.hpp"
-#include "Surge/Core/Core.hpp"
 
 #include "AssetCooker.hpp"
 #include <stb_image.h>
@@ -14,7 +11,9 @@ namespace Surge
 {
     bool Texture2DCooker::Cook(const CookContext& context) const
     {
-        const String exe = FindBasisuExe();
+        const String exe = FindTool("basisu.exe");
+        if(exe.empty())
+            return false;
         const String sourceAbsPath = context.SourcePath.generic_string();
         const String outputPath = context.OutputPath.generic_string();
         const ImportSettings::ColorSpace colorSpace = context.Settings.TextureColorSpace;
@@ -35,11 +34,11 @@ namespace Surge
         const String fullCmd = "\"" + exe + "\" " + args;
 
         Filesystem::CreateOrEnsureDirectories(context.OutputPath.parent_path());
-        int exitCode = 0;
-        Process::OutputOf(fullCmd, exitCode);
-        if(exitCode != 0)
+        if(RunTool(fullCmd, context.Cancel) != 0)
         {
-            Log<Severity::Error>("[Texture2DCooker] Failed to cook '{}'. Command: {}", sourceAbsPath, fullCmd);
+            Filesystem::RemoveFile(tmpPath); // A killed basisu leaves a partial file
+            if(!context.IsCancelled())
+                Log<Severity::Error>("[Texture2DCooker] Failed to cook '{}'", sourceAbsPath);
             return false;
         }
 
@@ -56,16 +55,6 @@ namespace Surge
 
         Log<Severity::Info>("[Texture2DCooker] Cooked: {}", outputPath);
         return true;
-    }
-
-    String Texture2DCooker::FindBasisuExe()
-    {
-        const String basisuPath = "Editor/Tools/basisu.exe";
-        if(Filesystem::Exists(basisuPath))
-            return basisuPath;
-
-        Log<Severity::Error>("Basisu executable not found at {}", basisuPath);
-        return "basisu";
     }
 
     bool Texture2DCooker::IsLinearColorSpace(const String& sourceAbsPath)

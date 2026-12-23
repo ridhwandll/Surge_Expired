@@ -5,7 +5,8 @@ layout(push_constant) uniform PushConstants
     vec4 DepthParams;      // x: P[2][2], y: P[3][2], z: 1 = perspective / 0 = orthographic, w: first person meshes are below this depth (0 = none)
     vec4 BloomTint;        // rgb: tint * intensity
     vec2 ScreenResolution; // Scene image size (render scale applied)
-    vec2 CameraNearFar;
+    uint GrainSeed;        // A new one every frame: the grain moves like film's instead of sitting on the screen
+    float _pad0;
     vec2 AOResolution;
     vec2 BloomTexelSize;
     float VignetteIntensity;

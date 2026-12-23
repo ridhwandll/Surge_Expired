@@ -71,6 +71,10 @@ namespace Surge::Platform
     // Physical memory this process holds right now (Windows working set, Android resident set), in bytes. 0 when unknown. Not per frame
     uint64_t GetProcessMemoryBytes();
 
+    // Names the calling thread (debuggers, profilers; Android keeps 15 characters) and lowers its priority below the main thread's,
+    // for workers whose long jobs must never take time from the frame (the Editor's cook workers)
+    void SetCurrentThreadBackground(const char* name);
+
     String GetClipboardText();
     void SetClipboardText(const String& text);
 

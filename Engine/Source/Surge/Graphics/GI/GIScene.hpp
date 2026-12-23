@@ -11,15 +11,17 @@ namespace Surge
     class Mesh;
     struct MeshSubmitCmd;
 
-    // GITrace.glsli mirrors (std430)
+    // BVH.glsli mirrors (std430)
     struct GITriangle
     {
         glm::vec3 V0;    // First corner, model space
         Uint Slot;       // Material slot
-        glm::vec4 Edge1; // Second corner - first
-        glm::vec4 Edge2; // Third corner - first
+        glm::vec3 Edge1; // Second corner - first
+        Uint ID;         // The same for every copy of a triangle that is in several leaves (BVH::BuildTriangles)
+        glm::vec3 Edge2; // Third corner - first
+        Uint Padding = 0;
     };
-    static_assert(sizeof(GITriangle) == 48, "'GITriangle' is mirrored by GITrace.glsli (std430)");
+    static_assert(sizeof(GITriangle) == 48, "'GITriangle' is mirrored by BVH.glsli (std430)");
 
     struct GIInstance
     {
@@ -83,7 +85,8 @@ namespace Surge
             uint64_t Serial = 0;
             AABB Bounds;                    // Model space, of the proxy
             Vector<BVH::Node> Nodes;        // Local indices, offset by Repack
-            Vector<GITriangle> Triangles;
+            Vector<GITriangle> Triangles;   // In leaf order, a split one more than once
+            Uint TriangleCount = 0;         // Without the copies
             Vector<GIMaterial> SlotMaterials;
             Uint FirstNode = 0;             // In the packed buffers
             Uint FirstTriangle = 0;

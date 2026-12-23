@@ -194,7 +194,7 @@ vec3 EvaluateIBL()
     gAmbientIrradiance = irradiance;
 
     // What the specular lobe reflects does not enter the surface (1 - E), metals have no diffuse at all
-    vec3 diffuse = irradiance * gPixel.DiffuseColor * (1.0 - gPixel.SpecularColor) * gPixel.Occlusion;
+    vec3 diffuse = gAmbientIrradiance * gPixel.DiffuseColor * (1.0 - gPixel.SpecularColor) * gPixel.Occlusion;
 
     vec3 R = reflect(-gPixel.V, N);
     vec3 reflected;

@@ -194,6 +194,7 @@ namespace Surge
         Uint ID = 0;              // Stable across frames (the entity), keys the cached local shadow tiles
         bool CastShadows = false; // Point + spot lights: may get a local shadow (LocalShadowPass writes GPULight.ShadowIndex)
         float ShadowBias = 1.0f;  // Scales LocalShadowSettings::NormalBias
+        bool AffectsGI = true;    // Point + spot lights: seen by the real-time GI's rays (LightComponent::AffectsGI)
     };
 
     struct QuadSubmitCmd // Pushed by Renderer::SubmitQuad()

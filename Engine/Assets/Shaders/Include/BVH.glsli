@@ -1,7 +1,7 @@
 // Copyright (c) - SurgeTechnologies - All rights reserved
 // (Rid) Software ray tracing of the GI scene (GIScene.hpp mirrors the structs, std430). Two levels like hardware ray tracing: a BVH over the
-// instances (TLAS, rebuilt on the CPU when one moves) whose leaves point into a BVH per mesh over its GI proxy triangles (BLAS, built once
-// per mesh, traversed in the instance's object space). Ordered traversal with a short stack, Moller-Trumbore triangles. Phase 3 replaces
+// instances (TLAS, rebuilt on the CPU when one moves) whose leaves point into a BVH per mesh over its GI proxy triangles (BLAS, large ones
+// in several leaves, built once per mesh, traversed in the instance's object space). Ordered traversal with a short stack, Moller-Trumbore triangles. Phase 3 replaces
 // this file with ray queries on GPUs with hardware ray tracing. Set 0 bindings 6-10
 
 struct GINode
@@ -16,8 +16,10 @@ struct GITriangle
 {
     vec3 V0;   // Object space
     uint Slot; // Material slot
-    vec4 Edge1;
-    vec4 Edge2;
+    vec3 Edge1;
+    uint ID;   // The same for every copy of a triangle that is in several leaves (BVH::BuildTriangles)
+    vec3 Edge2;
+    uint Padding;
 };
 
 struct GIInstance
@@ -101,8 +103,8 @@ float GIIntersectBox(vec3 origin, vec3 inverseDirection, vec3 boxMin, vec3 boxMa
 bool GIIntersectTriangle(vec3 origin, vec3 direction, GITriangle triangle, float tMax, out float t, out float det)
 {
     t = 0.0;
-    vec3 p = cross(direction, triangle.Edge2.xyz);
-    det = dot(triangle.Edge1.xyz, p);
+    vec3 p = cross(direction, triangle.Edge2);
+    det = dot(triangle.Edge1, p);
     if (abs(det) < 1e-20)
         return false;
     float inverseDet = 1.0 / det;
@@ -110,15 +112,16 @@ bool GIIntersectTriangle(vec3 origin, vec3 direction, GITriangle triangle, float
     float u = dot(s, p) * inverseDet;
     if (u < 0.0 || u > 1.0)
         return false;
-    vec3 q = cross(s, triangle.Edge1.xyz);
+    vec3 q = cross(s, triangle.Edge1);
     float v = dot(direction, q) * inverseDet;
     if (v < 0.0 || u + v > 1.0)
         return false;
-    t = dot(triangle.Edge2.xyz, q) * inverseDet;
+    t = dot(triangle.Edge2, q) * inverseDet;
     return t > 0.0 && t < tMax;
 }
 
 // A slot that blocks only part of the light (cutout leaves) lets rays through at random, the same way for one ray and triangle
+// (its ID: a ray meets the copies of a split one in several leaves, each new draw would block more light)
 bool GIBlocks(float coverage, uint seed, uint triangle)
 {
     if (coverage >= 1.0)
@@ -165,7 +168,7 @@ bool GITraceInstance(uint instanceIndex, vec3 origin, vec3 direction, bool anyHi
                 uint material = materialBase + triangle.Slot;
                 vec4 color = uMaterials.Materials[material].Color;
                 bool doubleSided = color.a >= 2.0;
-                if (!GIBlocks(doubleSided ? color.a - 2.0 : color.a, seed, i))
+                if (!GIBlocks(doubleSided ? color.a - 2.0 : color.a, seed, triangle.ID))
                     continue;
 
                 tMax = t;
@@ -174,7 +177,7 @@ bool GITraceInstance(uint instanceIndex, vec3 origin, vec3 direction, bool anyHi
                 hit.Color = color;
                 hit.Material = material;
                 hit.FrontFace = det > 0.0 || doubleSided;
-                vec3 n = cross(triangle.Edge1.xyz, triangle.Edge2.xyz);
+                vec3 n = cross(triangle.Edge1, triangle.Edge2);
                 hit.Normal = row0.xyz * n.x + row1.xyz * n.y + row2.xyz * n.z; // Inverse transpose of the object -> world matrix
                 if (anyHit)
                     return true;

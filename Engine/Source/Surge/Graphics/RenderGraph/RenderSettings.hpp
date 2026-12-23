@@ -97,8 +97,8 @@ namespace Surge
     enum class AOQuality : uint8_t
     {
         LOW,    // Half res, 1 slice x 3 steps, derivative normals (Mobile default)
-        MEDIUM, // Half res, 2 slices x 3 steps
-        HIGH,   // Half res, 3 slices x 4 steps (Desktop default)
+        MEDIUM, // Half res, 2 slices x 3 steps, wide blur
+        HIGH,   // Full res, 2 slices x 3 steps, wide blur (Desktop default)
         ULTRA   // Full res, 4 slices x 8 steps, wide blur
     };
 
@@ -124,15 +124,17 @@ namespace Surge
 
         bool operator==(const AmbientOcclusionSettings&) const = default;
 
+        // What keeps AO still while the camera moves is resolution and blur, not samples: half res drops every other pixel of thin
+        // geometry (railings, chair legs), which shimmers in moire patterns whatever the sample count
         void ApplyQualityPreset(AOQuality quality)
         {
             Quality = quality;
             switch(quality)
             {
                 case AOQuality::LOW:    ResolutionScale = 0.5f; SliceCount = 1; StepsPerSlice = 3; BlurRadius = 2; AccurateNormals = false; break;
-                case AOQuality::MEDIUM: ResolutionScale = 0.5f; SliceCount = 2; StepsPerSlice = 3; BlurRadius = 3; AccurateNormals = true;  break;
-                case AOQuality::HIGH:   ResolutionScale = 0.5f; SliceCount = 3; StepsPerSlice = 4; BlurRadius = 3; AccurateNormals = true;  break;
-                case AOQuality::ULTRA:  ResolutionScale = 1.0f; SliceCount = 4; StepsPerSlice = 8; BlurRadius = 4; AccurateNormals = true;  break;
+                case AOQuality::MEDIUM: ResolutionScale = 0.5f; SliceCount = 2; StepsPerSlice = 3; BlurRadius = 5; AccurateNormals = true;  break;
+                case AOQuality::HIGH:   ResolutionScale = 1.0f; SliceCount = 2; StepsPerSlice = 3; BlurRadius = 6; AccurateNormals = true;  break;
+                case AOQuality::ULTRA:  ResolutionScale = 1.0f; SliceCount = 4; StepsPerSlice = 8; BlurRadius = 6; AccurateNormals = true;  break;
             }
         }
 
@@ -146,7 +148,7 @@ namespace Surge
                 settings.Enable = false;
             }
             else
-                settings.ApplyQualityPreset(AOQuality::HIGH); // Half res, PostProcess upsamples it bilaterally. ULTRA (full res) costs ~10x more
+                settings.ApplyQualityPreset(AOQuality::HIGH); // Full res: MEDIUM (half res) is several times cheaper but shimmers on thin geometry
             return settings;
         }
     };

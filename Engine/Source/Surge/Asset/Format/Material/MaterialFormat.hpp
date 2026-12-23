@@ -20,7 +20,24 @@ namespace Surge
     {
         inline constexpr uint16_t VERSION = 2;
 
+        // An entry without a live Material: no GPU resources, no loaded textures. What the Editor's MeshCooker builds on a worker thread
+        struct Data
+        {
+            struct TextureSlot
+            {
+                String Name; // In the shader, Ex: AlbedoMap
+                AssetID Texture = AssetID(AssetID::INVALID); // Not saved while invalid
+            };
+
+            String Name;
+            SurfaceType Surface = SurfaceType::SOLID;
+            bool DoubleSided = false;
+            Vector<Byte> Properties; // The shader's material UBO, laid out by its reflection (Material::GetReflectedBuffer)
+            Vector<TextureSlot> Textures;
+        };
+
         void Write(Rapt0R::Writer& writer, const Material* mat);
+        void Write(Rapt0R::Writer& writer, const Data& data); // Same entry as a Material with these values
         Ref<Material> Read(const AssetContext& context, Rapt0R::Reader& reader); // Null when the material has no data or the reader failed
     }
 

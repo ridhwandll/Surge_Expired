@@ -43,6 +43,9 @@ namespace Surge
         {
             for(const auto& [entity, text, transform] : registry.view<TextComponent, TransformComponent>().each())
             {
+                if(!text.FontAsset)
+                    text.FontAsset = renderer.GetEngineFont();
+
                 if(!text.Active || !text.FontAsset)
                     continue;
 
@@ -102,7 +105,7 @@ namespace Surge
                     }
                 }
 
-                renderer.SubmitLight(gpuLight, static_cast<Uint>(entity), light.CastShadows && light.Type != LightType::DIRECTIONAL, light.ShadowBias);
+                renderer.SubmitLight(gpuLight, static_cast<Uint>(entity), light.CastShadows && light.Type != LightType::DIRECTIONAL, light.ShadowBias, light.AffectsGI);
             }
         }
 
