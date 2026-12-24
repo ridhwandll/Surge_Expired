@@ -273,12 +273,8 @@ namespace Surge
                 ManipulateSelection(scene, before, transform);
             else if(mGizmoInUse)
             {
-                RelationshipComponent& relationship = selectedEntity.GetComponent<RelationshipComponent>();
-                if(relationship.Parent != entt::null)
-                {
-                    Entity parentEntity(static_cast<entt::entity>(relationship.Parent), &scene);
-                    transform = glm::inverse(parentEntity.GetComponent<TransformComponent>().GetTransform()) * transform;
-                }
+                if(selectedEntity.GetComponent<RelationshipComponent>().Parent != RELATIONSHIP_NULL)
+                    transform = glm::inverse(scene.GetParentWorldMatrix(selectedEntity.Raw())) * transform; // The bone it is held to included
 
                 glm::vec3 translation, rotation, scale;
                 Math::DecomposeTransform(transform, translation, rotation, scale);
@@ -370,8 +366,8 @@ namespace Surge
             const glm::mat4 world = transform.GetTransform();
             const glm::vec3 position = pivotAfter + afterAxes * (ratio * (glm::transpose(beforeAxes) * (glm::vec3(world[3]) - pivotBefore)));
 
-            const RelationshipComponent& relationship = root.GetComponent<RelationshipComponent>();
-            const glm::mat4 parentInverse = relationship.Parent != entt::null ? glm::inverse(Entity(static_cast<entt::entity>(relationship.Parent), &scene).GetComponent<TransformComponent>().GetTransform()) : glm::mat4(1.0f);
+            const bool hasParent = root.GetComponent<RelationshipComponent>().Parent != RELATIONSHIP_NULL;
+            const glm::mat4 parentInverse = hasParent ? glm::inverse(scene.GetParentWorldMatrix(root.Raw())) : glm::mat4(1.0f);
             if(rotated)
             {
                 glm::vec3 worldScale;

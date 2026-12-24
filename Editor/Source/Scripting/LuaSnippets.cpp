@@ -11,7 +11,7 @@ namespace Surge
         using LuaSnippets::Snippet;
 
         // Lua basics, then Surge's own (callbacks, Properties, components, UI, physics, ...)
-        constexpr std::array<Snippet, 43> SNIPPETS = { {
+        constexpr std::array<Snippet, 44> SNIPPETS = { {
             // Lua
             { "fn", "Function", "function ${1:Name}(${2})\n\t$0\nend" },
             { "lfn", "Local function", "local function ${1:Name}(${2})\n\t$0\nend" },
@@ -45,6 +45,8 @@ namespace Surge
               "---@param entity Entity\n---@param other Entity\n---@param hit ContactHit Point, Normal (toward this entity), Speed\nfunction OnControllerHit(entity, other, hit)\n\t$0\nend" },
             { "OnJointBreak", "One of this entity's joints broke",
               "---@param entity Entity\n---@param jointName string\n---@param other Entity|nil Connected entity, nil for the world\nfunction OnJointBreak(entity, jointName, other)\n\t$0\nend" },
+            { "OnAnimationEvent", "The playing clip passed an event (Animator > Events)",
+              "---@param entity Entity\n---@param event string The event's name\n---@param clip string The clip it is in\nfunction OnAnimationEvent(entity, event, clip)\n\tif event == \"${1:Hit}\" then\n\t\t$0\n\tend\nend" },
             { "OnTriggerExit", "A sensor contact ends ('other' may be destroyed already)",
               "---@param entity Entity\n---@param other Entity\nfunction OnTriggerExit(entity, other)\n\tif not other:IsValid() then return end\n\t$0\nend" },
             { "Properties", "Per-entity values edited in the Inspector", "Properties = {\n\t$0\n}" },

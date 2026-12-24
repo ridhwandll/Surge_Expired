@@ -39,6 +39,7 @@ namespace Surge
         mRegistry.on_destroy<ScriptComponent>().connect<&Scene::OnScriptDestroyed>(this);
         mRegistry.on_destroy<UICanvasComponent>().connect<&Scene::OnUICanvasDestroyed>(this);
         mRegistry.on_destroy<AudioSourceComponent>().connect<&Scene::OnAudioSourceDestroyed>(this);
+        mRegistry.on_destroy<BoneAttachmentComponent>().connect<&Scene::OnBoneAttachmentDestroyed>(this);
     }
 
     Scene::~Scene()
@@ -73,11 +74,14 @@ namespace Surge
         mShapeRebuilds.clear();
         mJointBreaks.clear();
         mDispatchedJointBreaks.clear();
+        mAnimationEvents.clear();
+        mDispatchedAnimationEvents.clear();
     }
 
     void Scene::OnRuntimeStart()
     {
         mIsRunning = true;
+        mAnimationEvents.clear();
 
         LoadScriptAssets();
         StartPhysics();
@@ -181,13 +185,19 @@ namespace Surge
         const float scaledDeltaTime = UpdateSimulation();
         UpdateTransforms();
 
+        // A camera held to a bone sees from this frame's pose, so the animators go before it. They are culled with the last frame's view then
+        const Entity cameraEntity = GetPrimaryCameraEntity();
+        const bool cameraOnBone = cameraEntity && IsHeldToBone(cameraEntity.Raw());
+        if(cameraOnBone)
+            UpdateAnimation(scaledDeltaTime, &mContext.Renderer_->GetRenderGraphBlackBoard().Camera.Frustum_);
+
         SceneRenderCamera camera;
         if(GetRenderCamera(camera))
-            UpdateRendering(camera, scaledDeltaTime, true);
+            UpdateRendering(camera, scaledDeltaTime, true, nullptr, !cameraOnBone);
         else
         {
-            UpdateParticles(scaledDeltaTime, nullptr, false); // Nothing is drawn, one-shot effects still finish (AutoDestroy)
             UpdateAnimation(scaledDeltaTime, nullptr);
+            UpdateParticles(scaledDeltaTime, nullptr, false); // Nothing is drawn, one-shot effects still finish (AutoDestroy)
         }
 
         ProcessPendingEntityDestructions();
@@ -445,33 +455,97 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("Scene::UpdateTransforms");
 
-        auto UpdateTransformHierarchy = [&](auto&& self, entt::entity entity, const glm::mat4& parentWorldTransform, bool parentDirty) -> void {
-            auto& transform = mRegistry.get<TransformComponent>(entity);
-            auto& rel = mRegistry.get<RelationshipComponent>(entity);
-            bool isDirty = transform.IsDirty() || parentDirty;
-
-            if(isDirty)
-            {
-                const glm::mat4& local = transform.GetLocalTransform();
-                transform.SetWorldTransform(parentWorldTransform * local, rel.Parent != RELATIONSHIP_NULL);
-            }
-
-            // Recursively propagate down to all children
-            entt::entity currentChild = (entt::entity)rel.FirstChild;
-            while(currentChild != entt::null)
-            {
-                self(self, currentChild, transform.GetTransform(), isDirty);
-                currentChild = (entt::entity)mRegistry.get<RelationshipComponent>(currentChild).NextSibling;
-            }
-        };
-
+        const bool hasAttachments = !mRegistry.storage<BoneAttachmentComponent>().empty(); // Without any, no entity is asked for one
         auto view = mRegistry.view<TransformComponent, RelationshipComponent>();
         for(auto entity : view)
         {
             const auto& rel = view.get<RelationshipComponent>(entity);
             if(rel.Parent == entt::null)
-                UpdateTransformHierarchy(UpdateTransformHierarchy, entity, glm::mat4(1.0f), false);
+                PropagateTransform(entity, glm::mat4(1.0f), false, hasAttachments);
         }
+    }
+
+    void Scene::PropagateTransform(entt::entity entity, const glm::mat4& parentWorld, bool parentDirty, bool hasAttachments)
+    {
+        TransformComponent& transform = mRegistry.get<TransformComponent>(entity);
+        const RelationshipComponent& relationship = mRegistry.get<RelationshipComponent>(entity);
+        const bool isDirty = transform.IsDirty() || parentDirty;
+        if(isDirty)
+            transform.SetWorldTransform(parentWorld * transform.GetLocalTransform(), relationship.Parent != RELATIONSHIP_NULL);
+
+        // Recursively propagate down to all children
+        const glm::mat4& world = transform.GetTransform();
+        entt::entity child = static_cast<entt::entity>(relationship.FirstChild);
+        while(child != entt::null)
+        {
+            glm::mat4 bone;
+            if(hasAttachments && GetBoneMatrix(child, entity, bone))
+                PropagateTransform(child, world * bone, isDirty, hasAttachments);
+            else
+                PropagateTransform(child, world, isDirty, hasAttachments);
+            child = static_cast<entt::entity>(mRegistry.get<RelationshipComponent>(child).NextSibling);
+        }
+    }
+
+    bool Scene::GetBoneMatrix(entt::entity entity, entt::entity parent, glm::mat4& outBone) const
+    {
+        const BoneAttachmentComponent* attachment = mRegistry.try_get<BoneAttachmentComponent>(entity);
+        if(!attachment || !attachment->Active || attachment->Bone.empty())
+            return false;
+        const auto [animator, meshComponent] = mRegistry.try_get<AnimatorComponent, MeshComponent>(parent);
+        const Mesh* mesh = animator && meshComponent ? static_cast<const Mesh*>(meshComponent->MeshAsset.Raw()) : nullptr;
+        if(!mesh || !mesh->IsSkinned())
+            return false;
+
+        attachment->BoneIndex = mesh->GetSkeleton().FindNode(attachment->Bone, attachment->BoneIndex);
+        if(attachment->BoneIndex < 0)
+            return false;
+
+        // The pose the mesh is drawn with: the animator's, the rest pose while it is off or has none yet (like SubmitMeshes)
+        const bool posed = animator->Active && animator->Runtime.HasPose() && animator->Runtime.GetMesh() == mesh;
+        outBone = posed ? animator->Runtime.GetJointModelTransform(attachment->BoneIndex) : mesh->GetRestNodeTransform(attachment->BoneIndex);
+        for(int axis = 0; axis < 3; axis++)
+        {
+            const float length = glm::length(glm::vec3(outBone[axis]));
+            if(length < 1e-8f)
+                return false; // Scaled to nothing: no direction left to hold on to
+            outBone[axis] /= length;
+        }
+        return true;
+    }
+
+    bool Scene::IsHeldToBone(entt::entity entity) const
+    {
+        if(mRegistry.view<BoneAttachmentComponent>().empty())
+            return false;
+
+        glm::mat4 bone;
+        for(Uint parent = mRegistry.get<RelationshipComponent>(entity).Parent; parent != RELATIONSHIP_NULL; parent = mRegistry.get<RelationshipComponent>(entity).Parent)
+        {
+            if(GetBoneMatrix(entity, static_cast<entt::entity>(parent), bone))
+                return true;
+            entity = static_cast<entt::entity>(parent);
+        }
+        return false;
+    }
+
+    glm::mat4 Scene::GetParentWorldMatrix(entt::entity entity) const
+    {
+        const Uint parent = mRegistry.get<RelationshipComponent>(entity).Parent;
+        if(parent == RELATIONSHIP_NULL)
+            return glm::mat4(1.0f);
+
+        const entt::entity parentEntity = static_cast<entt::entity>(parent);
+        const glm::mat4 world = GetWorldMatrix(parentEntity);
+        glm::mat4 bone;
+        return GetBoneMatrix(entity, parentEntity, bone) ? world * bone : world;
+    }
+
+    void Scene::OnBoneAttachmentDestroyed(entt::registry& registry, entt::entity entity)
+    {
+        // Back to a plain child: nothing else changed, so nothing else would bring its world matrix up to date
+        if(TransformComponent* transform = registry.try_get<TransformComponent>(entity))
+            transform->MarkDirty();
     }
 
     void Scene::AddStartupEntities()

@@ -3,5 +3,5 @@
 
 namespace Surge::ScriptBinding
 {
-    void BindAnimation(void* luaState); // AnimatorComponent (entity.AnimatorC)
+    void BindAnimation(void* luaState); // AnimatorComponent (entity.AnimatorC), BoneAttachmentComponent (entity.BoneAttachmentC)
 }

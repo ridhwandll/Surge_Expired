@@ -662,8 +662,17 @@ namespace Surge
         SURGE_REFLECTION_ENABLE;
     };
 
+    // A named moment of a clip ("Hit" at 0.35 s of Attack). When the running clip passes it, OnAnimationEvent(entity, name, clip) runs before
+    // the next frame's OnUpdate, on the animator's entity or the closest one above it with a script that has the callback
+    struct AnimationEvent
+    {
+        String Clip;
+        String Name;
+        float Time = 0.0f; // Seconds into the clip
+    };
+
     // Plays the clips of the entity's MeshComponent mesh (a glTF with a skin or animated nodes) and those of up to 4 clip sources: other
-    // animated meshes whose joint names match (Mixamo style animation files). Updated right after the particles (Scene::UpdateAnimation)
+    // animated meshes whose joint names match (Mixamo style animation files). Updated right after Renderer::BeginFrame (Scene::UpdateAnimation)
     struct AnimatorComponent
     {
         bool Active = true;
@@ -671,13 +680,27 @@ namespace Surge
         bool PlayOnAwake = true;
         bool Loop = true;
         float Speed = 1.0f;
-        bool AnimateOffscreen = false; // Player: an animator outside the camera only advances its time (its last pose still casts shadows)
+        bool AnimateOffscreen = false; // Player: an animator outside the camera only advances its time (its last pose still casts shadows), unless something hangs from its bones or an event fires
         Ref<Asset> ClipSource1 = nullptr;
         Ref<Asset> ClipSource2 = nullptr;
         Ref<Asset> ClipSource3 = nullptr;
         Ref<Asset> ClipSource4 = nullptr;
+        Vector<AnimationEvent> Events; // Of any clip. Saved by hand (SceneSourceIO "Events", SceneBinary), like JointComponent's list
 
         AnimatorRuntime Runtime; // Live pose, never serialized, a copy starts empty
+
+        SURGE_REFLECTION_ENABLE;
+    };
+
+    // Holds the entity to a bone (skeleton node) of its parent's animated mesh: a sword in a hand, a lantern on a belt. The entity's own
+    // transform is its offset from the bone. The bone moves and turns it, a scale of the bone is ignored (rigs often carry a 0.01 one).
+    // World matrix = parent * bone * local, everywhere (Scene::GetParentWorldMatrix). Needs an AnimatorComponent on the parent
+    struct BoneAttachmentComponent
+    {
+        bool Active = true;
+        String Bone;
+
+        mutable int BoneIndex = -1; // Where the last lookup found it, checked by name before it is used
 
         SURGE_REFLECTION_ENABLE;
     };

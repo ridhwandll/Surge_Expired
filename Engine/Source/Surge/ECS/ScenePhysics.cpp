@@ -74,7 +74,11 @@ namespace Surge
         while(parent != RELATIONSHIP_NULL)
         {
             const entt::entity parentEntity = static_cast<entt::entity>(parent);
+            glm::mat4 bone;
+            if(GetBoneMatrix(entity, parentEntity, bone))
+                matrix = bone * matrix;
             matrix = ComputeLocalMatrix(mRegistry.get<TransformComponent>(parentEntity)) * matrix;
+            entity = parentEntity;
             parent = mRegistry.get<RelationshipComponent>(parentEntity).Parent;
         }
         return matrix;
@@ -101,7 +105,7 @@ namespace Surge
         }
         else
         {
-            const glm::mat4 parentWorld = GetWorldMatrix(static_cast<entt::entity>(parent));
+            const glm::mat4 parentWorld = GetParentWorldMatrix(entity);
             transform.Position = glm::vec3(glm::inverse(parentWorld) * glm::vec4(worldPosition, 1.0f));
             if(worldRotation)
                 transform.Rotation = glm::degrees(glm::eulerAngles(glm::inverse(ToPose(parentWorld).Rotation) * *worldRotation));

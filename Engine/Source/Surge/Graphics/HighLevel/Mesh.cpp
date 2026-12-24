@@ -88,9 +88,9 @@ namespace Surge
         if(mSkeleton.IsValid())
         {
             // Drawn with this palette while no animator drives the mesh
-            Vector<glm::mat4> world(mSkeleton.GetNodeCount());
+            mRestNodes.resize(mSkeleton.GetNodeCount());
             mRestPalette.resize(mSkeleton.GetPaletteSize());
-            mSkeleton.BuildPalette(mSkeleton.RestPose.data(), world.data(), mRestPalette.data());
+            mSkeleton.BuildPalette(mSkeleton.RestPose.data(), mRestNodes.data(), mRestPalette.data());
             mRestBounds = mSkeleton.ComputeBounds(mRestPalette.data());
         }
 

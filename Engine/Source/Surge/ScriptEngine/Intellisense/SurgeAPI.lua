@@ -26,7 +26,8 @@
 --   function OnTriggerExit(entity, other, hit) end    -- 'other' may be destroyed already: check other:IsValid()
 --   function OnControllerHit(entity, other, hit) end  -- a Character Controller touched something (runs on both)
 --   function OnJointBreak(entity, jointName, other) end -- one of the entity's joints broke ('other' nil for the world)
--- Frame order: fixed steps (OnFixedUpdate) -> contact, character and joint events -> OnUpdate -> new scripts' OnCreate/OnEnable
+--   function OnAnimationEvent(entity, event, clip) end -- the playing clip passed an event (Animator > Events in the Inspector)
+-- Frame order: fixed steps (OnFixedUpdate) -> contact, character and joint events -> animation events -> OnUpdate -> new scripts' OnCreate/OnEnable
 --              -> UI canvas scripts -> OnLateUpdate.
 -- An entity can have any number of scripts (Script Component), each with its own globals and Properties;
 -- they never leak into other scripts. Toggle one with entity.ScriptC:SetScriptActive("Name", false).
@@ -3789,29 +3790,43 @@ function AudioSourceComponent:PlayOneShot(path, volumeScale) end
 ---@param audioAssetPath string
 function AudioSourceComponent:SetAudioClip(audioAssetPath) end
 
+--- Options of AnimatorComponent:Play, all optional. Keep the table and reuse it.
+---@class AnimatorPlayOptions
+---@field Fade? number Seconds of crossfade from what is on screen, 0 (default) = instant
+---@field Restart? boolean From its start again, also while it already plays
+---@field Loop? boolean For this clip only, without it the animator's Loop decides
+---@field Speed? number For this clip only, 1 = normal. Negative: starts at the end and plays backwards
+
 --- Plays the animation clips of the entity's mesh (a glTF with a skin or animated nodes). Needs a MeshC on the same entity.
 --- Clips come from the mesh itself and from up to 4 clip sources set in the Inspector (other animated meshes with the same joint names).
 ---   local anim = entity.AnimatorC
 ---   anim:Play("Run", 0.2)       -- crossfade over 0.2 s, fine to call every frame
 ---   anim:Play("Hit", 0.1, true) -- from its start again, also while it plays: a second hit right after the first
+---   anim:Play("Attack", ATTACK) -- options in a table made once: local ATTACK = { Fade = 0.1, Restart = true, Loop = false }
+--- Events placed on a clip in the Inspector (Animator > Events) call OnAnimationEvent(entity, event, clip) when it plays past them. It runs in
+--- the scripts of the animator's entity, or of the closest parent that has the function. Only the clip that plays fires them, not one that
+--- fades out: an attack cut short never reaches its later events. SetTime jumps over events without firing them.
+---   function OnAnimationEvent(entity, event, clip)
+---       if event == "Hit" then DealDamage() end
+---   end
 ---@class AnimatorComponent
 ---@field Active boolean Inactive animators show the rest pose.
 ---@field Clip string Clip played when the scene starts (PlayOnAwake), empty = the rest pose until Play().
 ---@field PlayOnAwake boolean
----@field Loop boolean Applies to the playing clips.
----@field Speed number Playback speed, negative plays backwards.
----@field AnimateOffscreen boolean false: outside the camera only the time advances (saves CPU on phones).
+---@field Loop boolean For the clips played without a Loop option.
+---@field Speed number Playback speed of everything, times a clip's own Speed option. Negative plays backwards. Fades always take their full time.
+---@field AnimateOffscreen boolean false: outside the camera only the time advances (saves CPU on phones), unless something is held to its bones or an event fires.
 ---@field Paused boolean Freezes the pose and the clock
 ---@field CurrentClip string Read-only. Name of the playing clip, empty when none.
 local AnimatorComponent = {}
---- Plays a clip by name, crossfading from what is on screen over fadeSeconds (0 or nil = instant). Playing the clip that already
---- plays does nothing, unless restart is true: it then plays from its start again. Returns false when the animator has no clip
---- with that name.
+--- Plays a clip by name, crossfading from what is on screen over fade seconds (0 or nil = instant). Playing the clip that already
+--- plays only updates its Loop and Speed, unless restart is true: it then plays from its start again. Returns false when the animator
+--- has no clip with that name.
 ---@param clip string
----@param fadeSeconds number|nil
+---@param fade number|AnimatorPlayOptions|nil Fade seconds, or a table of options
 ---@param restart boolean|nil
 ---@return boolean
-function AnimatorComponent:Play(clip, fadeSeconds, restart) end
+function AnimatorComponent:Play(clip, fade, restart) end
 --- Stops every clip, back to the rest pose.
 function AnimatorComponent:Stop() end
 --- True while a clip plays (a non looping clip stops at its end). With a name: true only if that clip plays.
@@ -3841,12 +3856,22 @@ function AnimatorComponent:GetClipNames() end
 ---@param name string
 ---@return integer
 function AnimatorComponent:FindJoint(name) end
---- World position and rotation (degrees) of a joint in this frame's pose, nil before the first pose. joint: an index from FindJoint or a name.
+--- World position and rotation (degrees) of a joint in the last frame's pose, nil before the first pose. joint: an index from FindJoint or a name.
+--- To hold an entity to a joint use a BoneAttachmentC: placed from here it would trail the pose by a frame.
 ---   local position, rotation = anim:GetJointWorldTransform(hand)
 ---@param joint integer|string
 ---@return Vec3|nil position
 ---@return Vec3|nil rotation
 function AnimatorComponent:GetJointWorldTransform(joint) end
+
+--- Holds the entity to a bone of its parent's animated model: a sword in a hand, a lantern on a belt. The parent needs an AnimatorC,
+--- the entity's own Position and Rotation are the offset from the bone. entity:GetWorldTransform() tells where it is.
+---   sword:SetParent(model)
+---   sword:AddBoneAttachmentC().Bone = "mixamorig:RightHand"
+---@class BoneAttachmentComponent
+---@field Active boolean false: an ordinary child of its parent
+---@field Bone string Name of the bone (AnimatorC:FindJoint knows the same names)
+local BoneAttachmentComponent = {}
 
 --- Plays a particle effect asset (.spfx, made in the Editor's Particle Editor).
 ---@class ParticleSystemComponent
@@ -3929,12 +3954,19 @@ function Particles.Play(effectAssetPath, position, rotation) end
 ---@field AudioSourceC AudioSourceComponent|nil
 ---@field ParticleSystemC ParticleSystemComponent|nil
 ---@field AnimatorC AnimatorComponent|nil
+---@field BoneAttachmentC BoneAttachmentComponent|nil
 local Entity = {}
 
 --- False once the entity was destroyed (or for a failed lookup). Check it before using an entity you kept,
 --- e.g. the 'other' of a contact event or a stored target.
 ---@return boolean
 function Entity:IsValid() end
+
+--- World position and rotation (degrees), its parents and the bone it is held to (BoneAttachmentC) included. TransformC is relative to them.
+---   local position, rotation = sword:GetWorldTransform()
+---@return Vec3|nil position nil when the entity is not valid
+---@return Vec3|nil rotation
+function Entity:GetWorldTransform() end
 
 --- Marks the entity for deferred destruction (end of frame): its scripts get OnDisable/OnDestroy, it stays usable this frame.
 function Entity:Destroy() end
@@ -4168,3 +4200,9 @@ function Entity:HasAnimatorC() end
 ---@return AnimatorComponent
 function Entity:AddAnimatorC() end
 function Entity:RemoveAnimatorC() end
+
+---@return boolean
+function Entity:HasBoneAttachmentC() end
+---@return BoneAttachmentComponent
+function Entity:AddBoneAttachmentC() end
+function Entity:RemoveBoneAttachmentC() end

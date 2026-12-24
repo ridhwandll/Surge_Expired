@@ -79,6 +79,7 @@ namespace Surge
             { "rendersettings", [](Entity e) { return e.HasComponent<RendererSettingsComponent>(); } },
             { "particles", [](Entity e) { return e.HasComponent<ParticleSystemComponent>(); } },
             { "animator", [](Entity e) { return e.HasComponent<AnimatorComponent>(); } },
+            { "bone", [](Entity e) { return e.HasComponent<BoneAttachmentComponent>(); } },
             { "rigidbody", [](Entity e) { return e.HasComponent<RigidbodyComponent>(); } },
             { "character", [](Entity e) { return e.HasComponent<CharacterControllerComponent>(); } },
             { "joint", [](Entity e) { return e.HasComponent<JointComponent>(); } },

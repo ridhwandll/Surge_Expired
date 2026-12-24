@@ -65,6 +65,7 @@ namespace Surge
 
         // Contacts of the fixed steps that already ran this frame, before OnUpdate like the steps themselves
         DispatchPhysicsEvents();
+        DispatchAnimationEvents(); // Of the poses the last frame showed
 
         // Snapshot (reused buffer): scripts may add/remove entities while they run
         auto view = mRegistry.view<ScriptComponent>();
@@ -201,6 +202,37 @@ namespace Surge
                 }
                 if(entry->IsEnabled)
                     scriptEngine->CallOnLateUpdate(entry->Instance, deltaTime);
+            }
+        }
+    }
+
+    void Scene::DispatchAnimationEvents()
+    {
+        if(mAnimationEvents.empty())
+            return;
+
+        ScriptEngine* scriptEngine = mContext.ScriptEngine_;
+        mDispatchedAnimationEvents.clear();
+        mDispatchedAnimationEvents.swap(mAnimationEvents);
+        for(const AnimationEventCall& event : mDispatchedAnimationEvents)
+        {
+            // The model with the animator is often a child of the character with the script: up to the first entity that listens
+            entt::entity entity = event.Owner;
+            bool called = false;
+            while(!called && mRegistry.valid(entity))
+            {
+                const entt::entity parent = static_cast<entt::entity>(mRegistry.get<RelationshipComponent>(entity).Parent); // Before Lua may destroy it
+                for(size_t i = 0;; i++)
+                {
+                    ScriptEntry* entry = FindScriptEntry(mRegistry, entity, i);
+                    if(!entry)
+                        break;
+                    if(!entry->IsEnabled || !entry->Instance.OnAnimationEvent.valid())
+                        continue;
+                    called = true;
+                    scriptEngine->CallOnAnimationEvent(entry->Instance, event.Name, event.Clip);
+                }
+                entity = parent;
             }
         }
     }

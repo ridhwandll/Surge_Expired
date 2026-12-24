@@ -23,9 +23,9 @@ namespace Surge
         constexpr int MAX_CALL_LOOKBACK = 512; // Tokens walked back from a string to find the call it is an argument of
 
         // ScriptEngine looks these up by name, a misspelled one silently never runs (ENGINE_CALLBACKS in ScriptEditorPanel.cpp: keep in sync)
-        constexpr std::array<std::string_view, 13> CALLBACKS = { "OnCreate", "OnEnable", "OnDisable", "OnFixedUpdate", "OnUpdate", "OnLateUpdate",
+        constexpr std::array<std::string_view, 14> CALLBACKS = { "OnCreate", "OnEnable", "OnDisable", "OnFixedUpdate", "OnUpdate", "OnLateUpdate",
                                                                  "OnDestroy", "OnCollisionEnter", "OnCollisionExit", "OnTriggerEnter", "OnTriggerExit",
-                                                                 "OnControllerHit", "OnJointBreak" };
+                                                                 "OnControllerHit", "OnJointBreak", "OnAnimationEvent" };
 
         // Keywords that start or end a statement: walking back over one means the string is not inside a call
         constexpr std::array<std::string_view, 12> STOP_KEYWORDS = { "local", "return", "then", "do", "else", "elseif", "end", "until", "repeat", "break", "goto", "function" };

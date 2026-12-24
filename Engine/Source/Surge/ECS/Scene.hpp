@@ -25,6 +25,7 @@ namespace Surge
     struct ScriptComponent;
     struct UICanvasComponent;
     struct JointEntry;
+    struct BoneAttachmentComponent;
     struct ColliderShapeDesc;
     struct Frustum;
     struct DialogueFramingDesc;
@@ -143,6 +144,9 @@ namespace Surge
         // Defined in ScenePhysics.cpp
         glm::mat4 GetWorldMatrix(entt::entity entity) const;
         glm::vec3 GetWorldPosition(entt::entity entity) const; // Roots read their transform, children walk the parent chain
+        // What the entity's local transform is relative to: its parent's world matrix, at the bone it is held to with a BoneAttachmentComponent
+        // (this frame's pose from UpdateAnimation on, the last one before). Identity for roots
+        glm::mat4 GetParentWorldMatrix(entt::entity entity) const;
 
         // ---- Copies and prefabs (SceneCopy.cpp) -----------------------------------------------------------------------------------------
         void CopyTo(Scene* other);   // Replaces other's entities with copies of these, UUIDs kept
@@ -172,6 +176,11 @@ namespace Surge
         void ProcessPendingEntityDestructions();
         void RebuildEntityMap();
         void UpdateTransforms();
+        void PropagateTransform(entt::entity entity, const glm::mat4& parentWorld, bool parentDirty, bool hasAttachments);
+        // Model space matrix of the bone of 'parent' the entity is held to, without its scale. False: not held to one
+        bool GetBoneMatrix(entt::entity entity, entt::entity parent, glm::mat4& outBone) const;
+        bool IsHeldToBone(entt::entity entity) const; // Itself or through a parent
+        void OnBoneAttachmentDestroyed(entt::registry& registry, entt::entity entity);
         float UpdateSimulation(); // Audio, physics sync and scripts, honors the pause/step state. Returns the time it advanced (particles)
         void OnEntityIDCreated(entt::registry& registry, entt::entity entity);
         void OnEntityIDDestroyed(entt::registry& registry, entt::entity entity);
@@ -179,6 +188,7 @@ namespace Surge
         // ---- SceneScripts.cpp -------------------------------------------------------------------------------------------------
         void LoadScriptAssets(); // Reloads every script and canvas script asset (runtime start)
         void UpdateScripts();
+        void DispatchAnimationEvents(); // OnAnimationEvent of the last UpdateAnimation's events
         void FixedUpdateScripts(float fixedDeltaTime); // Physics fixed step callback while running
         void StartScripts(Entity root);                // Instantiates the tree's new scripts, then OnCreate + OnEnable (running scene)
         void ReleaseScripts();                         // OnDisable + OnDestroy of every script and canvas (runtime end, before physics/audio go)
@@ -186,11 +196,14 @@ namespace Surge
         void OnUICanvasDestroyed(entt::registry& registry, entt::entity entity);
 
         // ---- SceneRendering.cpp ---------------------------------------------------------------------------------------------
-        void UpdateRendering(const SceneRenderCamera& camera, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw = nullptr);
+        // animate = false: UpdateAnimation ran already this frame
+        void UpdateRendering(const SceneRenderCamera& camera, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw = nullptr, bool animate = true);
         // Simulates every ParticleSystemComponent, submits the visible ones (right after Renderer::BeginFrame). frustum = null: no culling
         void UpdateParticles(float deltaTime, const Frustum* frustum, bool submit);
-        // Advances + evaluates every AnimatorComponent, the mesh loop submits their poses. frustum = null: no culling
+        // Advances + evaluates every AnimatorComponent, the mesh loop submits their poses, then moves what is held to their bones: before
+        // anything reads those world matrices (particles, cloth, submissions). frustum = null: no culling
         void UpdateAnimation(float deltaTime, const Frustum* frustum);
+        void UpdateBoneAttachments();
 
         // ---- SceneCloth.cpp -------------------------------------------------------------------------------------------------------------
         // Creates, rebuilds and drops every ClothComponent's cloth, hands it this frame's pose and builds what is drawn. After UpdateAnimation.
@@ -265,6 +278,16 @@ namespace Surge
         Vector<entt::entity> mScriptEntities;      // UpdateScripts() scratch, reused every frame
         Vector<entt::entity> mFixedScriptEntities; // FixedUpdateScripts() scratch
         Vector<std::pair<entt::entity, Uint>> mCreatedScripts; // (entity, script index) instantiated this frame
+
+        // Animation
+        struct AnimationEventCall
+        {
+            entt::entity Owner; // The animator's entity
+            String Name;
+            String Clip;
+        };
+        Vector<AnimationEventCall> mAnimationEvents; // UpdateAnimation() runs while rendering, scripts hear of them in the next UpdateScripts()
+        Vector<AnimationEventCall> mDispatchedAnimationEvents;
 
         // Physics (ScenePhysics.cpp)
         struct JointBreakEvent

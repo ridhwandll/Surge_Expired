@@ -28,6 +28,7 @@ namespace Surge
         sol::protected_function OnTriggerExit;
         sol::protected_function OnControllerHit;
         sol::protected_function OnJointBreak;
+        sol::protected_function OnAnimationEvent;
 
         bool IsValid() const { return Env.valid(); }
     };

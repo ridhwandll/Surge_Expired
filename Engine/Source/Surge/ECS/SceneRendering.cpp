@@ -215,6 +215,14 @@ namespace Surge
     {
         SURGE_PROFILE_FUNC("Scene::UpdateAnimation");
 
+        // What hangs from a bone may be in view, or asked where it is, while its character is not
+        for(const auto& [entity, attachment, relationship] : mRegistry.view<BoneAttachmentComponent, RelationshipComponent>().each())
+        {
+            AnimatorComponent* animator = attachment.Active && relationship.Parent != RELATIONSHIP_NULL ? mRegistry.try_get<AnimatorComponent>(static_cast<entt::entity>(relationship.Parent)) : nullptr;
+            if(animator)
+                animator->Runtime.RequestPose();
+        }
+
         AnimationStats stats;
         auto view = mRegistry.view<AnimatorComponent, MeshComponent, TransformComponent>();
         for(const auto& [entity, animator, meshComponent, transform] : view.each())
@@ -228,13 +236,36 @@ namespace Surge
 
             if(animator.Runtime.IsCulled())
                 stats.Culled++;
+
+            for(const AnimatorRuntime::FiredEvent& fired : animator.Runtime.GetFiredEvents())
+            {
+                const AnimationEvent& event = animator.Events[fired.Index];
+                mAnimationEvents.emplace_back(entity, event.Name, event.Clip);
+            }
         }
+        UpdateBoneAttachments();
 
         // OverBudget is counted by the Renderer while the meshes submit, later this frame
         mContext.Renderer_->GetRenderGraphBlackBoard().Stats.Animation = stats;
     }
 
-    void Scene::UpdateRendering(const SceneRenderCamera& camera, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw)
+    void Scene::UpdateBoneAttachments()
+    {
+        // Always, not only when dirty: the pose moves the bone without touching any transform. An attachment under another one is visited
+        // twice at worst, whichever comes first the last pass has the right matrix
+        for(const auto& [entity, attachment, relationship] : mRegistry.view<BoneAttachmentComponent, RelationshipComponent>().each())
+        {
+            if(relationship.Parent == RELATIONSHIP_NULL)
+                continue;
+
+            const entt::entity parent = static_cast<entt::entity>(relationship.Parent);
+            const glm::mat4& world = mRegistry.get<TransformComponent>(parent).GetTransform();
+            glm::mat4 bone;
+            PropagateTransform(entity, GetBoneMatrix(entity, parent, bone) ? world * bone : world, true, true);
+        }
+    }
+
+    void Scene::UpdateRendering(const SceneRenderCamera& camera, float scaledDeltaTime, bool cull, const std::function<void(Scene&)>* editorDraw, bool animate)
     {
         SURGE_PROFILE_FUNC("Scene::UpdateRendering");
 
@@ -244,8 +275,9 @@ namespace Surge
 
         // After BeginFrame: culled with this frame's camera (transforms are final atp)
         const Frustum* frustum = cull ? &renderer.GetRenderGraphBlackBoard().Camera.Frustum_ : nullptr;
+        if(animate)
+            UpdateAnimation(scaledDeltaTime, frustum); // First: effects and cloth may hang from an animated bone
         UpdateParticles(scaledDeltaTime, frustum, true);
-        UpdateAnimation(scaledDeltaTime, frustum);
         UpdateCloth(scaledDeltaTime, frustum); // Needs this frame's poses
 
         SubmitSprites(mRegistry, renderer);

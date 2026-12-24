@@ -240,6 +240,8 @@ namespace Surge
                 WarnWithoutMesh<MeshColliderComponent>(entity, hasMesh);
                 WarnWithoutMesh<ClothComponent>(entity, hasMesh);
                 WarnWithoutMesh<AnimatorComponent>(entity, hasMesh);
+                if(const nlohmann::json* attachment = FindComponent<BoneAttachmentComponent>(entity); attachment && ReadBool(*attachment, "Active", true) && ReadString(*attachment, "Bone").empty())
+                    Add(Severity::Warn, std::format("{}: no bone is picked, so it is held by nothing", Label<BoneAttachmentComponent>()));
             }
 
             // Every Ref<Asset> field of every saved component (SerializedFieldKind::ASSET_REF), so a new component is checked with no change here

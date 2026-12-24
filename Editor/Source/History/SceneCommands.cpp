@@ -5,6 +5,7 @@
 #include "Surge/ECS/Prefab.hpp"
 
 #include <json/json.hpp>
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -279,37 +280,25 @@ namespace Surge
 
     namespace
     {
-        // A list whose entries are objects with unique "Name"s (script field overrides, joints): entries are matched by name
+        // Animation events belong to a clip: "Hit" of one clip is not "Hit" of another. Entries without a "Clip" go by their name alone
+        String GetEntryKey(const nlohmann::json& entry) { return entry["Name"].get<String>() + '\n' + entry.value("Clip", String()); }
+
+        bool HasName(const nlohmann::json& entry) { return entry.is_object() && entry.contains("Name") && entry["Name"].is_string(); }
+
+        // A list whose entries are objects with unique "Name"s (script field overrides, joints, animation events): entries are matched by it
         bool IsNamedList(const nlohmann::json& list)
         {
-            std::unordered_set<String> names;
-            for(const nlohmann::json& entry : list)
-            {
-                const auto name = entry.is_object() ? entry.find("Name") : entry.end();
-                if(!entry.is_object() || name == entry.end() || !name->is_string() || !names.insert(name->get<String>()).second)
-                    return false;
-            }
-            return true;
+            std::unordered_set<String> keys;
+            return std::all_of(list.begin(), list.end(), [&keys](const nlohmann::json& entry) { return HasName(entry) && keys.insert(GetEntryKey(entry)).second; });
         }
 
-        nlohmann::json* FindNamed(nlohmann::json& list, const nlohmann::json& name)
+        // The list's entry with the same key, null without one
+        template <typename T>
+        T* FindNamed(T& list, const nlohmann::json& named)
         {
-            for(nlohmann::json& entry : list)
-            {
-                if(entry["Name"] == name)
-                    return &entry;
-            }
-            return nullptr;
-        }
-
-        const nlohmann::json* FindNamed(const nlohmann::json& list, const nlohmann::json& name)
-        {
-            for(const nlohmann::json& entry : list)
-            {
-                if(entry["Name"] == name)
-                    return &entry;
-            }
-            return nullptr;
+            const String key = GetEntryKey(named);
+            const auto it = std::find_if(list.begin(), list.end(), [&key](const nlohmann::json& entry) { return GetEntryKey(entry) == key; });
+            return it != list.end() ? &*it : nullptr;
         }
 
         bool MergeChanges(const nlohmann::json& before, const nlohmann::json& after, nlohmann::json& target);
@@ -320,11 +309,11 @@ namespace Surge
             bool changed = false;
             for(const nlohmann::json& entry : after)
             {
-                const nlohmann::json* previous = FindNamed(before, entry["Name"]);
+                const nlohmann::json* previous = FindNamed(before, entry);
                 if(previous && *previous == entry)
                     continue;
 
-                nlohmann::json* own = FindNamed(target, entry["Name"]);
+                nlohmann::json* own = FindNamed(target, entry);
                 if(own && previous)
                     changed |= MergeChanges(*previous, entry, *own);
                 else if(own && *own != entry)
@@ -341,10 +330,10 @@ namespace Surge
 
             for(const nlohmann::json& entry : before)
             {
-                if(FindNamed(after, entry["Name"]))
+                if(FindNamed(after, entry))
                     continue;
                 const size_t size = target.size();
-                target.erase(std::remove_if(target.begin(), target.end(), [&entry](const nlohmann::json& own) { return own["Name"] == entry["Name"]; }), target.end());
+                target.erase(std::remove_if(target.begin(), target.end(), [key = GetEntryKey(entry)](const nlohmann::json& own) { return GetEntryKey(own) == key; }), target.end());
                 changed |= target.size() != size;
             }
             return changed;
@@ -388,6 +377,9 @@ namespace Surge
                 {
                     const auto script = after[i].is_object() ? after[i].find("ScriptAsset") : after[i].end();
                     if(script != after[i].end() && (!target[i].is_object() || !target[i].contains("ScriptAsset") || target[i]["ScriptAsset"] != *script))
+                        continue;
+                    // Two events of a clip may share a name (a walk's two steps), the list goes by position then: only into the same event
+                    if(HasName(before[i]) && before[i].contains("Clip") && (!HasName(target[i]) || GetEntryKey(target[i]) != GetEntryKey(before[i])))
                         continue;
                     changed |= MergeChanges(before[i], after[i], target[i]);
                 }

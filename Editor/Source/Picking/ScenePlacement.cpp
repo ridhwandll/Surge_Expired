@@ -81,9 +81,8 @@ namespace Surge::ScenePlacement
 
         glm::mat4 GetParentWorldMatrix(Entity entity, bool& outHasParent)
         {
-            const Uint parent = entity.GetComponent<RelationshipComponent>().Parent;
-            outHasParent = parent != RELATIONSHIP_NULL;
-            return outHasParent ? entity.GetScene()->GetWorldMatrix(static_cast<entt::entity>(parent)) : glm::mat4(1.0f);
+            outHasParent = entity.GetComponent<RelationshipComponent>().Parent != RELATIONSHIP_NULL;
+            return entity.GetScene()->GetParentWorldMatrix(entity.Raw());
         }
     } // namespace
 

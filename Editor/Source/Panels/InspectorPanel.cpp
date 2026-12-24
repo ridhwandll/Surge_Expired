@@ -91,6 +91,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, AudioListenerComponent>)     return { GizmoIcon::AUDIO_LISTENER, ToU32(Colors::Component::Audio) };
             else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return { GizmoIcon::PARTICLES, ToU32(Colors::Component::Particles) };
             else if constexpr(std::is_same_v<T, AnimatorComponent>)          return { GizmoIcon::PLAY, ToU32(Colors::Component::Animator) };
+            else if constexpr(std::is_same_v<T, BoneAttachmentComponent>)    return { GizmoIcon::LINK, ToU32(Colors::Component::Animator) };
             else if constexpr(std::is_same_v<T, DontDestroyOnLoadComponent>) return { GizmoIcon::LINK, ToU32(Colors::Component::Entity) };
             else if constexpr(std::is_same_v<T, CameraFollowComponent> || std::is_same_v<T, CameraPathComponent> || std::is_same_v<T, CameraDollyComponent> ||
                               std::is_same_v<T, CameraZoneComponent>)
@@ -126,6 +127,7 @@ namespace Surge
             else if constexpr(std::is_same_v<T, AudioSourceComponent>)       return "AudioSourceC";
             else if constexpr(std::is_same_v<T, ParticleSystemComponent>)    return "ParticleSystemC";
             else if constexpr(std::is_same_v<T, AnimatorComponent>)          return "AnimatorC";
+            else if constexpr(std::is_same_v<T, BoneAttachmentComponent>)    return "BoneAttachmentC";
             else if constexpr(std::is_same_v<T, CameraFollowComponent>)      return "CameraFollowC";
             else if constexpr(std::is_same_v<T, CameraPathComponent>)        return "CameraPathC";
             else if constexpr(std::is_same_v<T, CameraDollyComponent>)       return "CameraDollyC";
@@ -145,7 +147,7 @@ namespace Surge
             return CountComponents<TransformComponent, CameraComponent, SpriteRendererComponent, MeshComponent, LightComponent, EnvironmentComponent, RendererSettingsComponent,
                                    GIVolumeComponent, RigidbodyComponent, BoxColliderComponent, SphereColliderComponent, CapsuleColliderComponent, CylinderColliderComponent,
                                    ConvexColliderComponent, MeshColliderComponent, CharacterControllerComponent, JointComponent, ClothComponent, ScriptComponent, TextComponent, UICanvasComponent,
-                                   AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent, DontDestroyOnLoadComponent,
+                                   AudioListenerComponent, AudioSourceComponent, ParticleSystemComponent, AnimatorComponent, BoneAttachmentComponent, DontDestroyOnLoadComponent,
                                    CameraFollowComponent, CameraPathComponent, CameraDollyComponent, CameraZoneComponent>(e);
         }
 
@@ -822,6 +824,11 @@ namespace Surge
         const char* RequiresMesh(Entity e) { return e.HasComponent<MeshComponent>() ? nullptr : "Requires a Mesh component"; }
         const char* ExcludesCharacter(Entity e) { return e.HasComponent<CharacterControllerComponent>() ? "Has a Character Controller" : nullptr; }
         const char* ExcludesRigidbody(Entity e) { return e.HasComponent<RigidbodyComponent>() ? "Has a Rigidbody" : nullptr; }
+        const char* RequiresAnimatedParent(Entity e)
+        {
+            const Entity parent = SceneEditUtils::GetParent(e);
+            return parent && parent.HasComponent<AnimatorComponent>() ? nullptr : "Requires a parent with an Animator";
+        }
         const char* RequiresCamera(Entity e) { return e.HasComponent<CameraComponent>() ? nullptr : "Requires a Camera component"; }
 
         const AddableComponent sAddableComponents[] = {
@@ -836,6 +843,7 @@ namespace Surge
             { "Text", "RENDERING", StyleOf<TextComponent>(), &HasComponentOf<TextComponent>, &AddDefault<TextComponent>, nullptr },
             { "Particle System", "RENDERING", StyleOf<ParticleSystemComponent>(), &HasComponentOf<ParticleSystemComponent>, &AddDefault<ParticleSystemComponent>, nullptr },
             { "Animator", "RENDERING", StyleOf<AnimatorComponent>(), &HasComponentOf<AnimatorComponent>, &AddDefault<AnimatorComponent>, &RequiresMesh },
+            { "Bone Attachment", "RENDERING", StyleOf<BoneAttachmentComponent>(), &HasComponentOf<BoneAttachmentComponent>, &AddDefault<BoneAttachmentComponent>, &RequiresAnimatedParent },
 
             { "Rigidbody", "PHYSICS", StyleOf<RigidbodyComponent>(), &HasComponentOf<RigidbodyComponent>, &AddDefault<RigidbodyComponent>, &ExcludesCharacter },
             { "Box Collider", "PHYSICS", StyleOf<BoxColliderComponent>(), &HasComponentOf<BoxColliderComponent>, &AddDefault<BoxColliderComponent>, nullptr },
@@ -895,6 +903,88 @@ namespace Surge
             auto it = std::search(text.begin(), text.end(), lowerNeedle.begin(), lowerNeedle.end(),
                                   [](char a, char b) { return ::tolower(static_cast<unsigned char>(a)) == b; });
             return it != text.end();
+        }
+
+        // ------------------------------------------------------------------ Animation
+        // The events of the clip the animator shows, and a button adding one at its current time
+        void DrawAnimationEvents(AnimatorComponent& component, bool running)
+        {
+            AnimatorRuntime& runtime = component.Runtime;
+            EditorUI::TSeparator("Events");
+            const String& clip = runtime.GetClipName();
+            if(clip.empty())
+            {
+                EditorUI::THint("Pick a clip under Show to give it events", Colors::TextMuted, 14.0f);
+                return;
+            }
+
+            const float buttonSize = ImGui::GetFrameHeight();
+            size_t removeIndex = component.Events.size();
+            for(size_t i = 0; i < component.Events.size(); i++)
+            {
+                AnimationEvent& event = component.Events[i];
+                if(event.Clip != clip)
+                    continue;
+
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                const bool moved = ImGui::DragFloat("##Time", &event.Time, 0.005f, 0.0f, runtime.GetDuration(), "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+                if(!running && (moved || ImGui::IsItemActivated()))
+                    runtime.SetTime(event.Time); // The pose the event sits on
+                EditorUI::ItemHelp("When the event happens in the clip. Drag it to see the pose at that moment");
+
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-(buttonSize + ImGui::GetStyle().ItemSpacing.x));
+                ImGui::InputText("##Name", &event.Name);
+                EditorUI::ItemHelp("The name the script gets: function OnAnimationEvent(entity, event, clip)");
+                ImGui::SameLine();
+                if(EditorUI::Button("X", ImVec2(buttonSize, buttonSize)))
+                    removeIndex = i;
+                EditorUI::ItemHelp("Removes the event");
+                ImGui::PopID();
+            }
+            if(removeIndex < component.Events.size())
+                component.Events.erase(component.Events.begin() + static_cast<ptrdiff_t>(removeIndex));
+
+            ImGui::TableNextColumn();
+            ImGui::TableNextColumn();
+            if(EditorUI::Button(std::format("ADD EVENT AT {:.2f} s###AddEvent", runtime.GetTime()).c_str()))
+                component.Events.emplace_back(clip, "Event", runtime.GetTime());
+            EditorUI::ItemHelp("Marks this moment of the clip: move Time to where the blow lands or the foot touches the ground first. When the game plays past it, "
+                               "OnAnimationEvent runs in the scripts of this entity, or of the closest parent that has the function");
+        }
+
+        // The bones of the parent's model, with a search field
+        void DrawBonePicker(BoneAttachmentComponent& component, const Skeleton& skeleton)
+        {
+            static String sFilter; // One combo is open at a time
+            EditorUI::TLabel("Bone");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if(!ImGui::BeginCombo("##Bone", component.Bone.empty() ? "None" : component.Bone.c_str(), ImGuiComboFlags_HeightLarge))
+                return;
+
+            if(ImGui::IsWindowAppearing())
+            {
+                sFilter.clear();
+                ImGui::SetKeyboardFocusHere();
+            }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputTextWithHint("##Filter", "Search", &sFilter);
+
+            String needle = sFilter;
+            std::transform(needle.begin(), needle.end(), needle.begin(), [](char c) { return static_cast<char>(::tolower(static_cast<unsigned char>(c))); });
+            for(size_t i = 0; i < skeleton.NodeNames.size(); i++)
+            {
+                const String& name = skeleton.NodeNames[i];
+                if(name.empty() || !ContainsCaseInsensitive(name, needle))
+                    continue;
+                ImGui::PushID(static_cast<int>(i));
+                if(ImGui::Selectable(name.c_str(), name == component.Bone))
+                    component.Bone = name;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
         }
 
         // ------------------------------------------------------------------ Mesh materials
@@ -2342,7 +2432,7 @@ namespace Surge
 
                 // Clip: every clip the runtime knows (the mesh's + the clip sources'), filled once it updated
                 ImGui::TableNextColumn();
-                ImGui::TextUnformatted("Clip");
+                ImGui::TextUnformatted("Start Clip");
                 ImGui::TableNextColumn();
                 ImGui::PushItemWidth(-1);
                 if(ImGui::BeginCombo("##Clip", component.Clip.empty() ? "None (rest pose)" : component.Clip.c_str()))
@@ -2363,6 +2453,21 @@ namespace Surge
 
                 // Edit mode previews in the Scene views (not saved), Play mode drives the running animator
                 EditorUI::TSeparator("Playback");
+                EditorUI::TLabel("Show");
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if(ImGui::BeginCombo("##Show", runtime.GetClipName().empty() ? "Rest pose" : runtime.GetClipName().c_str()))
+                {
+                    for(Uint i = 0; i < runtime.GetClipCount(); i++)
+                    {
+                        const String& name = runtime.GetClipNameAt(i);
+                        ImGui::PushID(static_cast<int>(i));
+                        if(ImGui::Selectable(name.c_str(), name == runtime.GetClipName()))
+                            runtime.Play(name, { .Restart = true });
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                EditorUI::ItemHelp("The clip you see right now, to look at it or to place its events. Not saved: the game starts with Start Clip");
                 ImGui::TableNextColumn();
                 ImGui::TableNextColumn();
                 {
@@ -2397,6 +2502,7 @@ namespace Surge
                     if(EditorUI::TSlider<float>("Time", &time, 0.0f, runtime.GetDuration(), "%.2f s"))
                         runtime.SetTime(time);
                 }
+                DrawAnimationEvents(component, running);
 
                 EditorUI::TSeparator("Settings");
                 EditorUI::TProperty<bool>("Play On Awake", &component.PlayOnAwake);
@@ -2412,7 +2518,32 @@ namespace Surge
 
                 const Skeleton& skeleton = mesh->GetSkeleton();
                 EditorUI::TString("Skeleton", "%u nodes, %u joints, %u clips (%u own)", skeleton.GetNodeCount(), skeleton.GetPaletteSize(), runtime.GetClipCount(), static_cast<Uint>(mesh->GetClips().size()));
-                EditorUI::THint("Clip sources: other animated glTFs whose joint names match (one animation per file, Mixamo style). Animate Offscreen: Player only, otherwise only the time advances outside the camera", Colors::TextMuted, 14.0f, "Hint");
+                EditorUI::THint("Clip sources: other animated glTFs whose joint names match (one animation per file, Mixamo style). Animate Offscreen: Player only, otherwise only the time advances outside the camera (not while something is held to its bones)", Colors::TextMuted, 14.0f, "Hint");
+            });
+        }
+
+        if(entity.HasComponent<BoneAttachmentComponent>())
+        {
+            BoneAttachmentComponent& component = entity.GetComponent<BoneAttachmentComponent>();
+            DrawComponent<BoneAttachmentComponent>(entity, "Bone Attachment", [&component, &entity]() {
+                const Entity parent = SceneEditUtils::GetParent(entity);
+                const MeshComponent* meshComponent = parent ? parent.TryGetComponent<MeshComponent>() : nullptr;
+                const Ref<Mesh> mesh = meshComponent && meshComponent->MeshAsset ? meshComponent->MeshAsset.As<Mesh>() : nullptr;
+                if(!mesh || !mesh->IsSkinned() || !parent.HasComponent<AnimatorComponent>())
+                {
+                    EditorUI::THint("Drag this entity onto the animated model in the Hierarchy: its parent needs a Mesh and an Animator", Colors::Warning, 14.0f, "Hint");
+                    return;
+                }
+
+                const Skeleton& skeleton = mesh->GetSkeleton();
+                DrawBonePicker(component, skeleton);
+                EditorUI::TRowHelp("The bone of the parent's model this entity is held to, a hand for a sword. It moves and turns with it");
+                if(!component.Bone.empty() && skeleton.FindNode(component.Bone) < 0)
+                    EditorUI::THint("The parent's model has no bone with this name", Colors::Error, 14.0f, "Hint");
+                else
+                    EditorUI::THint("Position and Rotation are now measured from the bone: move the entity with the gizmo until it sits right", Colors::TextMuted, 14.0f, "Hint");
+                if(entity.HasComponent<RigidbodyComponent>())
+                    EditorUI::THint("The Rigidbody doesn't follow the bone. To hit things, check around the weapon in OnAnimationEvent (Physics.OverlapSphere)", Colors::Warning, 14.0f, "Hint");
             });
         }
 

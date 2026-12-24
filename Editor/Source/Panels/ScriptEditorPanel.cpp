@@ -65,6 +65,7 @@ namespace Surge
             { "OnTriggerExit", "A sensor contact ends ('other' may be destroyed already: check other:IsValid())" },
             { "OnControllerHit", "A Character Controller touched something while moving: runs on the character and on what it touched" },
             { "OnJointBreak", "One of this entity's joints broke (BreakForce/BreakTorque or Joint:Break()), after the fixed steps" },
+            { "OnAnimationEvent", "The playing clip passed an event (Animator > Events), on this entity's Animator or a child's: before the next OnUpdate" },
         };
         // NO_NAV: every window here takes ImGuiWindowFlags_NoNavInputs. The keys are handled by hand (the text editor, the search lists'
         // arrows/Enter, Alt+G/M), ImGui's keyboard navigation would move its own focus (blue rectangles) away from the filter box on

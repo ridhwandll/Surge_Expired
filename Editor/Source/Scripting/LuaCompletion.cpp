@@ -1088,10 +1088,10 @@ namespace Surge
     String LuaCompletion::CallbackParamType(std::string_view function, int index)
     {
         // ScriptEngine.cpp: every callback gets its entity first, the contact callbacks the other entity second, the updates a number
-        // OnControllerHit as the contacts, OnJointBreak (entity, jointName, other)
-        static constexpr std::array<std::string_view, 13> CALLBACKS = { "OnCreate", "OnEnable", "OnDisable", "OnFixedUpdate", "OnUpdate", "OnLateUpdate",
+        // OnControllerHit as the contacts, OnJointBreak (entity, jointName, other), OnAnimationEvent (entity, event, clip)
+        static constexpr std::array<std::string_view, 14> CALLBACKS = { "OnCreate", "OnEnable", "OnDisable", "OnFixedUpdate", "OnUpdate", "OnLateUpdate",
                                                                         "OnDestroy", "OnCollisionEnter", "OnCollisionExit", "OnTriggerEnter", "OnTriggerExit",
-                                                                        "OnControllerHit", "OnJointBreak" };
+                                                                        "OnControllerHit", "OnJointBreak", "OnAnimationEvent" };
         if(std::find(CALLBACKS.begin(), CALLBACKS.end(), function) == CALLBACKS.end())
             return {};
         if(index == 0)

@@ -314,6 +314,30 @@ namespace Surge
         }
     }
 
+    // "Events": [ { "Name", "Clip", "Time" }, ... ]
+    static void SerializeAnimationEvents(nlohmann::json& out, const AnimatorComponent& component)
+    {
+        nlohmann::json& events = out["Events"];
+        events = nlohmann::json::array();
+        for(const AnimationEvent& event : component.Events)
+            events.push_back({ { "Name", event.Name }, { "Clip", event.Clip }, { "Time", event.Time } });
+    }
+
+    static void DeserializeAnimationEvents(const nlohmann::json& in, AnimatorComponent& component)
+    {
+        component.Events.clear();
+        const auto events = in.find("Events");
+        if(events == in.end() || !events->is_array())
+            return;
+
+        component.Events.reserve(events->size());
+        for(const nlohmann::json& item : *events)
+        {
+            if(item.is_object())
+                component.Events.emplace_back(item.value("Clip", String()), item.value("Name", String()), item.value("Time", 0.0f));
+        }
+    }
+
     // Prefab instance root: "ContentHash" and "Overrides": [ { "Source", "Path" }, ... ] next to the reflected "Prefab" ID
     static void SerializePrefabLink(nlohmann::json& out, const PrefabInstanceComponent& component)
     {
@@ -437,6 +461,8 @@ namespace Surge
                 SerializePrefabLink(out, comp);
             else if constexpr(std::is_same_v<XComponent, JointComponent>)
                 SerializeJointList(out, comp);
+            else if constexpr(std::is_same_v<XComponent, AnimatorComponent>)
+                SerializeAnimationEvents(out, comp);
         }
     }
 
@@ -503,6 +529,8 @@ namespace Surge
             DeserializePrefabLink(inJson, comp);
         else if constexpr(std::is_same_v<XComponent, JointComponent>)
             DeserializeJointList(inJson, comp);
+        else if constexpr(std::is_same_v<XComponent, AnimatorComponent>)
+            DeserializeAnimationEvents(inJson, comp);
 
         for(const auto& [name, var] : clazz->GetVariables())
         {

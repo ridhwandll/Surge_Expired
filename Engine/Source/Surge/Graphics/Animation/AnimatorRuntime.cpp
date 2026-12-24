@@ -7,6 +7,7 @@
 #include "SurgeMath/Frustum.hpp"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace Surge
 {
@@ -57,12 +58,12 @@ namespace Surge
     {
         // A new mesh or new clip sources: playback starts over (a pending Play() survives)
         const String pendingClip = std::move(mPendingClip);
-        const float pendingFade = mPendingFade;
+        const AnimatorPlayOptions pendingOptions = mPendingOptions;
         const bool paused = mPaused;
         const bool preview = mPreview;
         Reset();
         mPendingClip = pendingClip;
-        mPendingFade = pendingFade;
+        mPendingOptions = pendingOptions;
         mPaused = paused;
         mPreview = preview;
         mStarted = !mPendingClip.empty();
@@ -149,10 +150,43 @@ namespace Surge
         return finished && deltaTime != 0.0f;
     }
 
+    void AnimatorRuntime::CollectEvents(const Vector<AnimationEvent>& events, float from, float advance)
+    {
+        SG_ASSERT(mCurrent.Clip >= 0 && advance != 0.0f, "[Animator] Events of a clip that did not move");
+        const AnimationClip& clip = *mClips[mCurrent.Clip].Clip;
+        if(clip.Duration <= 0.0f)
+            return;
+
+        // The frame covers [from, to), (to, from] backwards: each event belongs to exactly one frame. 'to' is computed like Advance does it,
+        // so the next frame starts at the very same value and none falls in between. A clip that ended takes its last events along
+        const bool forward = advance > 0.0f;
+        const float to = from + advance;
+        const bool wrapped = mCurrent.Loop && (forward ? to >= clip.Duration : to < 0.0f);
+        const bool wholeClip = wrapped && glm::abs(advance) >= clip.Duration; // Once per frame, however often it went around
+        for(Uint i = 0; i < static_cast<Uint>(events.size()); i++)
+        {
+            if(events[i].Clip != clip.Name)
+                continue;
+
+            const float time = glm::clamp(events[i].Time, 0.0f, clip.Duration); // The clip may be shorter since it was placed
+            const bool ahead = forward ? time >= from : time <= from;
+            const bool passed = wrapped ? wholeClip || ahead || (forward ? time < mCurrent.Time : time > mCurrent.Time)
+                                        : ahead && (mFinished || (forward ? time < to : time > to));
+            if(passed)
+                mFiredEvents.emplace_back(i, ahead ? glm::abs(time - from) : clip.Duration - glm::abs(time - from));
+        }
+
+        // A long frame may pass several: a swing's start before its end, whatever their order in the list
+        if(mFiredEvents.size() > 1)
+            std::sort(mFiredEvents.begin(), mFiredEvents.end(), [](const FiredEvent& a, const FiredEvent& b) { return a.Distance != b.Distance ? a.Distance < b.Distance : a.Index < b.Index; });
+    }
+
     void AnimatorRuntime::Update(const AnimatorComponent& component, const Ref<Mesh>& mesh, const glm::mat4& transform, float deltaTime, const Frustum* frustum, bool running)
     {
         SURGE_PROFILE_FUNC("AnimatorRuntime::Update");
+        const bool poseRequested = std::exchange(mPoseRequested, false);
         mEntityTransform = transform;
+        mFiredEvents.clear();
 
         if(!mesh || !mesh->IsSkinned())
         {
@@ -168,7 +202,7 @@ namespace Surge
         {
             const String clip = std::move(mPendingClip);
             mPendingClip.clear();
-            Play(clip, 0.0f);
+            Play(clip, mPendingOptions); // Nothing on screen yet: no fade
         }
 
         // The component's clip: edit mode always shows it (and follows Inspector changes), the running scene plays it when PlayOnAwake
@@ -184,27 +218,33 @@ namespace Surge
                 mCurrent.Clip = FindClip(component.Clip);
         }
 
-        float advance = deltaTime * component.Speed;
-        if(mPaused || (!running && !mPreview))
-            advance = 0.0f;
-
-        mCurrent.Loop = component.Loop;
-        if(advance != 0.0f)
+        if(!mCurrent.OwnLoop)
+            mCurrent.Loop = component.Loop;
+        const float elapsed = mPaused || (!running && !mPreview) ? 0.0f : deltaTime;
+        const float advance = elapsed * component.Speed * mCurrent.Speed;
+        // An ended clip holds its last pose, nothing to evaluate again. Loop turned on, a reversed Speed or SetTime make it go on
+        const float from = mCurrent.Time;
+        const bool held = mFinished && !mCurrent.Loop && (advance > 0.0f ? from >= mClips[mCurrent.Clip].Clip->Duration : from <= 0.0f);
+        if(advance != 0.0f && mCurrent.Clip >= 0 && !held)
         {
-            if(Advance(mCurrent, advance))
-                mFinished = true;
-            if(IsFading())
-            {
-                Advance(mPrevious, advance);
-                mFadeTime += glm::abs(advance);
-                if(mFadeTime >= mFadeDuration)
-                    EndFade();
-            }
+            mFinished = Advance(mCurrent, advance);
+            if(running && !component.Events.empty())
+                CollectEvents(component.Events, from, advance);
+            mDirty = true;
+        }
+        if(elapsed > 0.0f && IsFading())
+        {
+            // The fade takes the seconds Play asked for, whatever speed the clips play at
+            Advance(mPrevious, elapsed * component.Speed * mPrevious.Speed);
+            mFadeTime += elapsed;
+            if(mFadeTime >= mFadeDuration)
+                EndFade();
             mDirty = true;
         }
 
-        // Off screen (last pose's bounds): only the time moves, the last palette keeps being drawn (shadows)
-        mCulled = frustum && !component.AnimateOffscreen && mHasPose && !frustum->IntersectsAABB(mBounds, transform);
+        // Off screen (last pose's bounds): only the time moves, the last palette keeps being drawn (shadows). Not when an event fired: its
+        // script asks where the hand is now
+        mCulled = frustum && !component.AnimateOffscreen && !poseRequested && mFiredEvents.empty() && mHasPose && !frustum->IntersectsAABB(mBounds, transform);
         if(mCulled || (!mDirty && mHasPose))
             return;
 
@@ -247,13 +287,13 @@ namespace Surge
             renderer.SubmitSkinnedMesh(transform, mMesh.Raw(), dropShadow, mPalette.data(), static_cast<Uint>(mPalette.size()), mBounds, hiddenSlot, flags);
     }
 
-    bool AnimatorRuntime::Play(const String& clipName, float fadeDuration, bool restart)
+    bool AnimatorRuntime::Play(const String& clipName, const AnimatorPlayOptions& options)
     {
         if(!mMesh)
         {
             // Not bound yet (OnCreate runs before the first animation update)
             mPendingClip = clipName;
-            mPendingFade = fadeDuration;
+            mPendingOptions = options;
             mStarted = true;
             return true;
         }
@@ -266,10 +306,16 @@ namespace Surge
         }
 
         mStarted = true;
-        if(clip == mCurrent.Clip && !mFinished && !restart)
-            return true; // Already playing it
+        if(clip == mCurrent.Clip && !mFinished && !options.Restart)
+        {
+            // Already playing it
+            mCurrent.Speed = options.Speed;
+            mCurrent.OwnLoop = options.Loop.has_value();
+            mCurrent.Loop = options.Loop.value_or(mCurrent.Loop);
+            return true;
+        }
 
-        if(fadeDuration > 0.0f && mCurrent.Clip >= 0 && mHasPose)
+        if(options.Fade > 0.0f && mCurrent.Clip >= 0 && mHasPose)
         {
             if(IsFading())
             {
@@ -282,12 +328,16 @@ namespace Surge
             else
                 mPrevious = mCurrent;
             mFadeTime = 0.0f;
-            mFadeDuration = fadeDuration;
+            mFadeDuration = options.Fade;
         }
         else
             EndFade();
 
-        mCurrent = { clip, 0.0f };
+        mCurrent.Clip = clip;
+        mCurrent.Time = options.Speed < 0.0f ? mClips[clip].Clip->Duration : 0.0f;
+        mCurrent.Speed = options.Speed;
+        mCurrent.OwnLoop = options.Loop.has_value();
+        mCurrent.Loop = options.Loop.value_or(true); // Without one the component's, from the next update on
         mFinished = false;
         mDirty = true;
         return true;

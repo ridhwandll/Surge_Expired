@@ -345,7 +345,12 @@ SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::AnimatorComponent)
     .AddVariable<&Surge::AnimatorComponent::ClipSource1>("ClipSource1")
     .AddVariable<&Surge::AnimatorComponent::ClipSource2>("ClipSource2")
     .AddVariable<&Surge::AnimatorComponent::ClipSource3>("ClipSource3")
-    .AddVariable<&Surge::AnimatorComponent::ClipSource4>("ClipSource4")
+    .AddVariable<&Surge::AnimatorComponent::ClipSource4>("ClipSource4") // Events are serialized by hand (SceneFormat, SceneSourceIO)
+SURGE_REFLECT_CLASS_REGISTER_END()
+
+SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::BoneAttachmentComponent)
+    .AddVariable<&Surge::BoneAttachmentComponent::Active>("Active")
+    .AddVariable<&Surge::BoneAttachmentComponent::Bone>("Bone")
 SURGE_REFLECT_CLASS_REGISTER_END()
 
 SURGE_REFLECT_CLASS_REGISTER_BEGIN(Surge::PrefabInstanceComponent)

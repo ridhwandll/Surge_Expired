@@ -141,6 +141,13 @@ namespace Surge::ScriptBinding
             }
             return result;
         };
+        // World position and rotation (degrees), parents and the bone it is held to included. nil for a destroyed entity
+        entityType["GetWorldTransform"] = [](Entity& e, sol::this_state s) -> std::tuple<sol::object, sol::object> {
+            if(!e)
+                return { sol::make_object(s, sol::lua_nil), sol::make_object(s, sol::lua_nil) };
+            const glm::mat4 world = e.GetScene()->GetWorldMatrix(e.Raw());
+            return { sol::make_object(s, glm::vec3(world[3])), sol::make_object(s, GetRotationDegrees(world)) };
+        };
         // nil moves the entity to the root level. A destroyed parent or one from another scene is refused, not taken as nil
         entityType["SetParent"] = [](Entity& child, sol::optional<Entity> parent) {
             if(!child)
@@ -183,6 +190,7 @@ namespace Surge::ScriptBinding
         BindComponentToEntity<AudioSourceComponent>(entityType, "AudioSourceC");
         BindComponentToEntity<ParticleSystemComponent>(entityType, "ParticleSystemC");
         BindComponentToEntity<AnimatorComponent>(entityType, "AnimatorC");
+        BindComponentToEntity<BoneAttachmentComponent>(entityType, "BoneAttachmentC");
         BindComponentToEntity<CharacterControllerComponent>(entityType, "CharacterControllerC");
         BindComponentToEntity<JointComponent>(entityType, "JointC");
         BindComponentToEntity<ClothComponent>(entityType, "ClothC");

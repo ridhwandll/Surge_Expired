@@ -83,6 +83,7 @@ namespace Surge
         Uint GetNodeCount() const { return static_cast<Uint>(Parents.size()); }
         Uint GetPaletteSize() const { return static_cast<Uint>(PaletteNodes.size()); }
         int FindNode(const String& name) const;
+        int FindNode(const String& name, int hint) const; // hint: an earlier result, returned without a search while it still has that name
 
         // pose: one local transform per node -> outWorld (model space, one per node) -> outPalette (one per palette entry)
         void BuildPalette(const JointPose* pose, glm::mat4* outWorld, SkinMatrix* outPalette) const;

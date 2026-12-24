@@ -505,6 +505,7 @@ Property = {
         instance.OnTriggerExit = GetCallback(env, "OnTriggerExit");
         instance.OnControllerHit = GetCallback(env, "OnControllerHit");
         instance.OnJointBreak = GetCallback(env, "OnJointBreak");
+        instance.OnAnimationEvent = GetCallback(env, "OnAnimationEvent");
         return true;
     }
 
@@ -624,6 +625,12 @@ Property = {
             Call(instance.OnJointBreak, "OnJointBreak", instance.Self, jointName, std::move(other));
         else
             Call(instance.OnJointBreak, "OnJointBreak", instance.Self, jointName, sol::lua_nil);
+    }
+
+    void ScriptEngine::CallOnAnimationEvent(ScriptInstance& instance, const String& eventName, const String& clipName)
+    {
+        if(instance.OnAnimationEvent.valid())
+            Call(instance.OnAnimationEvent, "OnAnimationEvent", instance.Self, eventName, clipName);
     }
 
     void ScriptEngine::AdvanceTime(float deltaTime, float unscaledDeltaTime)

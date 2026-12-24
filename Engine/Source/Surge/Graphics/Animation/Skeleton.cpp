@@ -25,6 +25,11 @@ namespace Surge
         return -1;
     }
 
+    int Skeleton::FindNode(const String& name, int hint) const
+    {
+        return hint >= 0 && static_cast<size_t>(hint) < NodeNames.size() && NodeNames[hint] == name ? hint : FindNode(name);
+    }
+
     void Skeleton::BuildPalette(const JointPose* pose, glm::mat4* outWorld, SkinMatrix* outPalette) const
     {
         const Uint nodeCount = GetNodeCount();

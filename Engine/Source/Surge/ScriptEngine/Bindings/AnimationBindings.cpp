@@ -3,7 +3,6 @@
 #include "BindingUtils.hpp"
 #include "Surge/ECS/Components/Components.hpp"
 #include "Surge/ScriptEngine/Lua.hpp"
-#include <glm/gtc/quaternion.hpp>
 
 namespace Surge::ScriptBinding
 {
@@ -15,6 +14,28 @@ namespace Surge::ScriptBinding
         if(joint.is<String>())
             return component.Runtime.FindJoint(joint.as<String>());
         return -1;
+    }
+
+    // Play(clip, fade?, restart?) or Play(clip, options): a table scripts keep and reuse
+    static bool PlayClip(AnimatorComponent& component, const String& clip, const sol::object& fadeOrOptions, sol::optional<bool> restart)
+    {
+        AnimatorPlayOptions options;
+        if(fadeOrOptions.get_type() == sol::type::table)
+        {
+            const sol::table table = fadeOrOptions.as<sol::table>();
+            options.Fade = table.get_or("Fade", options.Fade);
+            options.Restart = table.get_or("Restart", options.Restart);
+            options.Speed = table.get_or("Speed", options.Speed);
+            if(const sol::optional<bool> loop = table.get<sol::optional<bool>>("Loop"))
+                options.Loop = *loop;
+        }
+        else
+        {
+            if(fadeOrOptions.get_type() == sol::type::number)
+                options.Fade = fadeOrOptions.as<float>();
+            options.Restart = restart.value_or(false);
+        }
+        return component.Runtime.Play(clip, options);
     }
 
     void BindAnimation(void* luaState)
@@ -31,7 +52,7 @@ namespace Surge::ScriptBinding
                                             "Paused", sol::property([](AnimatorComponent& c) { return c.Runtime.IsPaused(); },
                                                                     [](AnimatorComponent& c, bool paused) { c.Runtime.SetPaused(paused); }),
                                             "CurrentClip", sol::property([](AnimatorComponent& c) { return c.Runtime.GetClipName(); }),
-                                            "Play", [](AnimatorComponent& c, const String& clip, sol::optional<float> fade, sol::optional<bool> restart) { return c.Runtime.Play(clip, fade.value_or(0.0f), restart.value_or(false)); },
+                                            "Play", [](AnimatorComponent& c, const String& clip, sol::object fadeOrOptions, sol::optional<bool> restart) { return PlayClip(c, clip, fadeOrOptions, restart); },
                                             "Stop", [](AnimatorComponent& c) { c.Runtime.Stop(); },
                                             "IsPlaying", [](AnimatorComponent& c, sol::optional<String> clip) { return clip ? c.Runtime.IsPlaying(*clip) : c.Runtime.IsPlaying(); },
                                             "HasClip", [](AnimatorComponent& c, const String& clip) { return c.Runtime.HasClip(clip); },
@@ -53,11 +74,13 @@ namespace Surge::ScriptBinding
                                                     return { sol::make_object(s, sol::lua_nil), sol::make_object(s, sol::lua_nil) };
 
                                                 const glm::mat4 world = c.Runtime.GetJointWorldTransform(index);
-                                                const glm::vec3 scale(glm::length(glm::vec3(world[0])), glm::length(glm::vec3(world[1])), glm::length(glm::vec3(world[2])));
-                                                const glm::mat3 basis(glm::vec3(world[0]) / glm::max(scale.x, 1e-8f), glm::vec3(world[1]) / glm::max(scale.y, 1e-8f), glm::vec3(world[2]) / glm::max(scale.z, 1e-8f));
-                                                const glm::vec3 rotation = glm::degrees(glm::eulerAngles(glm::quat_cast(basis)));
-                                                return { sol::make_object(s, glm::vec3(world[3])), sol::make_object(s, rotation) };
+                                                return { sol::make_object(s, glm::vec3(world[3])), sol::make_object(s, GetRotationDegrees(world)) };
                                             },
                                             STRICT_READ(AnimatorComponent));
+
+        lua.new_usertype<BoneAttachmentComponent>("BoneAttachmentComponent", sol::no_constructor,
+                                                  "Active", BIND_PROP(BoneAttachmentComponent, Active),
+                                                  "Bone", BIND_PROP(BoneAttachmentComponent, Bone),
+                                                  STRICT_READ(BoneAttachmentComponent));
     }
 }

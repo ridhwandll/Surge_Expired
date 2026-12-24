@@ -113,6 +113,7 @@ namespace Surge
         const Vector<AnimationClip>& GetClips() const { return mClips; }
         int FindClip(const String& name) const;
         const Vector<SkinMatrix>& GetRestPalette() const { return mRestPalette; }
+        const glm::mat4& GetRestNodeTransform(int node) const { return mRestNodes[node]; } // Model space, of a skeleton node
         const AABB& GetRestBounds() const { return mRestBounds; } // Model space
         const Vector<VertexSkin>& GetSkin() const { return mSkin; } // Parallel to GetVertices(), skinned meshes only
         const Vector<uint8_t>& GetVertexColors() const { return mVertexColors; } // Red channel, parallel to GetVertices() or empty
@@ -183,6 +184,7 @@ namespace Surge
         Vector<Submesh> mSubmeshes;
         Skeleton mSkeleton;
         Vector<AnimationClip> mClips;
+        Vector<glm::mat4> mRestNodes;
         Vector<SkinMatrix> mRestPalette;
         AABB mRestBounds;
         BufferHandle mVertexBuffer;

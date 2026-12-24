@@ -301,6 +301,7 @@ namespace Surge
     }
 
     SURGE_RAPTOR_FIELDS(PrefabOverride, v.Source, v.Path)
+    SURGE_RAPTOR_FIELDS(AnimationEvent, v.Clip, v.Name, v.Time)
 
     static void Rapt0RSerialize(Rapt0R::Writer& writer, const JointEntry& joint)
     {
@@ -363,6 +364,8 @@ namespace Surge::SceneBinary
                 writer.Write(comp.Fields); // PrefabInstanceComponent: only its reflected Prefab ID, the rest is in the editor section
             else if constexpr(std::is_same_v<T, JointComponent>)
                 writer.Write(comp.Joints);
+            else if constexpr(std::is_same_v<T, AnimatorComponent>)
+                writer.Write(comp.Events);
         }
     }
 
@@ -413,6 +416,8 @@ namespace Surge::SceneBinary
                 for(Uint i = 0; i < count && !reader.HasError(); i++)
                     reader.Read(comp.Joints[i]);
             }
+            else if constexpr(std::is_same_v<T, AnimatorComponent>)
+                reader.Read(comp.Events);
         }
     }
 

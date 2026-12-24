@@ -58,6 +58,7 @@ namespace Surge
         void CallOnTriggerExit(ScriptInstance& instance, Entity other, const ContactPoint& contact);
         void CallOnControllerHit(ScriptInstance& instance, Entity other, const ContactPoint& contact); // A character touched something
         void CallOnJointBreak(ScriptInstance& instance, const String& jointName, Entity other);      // other: nil in Lua for a world joint
+        void CallOnAnimationEvent(ScriptInstance& instance, const String& eventName, const String& clipName);
 
         // Script time (Lua: Time.*). The running scene advances it once per frame with the scaled and the real delta time
         void AdvanceTime(float deltaTime, float unscaledDeltaTime);
